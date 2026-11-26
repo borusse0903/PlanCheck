@@ -1,0 +1,532 @@
+"""Normalisierung des PDF-Objektmodells in sichtbare Blattkoordinaten."""
+
+from collections import defaultdict
+from dataclasses import dataclass, replace
+from math import dist, floor, hypot, isclose
+from typing import Literal
+
+from shapely.errors import GEOSException
+from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import polygonize, unary_union
+
+from .model import Affine, Page, PathElement, Point, Style, TextElement
+
+Kind = Literal["line", "curve", "area", "text", "image"]
+KINDS = ("line", "curve", "area", "text", "image")
+ObjectPaths = tuple[tuple[int, ...], ...]
+VectorPath = tuple[tuple[str, tuple[Point, ...]], ...]
+
+
+@dataclass(frozen=True)
+class Primitive:
+    kind: Kind
+    geometry: BaseGeometry
+    object_paths: ObjectPaths
+    properties: dict
+    quad: tuple[Point, ...] = ()
+    vector: VectorPath = ()
+    fill_rule: str | None = None
+    dash_reversed: bool = False
+    visible: BaseGeometry | None = None
+    text_origin: Point | None = None
+
+    @property
+    def comparison_geometry(self) -> BaseGeometry:
+        return self.geometry if self.visible is None else self.visible
+
+
+def _sheet_transform(page: Page) -> Affine:
+    left, bottom, right, top = page.bounds
+    scale = page.user_unit * 25.4 / 72
+    rotation = {
+        0: Affine(e=-left, f=-bottom),
+        90: Affine(0, -1, 1, 0, -bottom, right),
+        180: Affine(-1, 0, 0, -1, right, top),
+        270: Affine(0, 1, -1, 0, top, -left),
+    }[page.rotation % 360]
+    return Affine(a=scale, d=scale).compose(rotation)
+
+
+def _styles(style: Style, element, scale, direction=None):
+    if style.stroke_width is None and style.stroke_rgba is None:
+        return {}
+    t = element.transform
+    x_scale = hypot(t.a, t.b)
+    y_scale = hypot(t.c, t.d)
+    determinant = abs(t.a * t.d - t.b * t.c)
+    stroke_scale = dash_scale = x_scale
+    extra = {}
+    if direction is not None and determinant and hypot(*direction):
+        x, y = direction
+        local_x = (t.d * x - t.c * y) / determinant
+        local_y = (t.a * y - t.b * x) / determinant
+        dash_scale = hypot(x, y) / hypot(local_x, local_y)
+        stroke_scale = determinant / dash_scale
+    elif not (
+        isclose(x_scale, y_scale, rel_tol=1e-6)
+        and abs(t.a * t.c + t.b * t.d) <= 1e-6 * x_scale * y_scale
+    ):
+        stroke_scale = dash_scale = 1
+        extra["stroke_transform_metric"] = tuple(round(value, 10) for value in (
+            x_scale ** 2, t.a * t.c + t.b * t.d, y_scale ** 2,
+        ))
+
+    dash = style.dash_array
+    if dash and len(dash) % 2:
+        dash = dash * 2
+    scaled_dash = None if dash is None else tuple(value * dash_scale * scale for value in dash)
+    phase = None
+    if dash and style.dash_phase is not None and sum(dash) > 0:
+        phase = (style.dash_phase % sum(dash)) * dash_scale * scale
+    return {
+        "stroke_rgba": style.stroke_rgba,
+        "stroke_width_mm": (
+            None if style.stroke_width is None else style.stroke_width * stroke_scale * scale
+        ),
+        "dash_array_mm": scaled_dash,
+        "dash_phase_mm": phase,
+        "line_cap": style.line_cap,
+        "line_join": style.line_join,
+        **extra,
+    }
+
+
+def _midpoint(a, b):
+    return (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+
+
+def _point_segment_distance(point, start, end):
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    length = hypot(dx, dy)
+    if not length:
+        return dist(point, start)
+    ux, uy = dx / length, dy / length
+    projection = (point[0] - start[0]) * ux + (point[1] - start[1]) * uy
+    projected = min(length, max(0, projection))
+    return dist(point, (start[0] + projected * ux, start[1] + projected * uy))
+
+
+def _flatten_cubic(a, b, c, d, tolerance, depth=0):
+    if max(_point_segment_distance(b, a, d), _point_segment_distance(c, a, d)) <= tolerance:
+        yield d
+        return
+    if depth == 16:
+        raise ValueError("Bézierkurve überschreitet die Unterteilungsgrenze")
+    ab, bc, cd = _midpoint(a, b), _midpoint(b, c), _midpoint(c, d)
+    abc, bcd = _midpoint(ab, bc), _midpoint(bc, cd)
+    middle = _midpoint(abc, bcd)
+    yield from _flatten_cubic(a, ab, abc, middle, tolerance, depth + 1)
+    yield from _flatten_cubic(middle, bcd, cd, d, tolerance, depth + 1)
+
+
+@dataclass(frozen=True)
+class _Piece:
+    kind: str
+    points: tuple[Point, ...]
+    controls: tuple[Point, ...]
+    closes: bool = False
+
+
+def _subpaths(sheet, path, tolerance, flatten_curves):
+    pieces = []
+    for segment in path.segments:
+        points = tuple(sheet.apply(point) for point in segment.points)
+        if segment.kind == "move":
+            if pieces:
+                yield pieces
+            start = cursor = points[0]
+            pieces = []
+            continue
+        if segment.kind == "cubic":
+            polyline = (cursor, points[-1])
+            if flatten_curves:
+                polyline = (cursor, *_flatten_cubic(cursor, *points, tolerance))
+            pieces.append(_Piece("curve", polyline, points))
+        else:
+            pieces.append(_Piece("line", (cursor, points[0]), points))
+        cursor = points[-1]
+        if segment.closes_subpath and cursor != start:
+            pieces.append(_Piece("line", (cursor, start), (start,), True))
+            cursor = start
+        elif segment.closes_subpath:
+            last = pieces[-1]
+            pieces[-1] = _Piece(last.kind, last.points, last.controls, True)
+    if pieces:
+        yield pieces
+
+
+def _winding(point, ring):
+    x, y = point.x, point.y
+    winding = 0
+    for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+        cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+        if ay <= y < by and cross > 0:
+            winding += 1
+        elif by <= y < ay and cross < 0:
+            winding -= 1
+    return winding
+
+
+def _filled_geometry(subpaths, rule):
+    rings = []
+    for pieces in subpaths:
+        ring = [pieces[0].points[0]]
+        for piece in pieces:
+            ring.extend(piece.points[1:])
+        if ring[-1] != ring[0]:
+            ring.append(ring[0])
+        if len(ring) >= 4:
+            rings.append(ring)
+    if len(rings) == 1:
+        polygon = Polygon(rings[0])
+        if polygon.is_valid:
+            return polygon
+    faces = polygonize(unary_union([LineString(ring) for ring in rings]))
+    filled = []
+    for face in faces:
+        interior = face.representative_point()
+        winding = sum(_winding(interior, ring) for ring in rings)
+        if (winding % 2 if rule == "evenodd" else winding):
+            filled.append(face)
+    return unary_union(filled)
+
+
+def _path_primitives(page, sheet, element, kinds, tolerance):
+    fill = "area" in kinds and element.style.fill_rule and _visible_color(element.style.fill_rgba)
+    stroke = element.stroked and bool({"line", "curve"} & kinds) and _visible_color(element.style.stroke_rgba)
+    if not (fill or stroke):
+        return
+    subpaths = list(_subpaths(sheet, element, tolerance / 8, fill or "curve" in kinds))
+    paths = (element.object_path,)
+    scale = page.user_unit * 25.4 / 72
+    if stroke:
+        for pieces in subpaths:
+            curve = []
+            commands = []
+            for piece in pieces:
+                kind, points = piece.kind, piece.points
+                if kind == "curve":
+                    if "curve" in kinds:
+                        if not curve:
+                            commands = [("m", (points[0],))]
+                        curve.extend(points[1:] if curve else points)
+                        commands.append(("c", piece.controls))
+                    continue
+                if curve:
+                    if len(set(curve)) > 1:
+                        yield Primitive(
+                            "curve", LineString(curve), paths, _styles(element.style, element, scale),
+                            vector=tuple(commands),
+                        )
+                    curve = []
+                if kind in kinds:
+                    dx, dy = points[1][0] - points[0][0], points[1][1] - points[0][1]
+                    # Undo display rotation to measure the original stroke transform.
+                    direction = {0: (dx, dy), 90: (-dy, dx), 180: (-dx, -dy), 270: (dy, -dx)}
+                    style = _styles(element.style, element, scale, direction[page.rotation % 360])
+                    # Individual line segments have caps. Join appearance is not reconstructed.
+                    style.pop("line_join", None)
+                    dash = style.get("dash_array_mm")
+                    phase = style.get("dash_phase_mm")
+                    reversed_dash = bool(len(pieces) == 1 and points[0] > points[1] and dash and phase is not None)
+                    if reversed_dash:
+                        style["dash_array_mm"] = (dash[0], *reversed(dash[1:]))
+                        style["dash_phase_mm"] = (dash[0] - phase - hypot(dx, dy)) % sum(dash)
+                    yield Primitive("line", LineString(points), paths, style, dash_reversed=reversed_dash)
+            if len(set(curve)) > 1:
+                yield Primitive(
+                    "curve", LineString(curve), paths, _styles(element.style, element, scale),
+                    vector=tuple(commands),
+                )
+    if fill:
+        geometry = _filled_geometry(subpaths, element.style.fill_rule)
+        if not geometry.is_empty:
+            commands = []
+            for pieces in subpaths:
+                commands.append(("m", (pieces[0].points[0],)))
+                commands.extend(("c" if piece.kind == "curve" else "l", piece.controls) for piece in pieces)
+                commands.append(("h", ()))
+            yield Primitive(
+                "area", geometry, paths, {"fill_rgba": element.style.fill_rgba},
+                vector=tuple(commands), fill_rule=fill,
+            )
+
+
+def _join_candidates(lines, tolerance, tangents=None):
+    """Find mutually unique continuations without joining reversals or corners."""
+    buckets = defaultdict(list)
+    endpoints = [(line.geometry.coords[0], line.geometry.coords[-1]) for line in lines]
+    candidates = {}
+    representatives = {}
+    multiplicity = defaultdict(int)
+    for idx, (a, b) in enumerate(endpoints):
+        key = tuple(sorted((a, b))) if tangents is None else (a, b, tangents[idx])
+        representative = representatives.setdefault(key, idx)
+        multiplicity[representative] += 1
+
+    def cell(point):
+        return floor(point[0] / tolerance), floor(point[1] / tolerance)
+
+    for idx in representatives.values():
+        a, b = endpoints[idx]
+        if dist(a, b) <= tolerance and tangents is None:
+            continue
+        for side, point in enumerate((a, b)):
+            x, y = cell(point)
+            buckets[x, y].append((idx, side))
+
+    for (x, y), members in buckets.items():
+        nearby = [
+            entry for i in range(x - 1, x + 2) for j in range(y - 1, y + 2)
+            for entry in buckets.get((i, j), ())
+        ]
+        for idx, side in members:
+            if multiplicity[idx] > 1:
+                continue
+            origin, other = endpoints[idx][side], endpoints[idx][1 - side]
+            found = []
+            for target, target_side in nearby:
+                if target == idx:
+                    continue
+                tip, far = endpoints[target][target_side], endpoints[target][1 - target_side]
+                if dist(origin, tip) > tolerance:
+                    continue
+                if tangents is None:
+                    a = (other[0] - origin[0], other[1] - origin[1])
+                    b = (far[0] - tip[0], far[1] - tip[1])
+                    aligned = max(
+                        _point_segment_distance(origin, other, far),
+                        _point_segment_distance(tip, other, far),
+                    ) <= tolerance
+                else:
+                    a, b = tangents[idx][side], tangents[target][target_side]
+                    aligned = abs(a[0] * b[1] - a[1] * b[0]) <= 0.02 * hypot(*a) * hypot(*b)
+                if aligned and a[0] * b[0] + a[1] * b[1] < 0:
+                    found.append((target, target_side))
+                    if multiplicity[target] > 1:
+                        found.append((target, target_side))
+                    if len(found) > 1:
+                        break
+            if len(found) == 1:
+                candidates[idx, side] = found[0]
+    return endpoints, {
+        side: target for side, target in candidates.items() if candidates.get(target) == side
+    }
+
+
+def _merge_lines(lines, tolerance):
+    groups = defaultdict(list)
+    for line in lines:
+        if line.visible is not None or line.properties.get("dash_array_mm") != ():
+            yield line
+        else:
+            key = tuple(
+                (name, round(value, 6) if isinstance(value, float) else value)
+                for name, value in line.properties.items()
+            )
+            groups[key].append(line)
+
+    for group in groups.values():
+        if len(group) == 1:
+            yield group[0]
+            continue
+        endpoints, joins = _join_candidates(group, tolerance)
+        visited = set()
+        for idx in range(len(group)):
+            if idx in visited or ((idx, 0) in joins and (idx, 1) in joins):
+                continue
+            side = int((idx, 0) in joins)
+            chain = []
+            coordinates = []
+            current = (idx, side)
+            while current is not None and current[0] not in visited:
+                item, entry = current
+                visited.add(item)
+                chain.append(group[item])
+                coordinates.extend((endpoints[item][entry], endpoints[item][1 - entry]))
+                current = joins.get((item, 1 - entry))
+            first, last = coordinates[0], coordinates[-1]
+            if len(chain) > 1 and all(
+                _point_segment_distance(point, first, last) <= tolerance for point in coordinates
+            ):
+                refs = tuple(sorted({ref for line in chain for ref in line.object_paths}))
+                yield Primitive("line", LineString((first, last)), refs, chain[0].properties)
+            else:
+                yield from chain
+        for idx, line in enumerate(group):
+            if idx not in visited:
+                yield line
+
+
+def _curve_segments(curve):
+    start = curve.vector[0][1][0]
+    segments = []
+    for _, (a, b, end) in curve.vector[1:]:
+        segments.append((start, a, b, end))
+        start = end
+    return segments
+
+
+def _tangent(origin, *points):
+    for endpoint in points:
+        if origin != endpoint:
+            return endpoint[0] - origin[0], endpoint[1] - origin[1]
+    return 0, 0
+
+
+def _merge_curves(curves, tolerance):
+    groups = defaultdict(list)
+    for curve in curves:
+        coords = curve.geometry.coords
+        if curve.visible is not None or curve.properties.get("dash_array_mm") != () or coords[0] == coords[-1]:
+            yield curve
+        else:
+            groups[tuple(curve.properties.items())].append(curve)
+    for group in groups.values():
+        if len(group) <= 1:
+            yield from group
+            continue
+        segments = [_curve_segments(curve) for curve in group]
+        tangents = [
+            (_tangent(item[0][0], *item[0][1:]), _tangent(item[-1][-1], *reversed(item[-1][:-1])))
+            for item in segments
+        ]
+        _, joins = _join_candidates(group, tolerance, tangents)
+        visited = set()
+        for index in range(len(group)):
+            if index in visited or ((index, 0) in joins and (index, 1) in joins):
+                continue
+            entry = int((index, 0) in joins)
+            chain, coords, path = [], [], []
+            current = (index, entry)
+            while current is not None and current[0] not in visited:
+                item, end = current
+                visited.add(item)
+                curve = group[item]
+                chain.extend(curve.object_paths)
+                points = tuple(curve.geometry.coords)
+                controls = [points[1:] for points in segments[item]]
+                if end:
+                    points = points[::-1]
+                    controls = [part[::-1][1:] for part in reversed(segments[item])]
+                if not path:
+                    path.append(("m", (points[0],)))
+                path.extend(("c", part) for part in controls)
+                coords.extend(points if not coords or coords[-1] != points[0] else points[1:])
+                current = joins.get((item, 1 - end))
+            if len(path) == len(group[index].vector) and not joins.get((index, 1 - entry)):
+                yield group[index]
+            else:
+                yield replace(
+                    group[index], geometry=LineString(coords), vector=tuple(path),
+                    object_paths=tuple(sorted(set(chain))),
+                )
+        for index, curve in enumerate(group):
+            if index not in visited:
+                yield curve
+
+
+def _visible_color(color):
+    return color is None or color[-1] != 0
+
+
+def _clip_mask(paths, sheet, warnings, ref):
+    mask = None
+    for contour in paths:
+        points = [sheet.apply(segment.points[0]) for segment in contour if segment.kind != "cubic"]
+        if not contour:
+            return Polygon()
+        if len(points) < 3 or len(points) != len(contour) or sum(
+            segment.kind == "move" for segment in contour
+        ) != 1:
+            warnings.append(f"{ref}: Komplexer Clip-Pfad im Vergleich nicht ausgewertet")
+            continue
+        polygon = Polygon(points)
+        if not polygon.is_valid:
+            warnings.append(f"{ref}: Nicht einfacher Clip-Pfad im Vergleich nicht ausgewertet")
+            continue
+        mask = polygon if mask is None else mask.intersection(polygon)
+        if mask.is_empty:
+            return mask
+    return mask
+
+
+def _apply_clip(item, mask):
+    if mask is None or mask.covers(item.geometry):
+        return item
+    visible = item.geometry.intersection(mask)
+    if visible.is_empty:
+        return None
+    if item.kind in {"line", "curve", "area"}:
+        polygon = item.kind == "area"
+        target = "Polygon" if polygon else "LineString"
+        if visible.geom_type == "GeometryCollection":
+            parts = [part for part in visible.geoms if part.geom_type == target]
+            visible = MultiPolygon(parts) if polygon else MultiLineString(parts)
+        if visible.is_empty or (visible.area if polygon else visible.length) == 0:
+            return None
+    return replace(item, visible=visible)
+
+
+def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
+    sheet = _sheet_transform(page)
+    items = []
+    warnings = []
+    masks = {}
+    for element in page.elements:
+        if isinstance(element, PathElement):
+            if not (
+                "area" in kinds and element.style.fill_rule
+                or element.stroked and ({"line", "curve"} & kinds)
+            ):
+                continue
+        elif element.kind not in kinds:
+            continue
+        if element.clip_paths and element.clip_paths not in masks:
+            masks[element.clip_paths] = _clip_mask(element.clip_paths, sheet, warnings, element.object_path)
+        mask = masks.get(element.clip_paths)
+        if isinstance(element, PathElement):
+            try:
+                for item in _path_primitives(page, sheet, element, kinds, tolerance):
+                    clipped = _apply_clip(item, mask)
+                    if clipped is not None:
+                        items.append(clipped)
+            except (ValueError, GEOSException) as error:
+                warnings.append(f"{element.object_path}: {error}")
+        elif element.kind in kinds:
+            quad = tuple(sheet.apply(point) for point in element.quad)
+            polygon = Polygon(quad)
+            geometry = polygon if polygon.is_valid else polygon.convex_hull
+            if isinstance(element, TextElement):
+                if element.render_mode in (3, 7) or (
+                    element.style.fill_rgba is not None or element.style.stroke_rgba is not None
+                ) and all(
+                    color is None or color[-1] == 0 for color in (
+                        element.style.fill_rgba, element.style.stroke_rgba,
+                    )
+                ):
+                    continue
+                origin = sheet.apply((element.transform.e, element.transform.f))
+                props = {
+                    "text": element.text,
+                    "font_name": element.font_name,
+                    "fill_rgba": element.style.fill_rgba,
+                    "render_mode": element.render_mode,
+                    **_styles(element.style, element, page.user_unit * 25.4 / 72),
+                }
+            else:
+                origin = None
+                props = {"pixel_size": element.pixel_size, "pixel_digest": element.pixel_digest}
+            clipped = _apply_clip(
+                Primitive(element.kind, geometry, (element.object_path,), props, quad, text_origin=origin),
+                mask,
+            )
+            if clipped is not None:
+                items.append(clipped)
+
+    lines = _merge_lines([item for item in items if item.kind == "line"], tolerance / 4)
+    curves = _merge_curves([item for item in items if item.kind == "curve"], tolerance / 4)
+    result = [item for item in items if item.kind not in {"line", "curve"}] + list(lines) + list(curves)
+    result.sort(key=lambda item: (item.kind, item.comparison_geometry.bounds, item.object_paths))
+    return result, warnings

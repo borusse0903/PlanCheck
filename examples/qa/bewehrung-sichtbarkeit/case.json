@@ -1,0 +1,37 @@
+{
+  "id": "bewehrung-sichtbarkeit",
+  "before": "alt.pdf",
+  "after": "neu.pdf",
+  "expected": [
+    {
+      "page": 1,
+      "category": "geometry_changed",
+      "kind": "line",
+      "before_mm": [
+        88.19444,
+        233.89167
+      ],
+      "after_mm": [
+        90.4875,
+        233.89167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "properties_changed",
+      "kind": "text",
+      "before_mm": [
+        281,
+        235.8
+      ],
+      "after_mm": [
+        282.5,
+        235.8
+      ],
+      "radius_mm": 3,
+      "property": "font_name"
+    }
+  ],
+  "comparison": {},
+  "expect_ink": true
+}

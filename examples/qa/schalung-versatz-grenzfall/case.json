@@ -1,0 +1,137 @@
+{
+  "id": "schalung-versatz-grenzfall",
+  "before": "alt.pdf",
+  "after": "neu.pdf",
+  "expected": [
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "line",
+      "before_mm": [
+        114.65278,
+        236.36111
+      ],
+      "after_mm": [
+        139.34722,
+        236.36111
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        153.45833,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        153.45833,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        153.45833,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        153.45833,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        225.77778,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        225.77778,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        225.77778,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        225.77778,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        338.66667,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        338.66667,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        338.66667,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        338.66667,
+        68.96806
+      ]
+    }
+  ],
+  "comparison": {
+    "max_move_mm": 10
+  },
+  "expect_ink": true,
+  "known_limit": "Der bekannte Versatz von 24,7 mm liegt ausserhalb des Suchradius von 10 mm.",
+  "baseline_gap": {
+    "false_positive": 2,
+    "missed": 1
+  }
+}

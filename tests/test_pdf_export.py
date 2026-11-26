@@ -1,0 +1,323 @@
+from itertools import combinations
+import subprocess
+import sys
+
+import pikepdf
+import pypdfium2
+import pytest
+
+from plancheck import ComparisonOptions, PdfExportOptions, analyze_pdf, export_pdf_result
+from plancheck.normalize import KINDS, normalize_page
+
+RED = (211, 47, 47)
+GOLD = (182, 146, 0)
+WHITE = (255, 255, 255)
+
+
+def make_pdf(path, content, *, image=False, book=None):
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 160))
+        page.Resources = pikepdf.Dictionary(
+            Font=pikepdf.Dictionary(
+                F1=pikepdf.Dictionary(
+                    Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
+                    BaseFont=pikepdf.Name.Courier,
+                ),
+            )
+        )
+        if image:
+            stream = pdf.make_stream(bytes([20, 190, 230]))
+            stream.Type = pikepdf.Name.XObject
+            stream.Subtype = pikepdf.Name.Image
+            stream.Width = stream.Height = 1
+            stream.BitsPerComponent = 8
+            stream.ColorSpace = pikepdf.Name.DeviceRGB
+            page.Resources.XObject = pikepdf.Dictionary(Im=stream)
+        page.Contents = pdf.make_stream(content)
+        if book:
+            book(pdf, page)
+        pdf.save(path)
+    return path
+
+
+def render(path, scale=4, index=0):
+    with pypdfium2.PdfDocument(path) as pdf:
+        page = pdf[index]
+        try:
+            bitmap = page.render(scale=scale)
+            try:
+                return bitmap.to_pil().convert("RGB")
+            finally:
+                bitmap.close()
+        finally:
+            page.close()
+
+
+def pixels(image):
+    if hasattr(image, "get_flattened_data"):
+        return image.get_flattened_data()
+    return image.getdata()
+
+
+def neighborhood(image, x, y, color, *, scale=4, width=4):
+    cx, cy = int(x * scale), image.height - 1 - int(y * scale)
+    region = image.crop((cx - width, cy - width, cx + width + 1, cy + width + 1))
+    return any(max(abs(a - b) for a, b in zip(pixel, color)) <= 4 for pixel in pixels(region))
+
+
+def test_change_colors_and_coincident_layers(tmp_path):
+    before = make_pdf(tmp_path / "old.pdf", b"""
+        2 w 10 20 m 40 20 l S
+        10 45 m 42 45 l S
+        10 70 m 44 70 l S
+        10 95 m 46 95 l S
+        10 120 m 48 120 l S
+        q .3 .3 .8 rg 85 58 38 26 re f Q
+    """)
+    after = make_pdf(tmp_path / "new.pdf", b"""
+        2 w 10 20 m 40 20 l S
+        13 50 m 45 50 l S
+        10 70 m 47 70 l S
+        q 0 0 1 RG 10 95 m 46 95 l S Q
+        10 145 m 50 145 l S
+        q .2 .6 .2 rg 85 58 38 26 re f Q
+        q .6 .6 .6 rg 7 46 45 7 re f Q
+    """)
+    source_bytes = before.read_bytes(), after.read_bytes()
+    output = tmp_path / "out.pdf"
+    report = export_pdf_result(before, after, output, ComparisonOptions(max_move_mm=3))
+    assert report.uncertain_changes == 0
+    assert report.marked_changes == 7
+    assert (before.read_bytes(), after.read_bytes()) == source_bytes
+    image = render(output)
+    for x, y, color in (
+        (20, 20, (0, 0, 0)), (20, 45, GOLD), (20, 50, RED), (20, 70, RED),
+        (20, 95, RED), (20, 96.5, GOLD), (20, 120, GOLD), (20, 145, RED),
+        (100, 58, RED), (100, 57, GOLD),
+    ):
+        assert neighborhood(image, x, y, color), (x, y, color)
+    with pikepdf.open(output) as pdf:
+        assert not any(
+            obj.get("/Subtype") == pikepdf.Name.Image
+            for obj in pdf.objects if isinstance(obj, pikepdf.Stream)
+        )
+
+
+@pytest.mark.parametrize("mode, expected, pixel", [
+    ("original", (0, 255, 0), (20, 190, 230)),
+    ("black", (0, 0, 0), (255, 255, 255)),
+    ("grayscale", (182, 182, 182), (144, 144, 144)),
+])
+def test_plan_modes_independent_of_custom_changes(tmp_path, mode, expected, pixel):
+    common = b"""
+        q /DeviceRGB cs 0 1 0 sc 20 30 40 20 re f Q
+        q 40 0 0 40 100 40 cm /Im Do Q
+        BT /F1 11 Tf 20 120 Td (Original font) Tj ET
+    """
+    before = make_pdf(tmp_path / "old.pdf", common + b"10 60 m 50 60 l S", image=True)
+    after = make_pdf(tmp_path / "new.pdf", common + b"10 90 m 50 90 l S", image=True)
+    output = tmp_path / "out.pdf"
+    options = PdfExportOptions(new_color="#1234FF", old_color="#B00060", plan_mode=mode)
+    export_pdf_result(before, after, output, ComparisonOptions(max_move_mm=1), options)
+    rendered = render(output)
+    assert neighborhood(rendered, 30, 40, expected)
+    assert neighborhood(rendered, 110, 50, pixel)
+    assert neighborhood(rendered, 25, 90, (18, 52, 255))
+    assert neighborhood(rendered, 25, 60, (176, 0, 96))
+    assert any(getattr(element, "text", None) == "Original font"
+               for element in analyze_pdf(output).pages[0].elements)
+    with pikepdf.open(output) as saved:
+        assert saved.pages[0].Resources.Font.F1.BaseFont == pikepdf.Name.Courier
+
+
+def test_ambiguous_changes_never_get_marker(tmp_path):
+    before = make_pdf(tmp_path / "old.pdf", b"2 w 50 50 m 100 50 l S")
+    after = make_pdf(tmp_path / "new.pdf", b"2 w 50 44 m 100 44 l S 50 56 m 100 56 l S")
+    output = tmp_path / "result.pdf"
+    report = export_pdf_result(before, after, output)
+    assert report.uncertain_changes == 1 and report.marked_changes == 0
+    assert render(after).tobytes() == render(output).tobytes()
+
+
+@pytest.mark.parametrize("hidden", [
+    frozenset(group)
+    for size in range(len(KINDS) + 1)
+    for group in combinations(KINDS, size)
+])
+def test_all_hide_combinations_on_nested_mixed_content(drawing, tmp_path, hidden):
+    output = tmp_path / "result.pdf"
+    report = export_pdf_result(
+        drawing, drawing, output,
+        ComparisonOptions(exclude=frozenset(KINDS)),
+        PdfExportOptions(plan_mode="grayscale", hide_excluded=hidden),
+    )
+    assert report.marked_changes == 0
+    document = analyze_pdf(output)
+    elements, warnings = normalize_page(document.pages[0], frozenset(KINDS), 0.1)
+    assert warnings == []
+    assert {element.kind for element in elements} == set(KINDS) - hidden
+    image = render(output, scale=1)
+    assert all(r == g == b for r, g, b in pixels(image))
+    if len(hidden) == len(KINDS):
+        assert image.getextrema() == ((255, 255),) * 3
+
+
+def test_one_reused_form_occurrence_is_marked(tmp_path):
+    def reused(pdf, page):
+        form = pdf.make_stream(b"1 0 1 RG 2 w 0 0 m 40 0 l S")
+        form.Type = pikepdf.Name.XObject
+        form.Subtype = pikepdf.Name.Form
+        form.BBox = pikepdf.Array([-2, -3, 43, 5])
+        form.Resources = pikepdf.Dictionary()
+        nested = pdf.make_stream(b"/F Do")
+        nested.Type = pikepdf.Name.XObject
+        nested.Subtype = pikepdf.Name.Form
+        nested.BBox = form.BBox
+        nested.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(F=form))
+        page.Resources.XObject = pikepdf.Dictionary(N=nested)
+
+    first = b"q 1 0 0 1 20 25 cm /N Do Q "
+    before = make_pdf(tmp_path / "before.pdf", first + b"q 1 0 0 1 20 75 cm /N Do Q", book=reused)
+    after = make_pdf(tmp_path / "after.pdf", first + b"q 1 0 0 1 20 85 cm /N Do Q", book=reused)
+    output = tmp_path / "result.pdf"
+    export_pdf_result(before, after, output)
+    rendered = render(output)
+    assert neighborhood(rendered, 35, 25, (255, 0, 255))
+    assert neighborhood(rendered, 35, 75, GOLD)
+    assert neighborhood(rendered, 35, 85, RED)
+    assert not neighborhood(rendered, 35, 25, RED)
+
+
+def test_clipping_and_curve_commands_are_retained(tmp_path):
+    unchanged = b"q 15 20 30 20 re W n 0 1 0 rg 0 10 70 50 re f Q"
+    before = make_pdf(tmp_path / "before.pdf", unchanged + b" 20 90 m 40 130 70 130 90 90 c S")
+    after = make_pdf(tmp_path / "after.pdf", unchanged + b" 20 97 m 40 137 70 137 90 97 c S")
+    output = tmp_path / "result.pdf"
+    export_pdf_result(before, after, output, options=PdfExportOptions(plan_mode="black"))
+    rendered = render(output)
+    assert neighborhood(rendered, 20, 25, (0, 0, 0))
+    assert neighborhood(rendered, 60, 25, WHITE)
+    with pikepdf.open(output) as pdf:
+        page = pdf.pages[0]
+        assert "W" in {str(item.operator) for item in pikepdf.parse_content_stream(page)}
+        overlay, = page.Resources.XObject.values()
+        curves = [item for item in pikepdf.parse_content_stream(overlay) if str(item.operator) == "c"]
+        assert len(curves) == 2
+
+
+def test_removed_text_and_existing_image_stay_pdf_objects(tmp_path):
+    before = make_pdf(tmp_path / "before.pdf", b"""
+        BT /F1 12 Tf 20 100 Td (Alt) Tj ET
+        q 30 0 0 30 100 40 cm /Im Do Q
+    """, image=True)
+    after = make_pdf(tmp_path / "after.pdf", b"")
+    output = tmp_path / "result.pdf"
+    export_pdf_result(before, after, output)
+    elements = analyze_pdf(output).pages[0].elements
+    assert any(getattr(element, "text", "") == "Alt" for element in elements)
+    assert any(getattr(element, "pixel_size", None) == (1, 1) for element in elements)
+    assert neighborhood(render(output), 100, 55, GOLD)
+
+
+def test_preserves_page_metadata_and_old_only_pages(tmp_path):
+    before = make_pdf(tmp_path / "before.pdf", b"20 20 m 40 20 l S")
+    with pikepdf.open(before, allow_overwriting_input=True) as pdf:
+        old_only = pdf.add_blank_page(page_size=(270, 500))
+        old_only.obj.CropBox = pikepdf.Array([10, 20, 250, 490])
+        old_only.obj.Rotate = 270
+        old_only.obj.UserUnit = 2
+        old_only.Contents = pdf.make_stream(b"2 w 20 70 m 50 70 l S")
+        pdf.save()
+    after = make_pdf(tmp_path / "after.pdf", b"20 20 m 40 20 l S")
+    with pikepdf.open(after, allow_overwriting_input=True) as pdf:
+        page = pdf.pages[0]
+        page.obj.TrimBox = pikepdf.Array([5, 5, 170, 140])
+        page.obj.Rotate = 90
+        page.obj.UserUnit = 3
+        pdf.save()
+    output = tmp_path / "result.pdf"
+    export_pdf_result(before, after, output)
+    with pikepdf.open(output) as pdf:
+        first, second = pdf.pages
+        assert tuple(first.obj.TrimBox) == (5, 5, 170, 140)
+        assert (first.obj.Rotate, first.obj.UserUnit) == (90, 3)
+        assert tuple(second.obj.MediaBox) == (0, 0, 270, 500)
+        assert tuple(second.obj.CropBox) == (10, 20, 250, 490)
+        assert (second.obj.Rotate, second.obj.UserUnit) == (270, 2)
+    rendered = render(output, index=1)
+    assert any(r > 140 and 90 < g < 170 and b < 50 for r, g, b in pixels(rendered))
+
+
+def test_cli_options_input_protection_and_validation(tmp_path):
+    before = make_pdf(tmp_path / "before.pdf", b"20 20 m 40 20 l S")
+    after = make_pdf(tmp_path / "after.pdf", b"")
+    original = before.read_bytes()
+    output = tmp_path / "result.pdf"
+    command = [sys.executable, "-m", "plancheck", "export-pdf", str(before), str(after)]
+    subprocess.run(
+        [*command, str(output), "--plan-colors", "black", "--new-color", "#005500"],
+        check=True,
+    )
+    assert output.is_file()
+    assert subprocess.run([*command, str(before)], capture_output=True).returncode == 1
+    assert subprocess.run([*command, str(output), "--hide-excluded", "line"], capture_output=True).returncode == 1
+    assert before.read_bytes() == original
+
+
+def test_overlay_inherits_transformed_form_clip(tmp_path):
+    def nested(pdf, page):
+        form = pdf.make_stream(b"2 w -10 0 m 80 0 l S")
+        form.Type = pikepdf.Name.XObject
+        form.Subtype = pikepdf.Name.Form
+        form.BBox = pikepdf.Array([-15, -3, 85, 4])
+        form.Resources = pikepdf.Dictionary()
+        page.Resources.XObject = pikepdf.Dictionary(F=form)
+
+    before = make_pdf(
+        tmp_path / "before.pdf",
+        b"q 35 30 30 60 re W n 1 0 0 1 10 40 cm /F Do Q",
+        book=nested,
+    )
+    after = make_pdf(
+        tmp_path / "after.pdf",
+        b"q 35 30 30 60 re W n 1 0 0 1 10 50 cm /F Do Q",
+        book=nested,
+    )
+    output = tmp_path / "result.pdf"
+    report = export_pdf_result(before, after, output)
+    assert report.warnings == ()
+    rendered = render(output)
+    assert neighborhood(rendered, 50, 40, GOLD)
+    assert neighborhood(rendered, 50, 50, RED)
+    for y in (40, 50):
+        assert neighborhood(rendered, 20, y, WHITE)
+        assert neighborhood(rendered, 75, y, WHITE)
+
+
+def test_black_plan_preserves_original_graphics_state_alpha(tmp_path):
+    def with_alpha(pdf, page):
+        page.Resources.ExtGState = pikepdf.Dictionary(Faint=pikepdf.Dictionary(ca=0.5))
+
+    source = make_pdf(
+        tmp_path / "source.pdf", b"q /Faint gs 0 0 1 rg 20 30 40 30 re f Q", book=with_alpha,
+    )
+    output = tmp_path / "result.pdf"
+    export_pdf_result(source, source, output, options=PdfExportOptions(plan_mode="black"))
+    assert neighborhood(render(output), 30, 40, (127, 127, 127))
+    with pikepdf.open(output) as pdf:
+        assert float(pdf.pages[0].Resources.ExtGState.Faint.ca) == 0.5
+
+
+def test_inline_image_is_recolored_or_removed(tmp_path):
+    source = make_pdf(
+        tmp_path / "source.pdf",
+        b"q 30 0 0 30 30 30 cm BI /W 1 /H 1 /BPC 8 /CS /RGB ID \x00\xff\x00\nEI Q",
+    )
+    gray = tmp_path / "gray.pdf"
+    hidden = tmp_path / "hidden.pdf"
+    options = ComparisonOptions(exclude={"image"})
+    export_pdf_result(source, source, gray, options, PdfExportOptions(plan_mode="grayscale"))
+    assert neighborhood(render(gray), 40, 40, (150, 150, 150))
+    export_pdf_result(source, source, hidden, options, PdfExportOptions(hide_excluded={"image"}))
+    assert neighborhood(render(hidden), 40, 40, WHITE)
+    assert analyze_pdf(hidden).pages[0].elements == ()

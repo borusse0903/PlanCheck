@@ -1,0 +1,23 @@
+{
+  "id": "bewehrung-transparenz",
+  "before": "alt.pdf",
+  "after": "neu.pdf",
+  "expected": [
+    {
+      "page": 1,
+      "category": "properties_changed",
+      "kind": "area",
+      "before_mm": [
+        246.94444,
+        232.48056
+      ],
+      "after_mm": [
+        246.94444,
+        232.48056
+      ],
+      "property": "fill_rgba"
+    }
+  ],
+  "comparison": {},
+  "expect_ink": true
+}

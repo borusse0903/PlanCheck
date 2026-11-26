@@ -1,0 +1,33 @@
+Drittanbieter-Komponenten der Windows-Ausgabe von PlanCheck 0.1
+
+Die mitgelieferten Lizenztexte befinden sich in runtime/LICENSE.txt und in
+runtime/Lib/site-packages in den jeweiligen .dist-info-Verzeichnissen und
+den Paketverzeichnissen. Die DLLs werden dynamisch geladen. Die Bibliotheken
+sind als separate Dateien vorhanden und können durch kompatible Versionen
+ersetzt werden. Die Weitergabe richtet sich nach den beiliegenden Lizenzen.
+
+CPython 3.13.17 – Python Software Foundation License
+https://www.python.org/downloads/release/python-31317/
+
+PySide6 Essentials und Shiboken6 6.12.0 – LGPL-3.0 für diese Ausgabe.
+Qt 6.12.0 – für die enthaltenen Qt-Module gelten die Lizenztexte im Paket.
+Passender Qt- und Qt-for-Python-Quellcode wird vom jeweiligen Projekt
+bereitgestellt:
+https://download.qt.io/official_releases/qt/6.12/6.12.0/single/
+https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.12.0
+Die mitgelieferten Qt-Bibliotheken dürfen gemäß den anwendbaren
+LGPL-Bestimmungen ausgetauscht und für die Fehlersuche daran untersucht werden.
+
+pypdfium2 5.15.2 und PDFium – Apache-2.0/BSD-3-Clause und BSD-artige
+PDFium-Lizenz einschließlich Drittanbieter-Hinweisen im Paket.
+https://github.com/pypdfium2-team/pypdfium2
+
+pikepdf 10.18.2 – MPL-2.0. Quellcode der ausgelieferten Version:
+https://pypi.org/project/pikepdf/10.18.2/#files
+Die zugehörigen qpdf-Lizenzhinweise liegen im Paket.
+
+Weitere Abhängigkeiten sind Shapely mit GEOS, NumPy, Pillow, lxml und
+packaging. Deren mitgelieferte Lizenztexte und Quellcode-Links stehen in
+den Paketverzeichnissen unter runtime/Lib/site-packages.
+GEOS wurde als unveränderte Bibliothek aus dem Shapely-Wheel übernommen:
+https://github.com/libgeos/geos/releases

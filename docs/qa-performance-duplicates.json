@@ -1,0 +1,29 @@
+{
+  "python": "3.12.14",
+  "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+  "pdfium": "159.0.8149.0@sourcebuild-toolchained",
+  "pikepdf": "10.18.2",
+  "shapely": "2.2.0",
+  "results": [
+    {
+      "grid_entries": 8000,
+      "exact_duplicates": 512,
+      "extract_seconds": 0.363,
+      "compare_seconds": 0.645,
+      "json_seconds": 0.403,
+      "json_bytes": 18218382,
+      "compare_peak_rss_mib": 107.8,
+      "counts": {
+        "unchanged": 8496,
+        "uncertain": 512,
+        "moved": 10
+      },
+      "objects_before": 8593,
+      "objects_after": 8593,
+      "pdf_seconds": 1.098,
+      "pdf_bytes": 41305,
+      "pdf_marked": 10,
+      "pdf_peak_rss_mib": 110.2
+    }
+  ]
+}

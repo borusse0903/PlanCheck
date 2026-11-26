@@ -1,0 +1,222 @@
+import json
+import subprocess
+import sys
+from dataclasses import replace
+
+import pikepdf
+import pytest
+import pypdfium2
+
+from plancheck import ComparisonOptions, analyze_pdf, compare_documents, compare_pdfs
+
+
+def _pdf(path, content, *, size=(500, 400), box=None, rotate=0, unit=1, image=None):
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=size)
+        page.obj.Rotate = rotate
+        page.obj.UserUnit = unit
+        if box:
+            page.obj.CropBox = pikepdf.Array(box)
+        if image is not None:
+            stream = pdf.make_stream(bytes(image))
+            stream.Type = pikepdf.Name.XObject
+            stream.Subtype = pikepdf.Name.Image
+            stream.Width = stream.Height = 1
+            stream.BitsPerComponent = 8
+            stream.ColorSpace = pikepdf.Name.DeviceRGB
+            page.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im=stream))
+        page.Contents = pdf.make_stream(content)
+        pdf.save(path)
+    return path
+
+
+def test_all_definite_change_categories(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"""
+        10 20 m 30 20 l S  10 60 m 32 60 l S  10 100 m 34 100 l S
+        10 140 m 36 140 l S  10 180 m 38 180 l S
+    """)
+    after = _pdf(tmp_path / "after.pdf", b"""
+        30 20 m 10 20 l S  13 64 m 35 64 l S  10 100 m 37 100 l S
+        q 1 0 0 RG 2 w [3 2] 1 d 10 140 m 36 140 l S Q
+        10 220 m 40 220 l S
+    """)
+    page, = compare_pdfs(before, after, ComparisonOptions(max_move_mm=4)).pages
+    categories = {item.category: item for item in page.changes}
+    assert len(categories) == len(page.changes) == 6
+    assert categories.keys() == {
+        "unchanged", "moved", "geometry_changed", "properties_changed", "removed", "added",
+    }
+    assert categories["moved"].displacement_mm == pytest.approx((3 * 25.4 / 72, 4 * 25.4 / 72))
+    assert categories["moved"].geometric_heuristic
+    assert categories["geometry_changed"].geometric_heuristic
+    assert categories["properties_changed"].changed_properties == (
+        "dash_array_mm", "dash_phase_mm", "stroke_rgba", "stroke_width_mm",
+    )
+
+
+def test_equivalent_pdf_reordered_segmented_and_with_form_rotation(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"""
+        2 w 20 30 m 80 30 l S  20 60 m 80 60 l S
+        20 100 m 40 130 60 130 80 100 c S
+    """, size=(400, 300))
+    after = tmp_path / "after.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 250))
+        page.obj.CropBox = pikepdf.Array([10, 20, 160, 220])
+        page.obj.Rotate = 90
+        page.obj.UserUnit = 2
+        form = pdf.make_stream(b"""
+            2 w 80 60 m 20 60 l S
+            50 30 m 20 30 l S  50 30 m 80 30 l S
+            80 100 m 70 115 60 122.5 50 122.5 c
+            40 122.5 30 115 20 100 c S
+        """)
+        form.Type = pikepdf.Name.XObject
+        form.Subtype = pikepdf.Name.Form
+        form.BBox = pikepdf.Array([0, 0, 400, 300])
+        form.Resources = pikepdf.Dictionary()
+        page.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Fm=form))
+        page.Contents = pdf.make_stream(b"q 0 .5 -.5 0 160 20 cm /Fm Do Q")
+        pdf.save(after)
+    page, = compare_pdfs(before, after).pages
+    assert len(page.changes) == 3
+    assert {change.category for change in page.changes} == {"unchanged"}
+    assert any(len(element.object_paths) == 2 for element in page.after_elements)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ambiguous_moves_are_unassigned(tmp_path, reverse):
+    single = _pdf(tmp_path / "single.pdf", b"100 100 m 120 100 l S")
+    pair = _pdf(tmp_path / "pair.pdf", b"100 94 m 120 94 l S 100 106 m 120 106 l S")
+    before, after = (pair, single) if reverse else (single, pair)
+    page, = compare_pdfs(before, after).pages
+    assert len(page.changes) == (2 if reverse else 1)
+    for change in page.changes:
+        assert change.category == "uncertain"
+        assert change.reason == "ambiguous_moved"
+        assert change.after_id is None
+        assert len(change.candidate_after_ids) == (1 if reverse else 2)
+
+
+def test_duplicate_geometry_does_not_get_forced_assignment(tmp_path):
+    source = _pdf(tmp_path / "dup.pdf", b"1 1 m 20 1 l S 1 1 m 20 1 l S")
+    page, = compare_pdfs(source, source).pages
+    assert len(page.changes) == 2
+    assert all(
+        change.reason == "ambiguous_unchanged" and change.candidate_after_ids == (0, 1)
+        for change in page.changes
+    )
+
+
+@pytest.mark.parametrize("excluded", ["text", "line", "curve", "area", "image"])
+def test_filters_are_independent(drawing, excluded):
+    result = compare_pdfs(drawing, drawing, ComparisonOptions(exclude={excluded}))
+    page = result.pages[0]
+    assert {item.kind for item in page.before_elements} == {
+        "text", "line", "curve", "area", "image",
+    } - {excluded}
+    assert all(change.category == "unchanged" for change in page.changes)
+    assert result.excluded_kinds == (excluded,)
+
+
+def test_tolerance_and_maximum_move_are_in_sheet_mm(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"10 10 m 70 10 l S", unit=2)
+    after = _pdf(tmp_path / "after.pdf", b"10 10.2 m 70 10.2 l S", unit=2)
+    assert compare_pdfs(before, after, ComparisonOptions(0.15)).pages[0].changes[0].category == "unchanged"
+    assert compare_pdfs(before, after, ComparisonOptions(0.1)).pages[0].changes[0].category == "moved"
+    result = compare_pdfs(before, after, ComparisonOptions(0.1, 0.12))
+    assert {change.category for change in result.pages[0].changes} == {"added", "removed"}
+
+
+def test_area_holes_and_explicit_vs_implicit_closure(tmp_path):
+    outline = b"10 10 m 70 10 l 70 70 l 10 70 l"
+    hole = b"25 25 m 25 55 l 55 55 l 55 25 l"
+    a = _pdf(tmp_path / "a.pdf", outline + b" h " + hole + b" h f")
+    b = _pdf(tmp_path / "b.pdf", hole + b" " + outline + b" f*")
+    c = _pdf(tmp_path / "c.pdf", outline + b" f")
+    assert compare_pdfs(a, b).pages[0].changes[0].category == "unchanged"
+    assert compare_pdfs(a, c).pages[0].changes[0].category == "geometry_changed"
+
+
+def test_image_content_and_absent_fingerprints(tmp_path):
+    content = b"q 20 0 0 20 40 40 cm /Im Do Q"
+    before = _pdf(tmp_path / "before.pdf", content, image=(255, 0, 0))
+    after = _pdf(tmp_path / "after.pdf", content, image=(0, 0, 255))
+    change, = compare_pdfs(before, after).pages[0].changes
+    assert change.category == "properties_changed"
+    assert change.changed_properties == ("pixel_digest",)
+    change, = compare_documents(analyze_pdf(before), analyze_pdf(after)).pages[0].changes
+    assert change.reason == "image_content_unavailable"
+    assert change.after_id is None
+
+
+def test_unpaired_pages_and_analysis_warnings(drawing):
+    document = analyze_pdf(drawing, max_form_depth=0)
+    page = replace(document.pages[0], number=2)
+    before = replace(document, pages=(document.pages[0], page))
+    after = replace(document, pages=(document.pages[0],))
+    result = compare_documents(before, after)
+    assert result.pages[0].before_warnings
+    missing = result.pages[1]
+    assert (missing.before_page, missing.after_page) == (2, None)
+    assert missing.changes[0].category == "removed"
+
+
+def test_compare_cli_json(tmp_path):
+    before = _pdf(tmp_path / "vorher.pdf", b"1 1 m 20 1 l S")
+    after = _pdf(tmp_path / "nacher.pdf", b"20 1 m 1 1 l S")
+    out = tmp_path / "vergleich.json"
+    command = [sys.executable, "-m", "plancheck", "compare", str(before), str(after)]
+    subprocess.run([*command, str(out), "--exclude", "image", "--exclude", "text"], check=True)
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert result["schema_version"] == 1
+    assert result["excluded_kinds"] == ["image", "text"]
+    assert result["pages"][0]["changes"][0]["category"] == "unchanged"
+    original = after.read_bytes()
+    result = subprocess.run([*command, str(after)], check=False, capture_output=True)
+    assert result.returncode == 1
+    assert after.read_bytes() == original
+
+
+def test_segmented_drawings_render_identically(tmp_path):
+    continuous = _pdf(
+        tmp_path / "continuous.pdf", b"4 w 20 20 m 120 20 l S  20 80 m 120 80 l S",
+    )
+    segmented = _pdf(
+        tmp_path / "segmented.pdf",
+        b"4 w 120 80 m 20 80 l S  120 20 m 70 20 l S  20 20 m 70 20 l S",
+    )
+
+    def render(path):
+        with pypdfium2.PdfDocument(path) as pdf:
+            page = pdf[0]
+            try:
+                bitmap = page.render()
+                try:
+                    return bitmap.to_pil().tobytes()
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+
+    assert render(continuous) == render(segmented)
+    page, = compare_pdfs(continuous, segmented).pages
+    assert [item.category for item in page.changes] == ["unchanged", "unchanged"]
+
+
+def test_moved_line_can_also_have_changed_properties(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"10 20 m 30 20 l S")
+    after = _pdf(tmp_path / "after.pdf", b"1 0 0 RG 10 25 m 30 25 l S")
+    change, = compare_pdfs(before, after).pages[0].changes
+    assert change.category == "moved"
+    assert change.changed_properties == ("stroke_rgba",)
+
+
+def test_reversed_dash_phase_accounts_for_direction(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"[3 2] 0 d 10 20 m 26 20 l S")
+    equivalent = _pdf(tmp_path / "equivalent.pdf", b"[3 2] 2 d 26 20 m 10 20 l S")
+    unequal = _pdf(tmp_path / "unequal.pdf", b"[3 2] 0 d 26 20 m 10 20 l S")
+    assert compare_pdfs(before, equivalent).pages[0].changes[0].category == "unchanged"
+    change, = compare_pdfs(before, unequal).pages[0].changes
+    assert change.category == "properties_changed"
+    assert change.changed_properties == ("dash_phase_mm",)

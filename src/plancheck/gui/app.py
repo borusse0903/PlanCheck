@@ -1,0 +1,711 @@
+"""Anwendung und Steuerung der beiden PlanCheck-Ansichten."""
+
+from functools import partial
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QDialog, QFileDialog,
+    QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QSizeGrip, QToolButton,
+    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from . import theme
+from .backend import build_result, inspect_plan, save_result
+from .jobs import Jobs
+from .preview import Preview
+from .settings import SettingsDialog, TYPE_NAMES, load_preferences, store_preferences
+from .widgets import Check, Dropdown, FileField, Sidebar, Switch, TitleBar, divider, shadow, swatch, tag
+
+TITLES = ("Plan A (Referenz)", "Plan B (Vergleich)")
+CHANGE_LABELS = {
+    "moved": "verschoben",
+    "geometry_changed": "Geometrie",
+    "properties_changed": "Eigenschaften",
+}
+
+
+class Window(QMainWindow):
+    def __init__(self, settings=None):
+        super().__init__()
+        self.setWindowTitle("PlanCheck 0.1")
+        self.setWindowIcon(theme.icon("mark", theme.WHITE, 32))
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        self.setMinimumSize(820, 525)
+        self.settings = settings if settings is not None else QSettings("PlanCheck", "PlanCheck")
+        self.prefs = load_preferences(self.settings)
+        self.jobs = Jobs(self)
+        self.workspace = TemporaryDirectory(prefix="plancheck-")
+        self.paths = [None, None]
+        self.plans = [None, None]
+        self.path_revisions = [0, 0]
+        self.report = None
+        self.result_file = None
+        self.result_sizes = ()
+        self.run_id = 0
+        self.comparing = self.saving = False
+        self.variant_running = False
+        self.variants = {}
+        self.mark_items = []
+        self.active_change = 1
+        self.closing = False
+        self.dialogs = set()
+        self.window_shortcuts = []
+
+        self.shell = QWidget(objectName="shell")
+        self.setCentralWidget(self.shell)
+        self.setStyleSheet(theme.STYLESHEET)
+        root = QVBoxLayout(self.shell)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(TitleBar(self))
+        self.stack = QStackedWidget()
+        root.addWidget(self.stack, 1)
+        self.stack.addWidget(self._input_view())
+        self.stack.addWidget(self._result_view())
+        root.addWidget(self._footer())
+        self.variant_timer = QTimer(self, interval=120, singleShot=True)
+        self.variant_timer.timeout.connect(self._preview_variant)
+        self.setAcceptDrops(True)
+        for key, callback in (
+            ("Ctrl+O", partial(self.choose_file, 0)), ("Ctrl+Shift+O", partial(self.choose_file, 1)),
+            ("Ctrl+Return", self.start_comparison), ("Ctrl+S", self.choose_result),
+            ("Ctrl+0", self.fit), ("Ctrl+,", self.configure),
+        ):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(callback)
+            self.window_shortcuts.append(shortcut)
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1440, screen.width() - 24), min(808, screen.height() - 30))
+        geometry = self.settings.value("window/geometry")
+        if geometry:
+            self.restoreGeometry(geometry)
+        self.sync.setChecked(self.settings.value("view/sync", True, type=bool))
+        self.display.setCurrentIndex(max(0, min(2, self.settings.value("view/display", 0, type=int))))
+        self._update_layer_rows()
+        self._update_actions()
+
+    def _input_view(self):
+        page = QWidget(objectName="inputView")
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        top = QWidget(objectName="filebar")
+        top.setFixedHeight(126)
+        row = QHBoxLayout(top)
+        row.setContentsMargins(30, 13, 18, 16)
+        row.setSpacing(15)
+        self.fields = [FileField(title, name) for title, name in zip(TITLES, ("openA", "openB"))]
+        for index, field in enumerate(self.fields):
+            field.browse.connect(partial(self.choose_file, index))
+        row.addWidget(self.fields[0], 10)
+        swap = theme.button("swap", role="plain", size=31, tip="Plan A und Plan B tauschen")
+        swap.setObjectName("swapPlans")
+        swap.setFixedWidth(57)
+        swap.clicked.connect(self.swap)
+        row.addWidget(swap)
+        row.addWidget(self.fields[1], 10)
+        self.compare_button = shadow(theme.button("play", "Vergleichen", role="red", color=theme.WHITE, size=26))
+        self.compare_button.setObjectName("compareButton")
+        self.compare_button.setMinimumHeight(61)
+        self.compare_button.clicked.connect(self.start_comparison)
+        row.addWidget(self.compare_button)
+        settings = shadow(theme.button("gear", size=28, tip="Einstellungen"))
+        settings.setObjectName("openSettings")
+        settings.setFixedSize(55, 57)
+        settings.clicked.connect(self.configure)
+        row.addWidget(settings)
+        column.addWidget(top)
+        body = QHBoxLayout()
+        body.setContentsMargins(8, 16, 8, 19)
+        body.setSpacing(12)
+        self.previews = [shadow(Preview(self.jobs, title)) for title in TITLES]
+        for index, preview in enumerate(self.previews):
+            preview.canvas.setObjectName(f"preview{'A' if index == 0 else 'B'}")
+            preview.canvas.changed.connect(partial(self._sync_view, index))
+            preview.canvas.failed.connect(self._preview_error)
+            body.addWidget(preview, 5)
+        self.layers = shadow(Sidebar("Layer", "layers"))
+        self.layers.setMinimumWidth(211)
+        body.addWidget(self.layers, 3)
+        column.addLayout(body, 1)
+        return page
+
+    def _result_view(self):
+        page = QWidget(objectName="resultView")
+        body = QHBoxLayout(page)
+        body.setContentsMargins(13, 59, 13, 36)
+        body.setSpacing(16)
+        self.result = shadow(Preview(self.jobs, "Ergebnis – Zusammengeführter Plan"))
+        self.result.canvas.setObjectName("resultPreview")
+        self.result.canvas.failed.connect(self._preview_error)
+        body.addWidget(self.result, 14)
+        self.changes = shadow(Sidebar("Abweichungen (0)", "play", result=True))
+        self.changes.setMinimumWidth(235)
+        body.addWidget(self.changes, 5)
+        return page
+
+    def _start_button(self):
+        button = QToolButton(objectName="footerLogo")
+        size = QSize(theme.FOOTER_HEIGHT, theme.FOOTER_HEIGHT)
+        button.setFixedSize(size)
+        button.setIconSize(size)
+        button.setIcon(theme.footer_icon())
+        button.setAccessibleName("PlanCheck-Startmenü")
+        button.setToolTip(button.accessibleName())
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        menu = QMenu(button, objectName="startMenu")
+        new = menu.addAction("Neuer Vergleich", self._new_comparison)
+        settings = menu.addAction("Einstellungen", self.configure)
+        menu.addSeparator()
+        menu.addAction("Über PlanCheck", self._about)
+        menu.addAction("Beenden", self.close)
+
+        def open_menu():
+            new.setEnabled(not self.comparing and not self.saving)
+            settings.setEnabled(not self.comparing and not self.saving)
+            menu.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+            button.setDown(True)
+            menu.popup(button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+
+        button.clicked.connect(open_menu)
+        menu.aboutToHide.connect(lambda: button.setDown(False))
+        return button
+
+    def _new_comparison(self):
+        if self.stack.currentIndex():
+            self.back()
+        else:
+            self.choose_file(0)
+
+    def _about(self):
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.1\nVergleich technischer Vektor-PDF-Pläne.")
+
+    def _footer(self):
+        bar = theme.Chrome(footer=True)
+        bar.setFixedHeight(theme.FOOTER_HEIGHT)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 9, 0)
+        row.setSpacing(10)
+        row.addWidget(self._start_button())
+        self.footer_row = row
+        self.section_gaps = []
+        self._add_section_gap(row)
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for symbol, label in (("pointer", "Zeiger"), ("hand", "Plan verschieben")):
+            button = shadow(theme.button(symbol, role="mode", size=25, tip=label))
+            button.setObjectName(f"mode_{symbol}")
+            button.setFixedSize(theme.FOOTER_TOOL_SIZE, theme.FOOTER_TOOL_SIZE)
+            button.setCheckable(True)
+            button.setChecked(symbol == "pointer")
+            button.toggled.connect(
+                lambda checked, item=button, name=symbol: item.setIcon(
+                    theme.icon(name, theme.WHITE if checked else theme.INK, 25)
+                )
+            )
+            if symbol == "pointer":
+                button.setIcon(theme.icon(symbol, theme.WHITE, 25))
+            if symbol == "hand":
+                button.toggled.connect(self._set_hand)
+            group.addButton(button)
+            row.addWidget(button)
+        fit = shadow(theme.button("fit", size=24, tip="Ganzes Blatt anzeigen"))
+        fit.setObjectName("fitPlans")
+        fit.setFixedSize(theme.FOOTER_TOOL_SIZE, theme.FOOTER_TOOL_SIZE)
+        fit.clicked.connect(self.fit)
+        row.addWidget(fit)
+        self._add_section_gap(row)
+        self.footer_divider = divider()
+        row.addWidget(self.footer_divider)
+        self._add_section_gap(row)
+
+        self.display_controls = QWidget()
+        view = QHBoxLayout(self.display_controls)
+        view.setContentsMargins(0, 0, 0, 0)
+        view.setSpacing(row.spacing())
+        self.display_label = tag("Darstellung:", "toolbar")
+        view.addWidget(self.display_label)
+        self.display = Dropdown(objectName="displayMode")
+        self.display.setAccessibleName("Darstellung")
+        self.display.addItems(("Nebeneinander", "Nur Plan A", "Nur Plan B"))
+        self.display.setMinimumWidth(156)
+        self.display.currentIndexChanged.connect(self._display_mode)
+        view.addWidget(self.display)
+        self._add_section_gap(view)
+        self.sync_divider = divider()
+        view.addWidget(self.sync_divider)
+        self._add_section_gap(view)
+        linked = QLabel(objectName="syncLink")
+        linked.setPixmap(theme.icon("link", theme.WHITE, 25).pixmap(25, 25))
+        view.addWidget(linked)
+        self.sync_label = tag("Synchronisiert", "toolbar")
+        view.addWidget(self.sync_label)
+        self.sync = Switch("Zoom, Verschiebung und Blattwechsel synchronisieren")
+        self.sync.setObjectName("syncPlans")
+        self.sync.toggled.connect(self._set_sync)
+        view.addWidget(self.sync)
+        row.addWidget(self.display_controls)
+
+        self.result_controls = QWidget()
+        filters = QHBoxLayout(self.result_controls)
+        filters.setContentsMargins(10, 0, 0, 0)
+        filters.setSpacing(11)
+        self.filter_label = tag("Änderungen anzeigen:", "toolbar")
+        filters.addWidget(self.filter_label)
+        options = QFrame(objectName="markFilters")
+        options_row = QHBoxLayout(options)
+        options_row.setContentsMargins(12, 8, 12, 8)
+        self.show_new = Check(objectName="showNewChanges", checked=True)
+        self.show_old = Check(objectName="showOldChanges", checked=True)
+        self.new_swatch = swatch(self.prefs.new_color, 19)
+        self.old_swatch = swatch(self.prefs.old_color, 19)
+        self.new_count = tag("Hinzugekommen (0)", "strong")
+        self.old_count = tag("Entfallen (0)", "strong")
+        self.show_new.setAccessibleName("Neue Darstellungen anzeigen")
+        self.show_old.setAccessibleName("Alte Darstellungen anzeigen")
+        self.show_new.toggled.connect(self._change_visibility)
+        self.show_old.toggled.connect(self._change_visibility)
+        for checkbox, badge, label in (
+            (self.show_new, self.new_swatch, self.new_count), (self.show_old, self.old_swatch, self.old_count),
+        ):
+            options_row.addWidget(checkbox)
+            options_row.addWidget(badge)
+            options_row.addWidget(label)
+            options_row.addSpacing(7)
+        filters.addWidget(options)
+        row.addWidget(self.result_controls)
+        self.result_controls.hide()
+
+        self.status = QLabel(objectName="status")
+        self.status.setMinimumWidth(0)
+        self.status.setMaximumWidth(200)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                  self.status.sizePolicy().verticalPolicy())
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row.addWidget(self.status, 1)
+        row.addStretch(1)
+        self.save_button = shadow(theme.button("download", "Ergebnis (PDF)", size=24))
+        self.save_button.setObjectName("saveResult")
+        self.save_button.setMinimumHeight(48)
+        self.save_button.clicked.connect(self.choose_result)
+        row.addWidget(self.save_button)
+        row.addWidget(QSizeGrip(bar), 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
+        return bar
+
+    def _add_section_gap(self, row):
+        row.addSpacing(8)
+        self.section_gaps.append(row.itemAt(row.count() - 1).spacerItem())
+
+    def _set_status(self, text=""):
+        self.status.setText(text)
+        self.status.setToolTip(text)
+
+    def _error(self, title, error):
+        if self.closing:
+            return
+        self._set_status(title)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.1", title, parent=self)
+        box.setInformativeText(str(error))
+        self.dialogs.add(box)
+        box.finished.connect(lambda: self.dialogs.discard(box))
+        box.open()
+
+    def _preview_error(self, error):
+        self._set_status(f"Vorschau nicht verfügbar: {error}")
+
+    def _update_actions(self):
+        ready = all(self.plans) and not self.comparing and not self.saving
+        self.compare_button.setEnabled(bool(ready))
+        self.compare_button.setText("Vergleich läuft …" if self.comparing else "Vergleichen")
+        self.save_button.setText("Speichert …" if self.saving else "Ergebnis (PDF)")
+        self.save_button.setEnabled(self.result_file is not None and not self.saving)
+
+    def choose_file(self, index):
+        if self.comparing or self.closing:
+            return
+        if self.stack.currentIndex():
+            self.back()
+        initial = self.settings.value("files/directory", "")
+        path, _ = QFileDialog.getOpenFileName(self, f"{TITLES[index]} öffnen", initial, "PDF-Dateien (*.pdf)")
+        if path:
+            self.set_file(index, path)
+
+    def set_file(self, index, path):
+        if self.comparing or self.closing:
+            return
+        path = Path(path)
+        self.back()
+        self.path_revisions[index] += 1
+        revision = self.path_revisions[index]
+        self.paths[index], self.plans[index] = path, None
+        self.fields[index].set_path(path)
+        self.previews[index].canvas.set_document(path)
+        self._update_layer_rows()
+        self._update_actions()
+        self._set_status("PDF wird gelesen …")
+        self.settings.setValue("files/directory", str(path.parent))
+
+        def loaded(info, error):
+            if revision != self.path_revisions[index]:
+                return
+            if error is not None:
+                self.paths[index] = None
+                self.fields[index].set_path(None)
+                self.previews[index].canvas.set_document(None)
+                self._error(f"{TITLES[index]} konnte nicht geöffnet werden.", error)
+            else:
+                self.plans[index] = info
+                canvas = self.previews[index].canvas
+                canvas.set_document(path, info.sizes)
+                if self.sync.isChecked() and self.plans[1 - index] is not None:
+                    self._sync_view(1 - index)
+                self._set_status("")
+            self._update_layer_rows()
+            self._update_actions()
+
+        self.jobs.start(partial(inspect_plan, path), loaded, priority=1)
+
+    def swap(self):
+        if self.comparing or self.closing:
+            return
+        old = tuple(self.paths)
+        if not all(self.plans):
+            for index, path in enumerate(reversed(old)):
+                if path is not None:
+                    self.set_file(index, path)
+                else:
+                    self.path_revisions[index] += 1
+                    self.paths[index] = self.plans[index] = None
+                    self.fields[index].set_path(None)
+                    self.previews[index].canvas.set_document(None)
+            self._update_layer_rows()
+            self._update_actions()
+            return
+        self.paths.reverse()
+        self.plans.reverse()
+        for index, (path, plan) in enumerate(zip(self.paths, self.plans)):
+            self.fields[index].set_path(path)
+            self.previews[index].canvas.set_document(path, plan.sizes)
+        self._update_layer_rows()
+
+    def _update_layer_rows(self):
+        self.layers.clear()
+        for kind, name in TYPE_NAMES.items():
+            excluded, hidden = kind in self.prefs.excluded, kind in self.prefs.hidden
+            row = self.layers.add()
+            eye = theme.button("eye-off" if hidden else "eye", role="plain", tip=f"{name} in der Ergebnis-PDF anzeigen")
+            eye.setObjectName(f"layer_eye_{kind}")
+            eye.setCheckable(True)
+            eye.setChecked(not hidden)
+            eye.setEnabled(excluded)
+            eye.clicked.connect(lambda checked, k=kind: self._change_type(k, True, not checked))
+            row.addWidget(eye)
+            row.addWidget(tag(name, "strong"), 1)
+            count = sum(plan.counts.get(kind, 0) for plan in self.plans if plan)
+            stats = QLabel(f"({count})")
+            row.addWidget(stats)
+            ignore = Check(objectName=f"layer_ignore_{kind}", checked=excluded)
+            ignore.setToolTip(f"{name} bei der Prüfung ausschließen")
+            ignore.setAccessibleName(ignore.toolTip())
+            ignore.clicked.connect(lambda checked, k=kind: self._change_type(k, checked))
+            row.addWidget(ignore)
+            delete = theme.button("trash", role="plain", tip=f"{name} vom Vergleich und aus der Ausgabe entfernen")
+            delete.setObjectName(f"layer_remove_{kind}")
+            delete.clicked.connect(lambda checked=False, k=kind: self._change_type(k, True, True))
+            row.addWidget(delete)
+
+    def _change_type(self, kind, excluded, hidden=False):
+        if self.comparing:
+            return
+        self.prefs = self.prefs.with_type(kind, excluded, hidden)
+        store_preferences(self.settings, self.prefs)
+        self._update_layer_rows()
+
+    def configure(self):
+        if self.comparing or self.saving:
+            return
+        dialog = SettingsDialog(self.prefs, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            preferences = dialog.preferences()
+            if preferences != self.prefs:
+                self.back()
+            self.prefs = preferences
+            store_preferences(self.settings, self.prefs)
+            self._update_layer_rows()
+
+    def _display_mode(self, mode):
+        for index, preview in enumerate(self.previews):
+            preview.setVisible(mode in (0, index + 1))
+        self.settings.setValue("view/display", mode)
+
+    def _sync_view(self, index):
+        if not hasattr(self, "sync") or not self.sync.isChecked():
+            return
+        source, other = (self.previews[item].canvas for item in (index, 1 - index))
+        if source.sizes and other.sizes:
+            other.set_view(source.zoom, source.center, source.index, notify=False)
+            self.previews[1 - index]._update_controls()
+
+    def _set_sync(self, checked):
+        self.settings.setValue("view/sync", checked)
+        if checked:
+            self._sync_view(0)
+
+    def _set_hand(self, checked):
+        for preview in (*self.previews, self.result):
+            preview.canvas.set_hand(checked)
+
+    def fit(self):
+        if self.stack.currentIndex():
+            self.result.canvas.fit()
+        else:
+            for preview in self.previews:
+                preview.canvas.fit()
+
+    def start_comparison(self):
+        if not all(self.plans) or self.comparing or self.saving or self.stack.currentIndex():
+            return
+        self.run_id += 1
+        run = self.run_id
+        self.comparing = True
+        self.stack.widget(0).setEnabled(False)
+        self._update_actions()
+        self._set_status("Vergleich läuft …")
+        path = Path(self.workspace.name) / f"result-{run}.pdf"
+        self.result_inputs = tuple(self.paths)
+        self.result_prefs = self.prefs
+
+        def ready(value, error):
+            self.comparing = False
+            self.stack.widget(0).setEnabled(True)
+            if error is not None:
+                self._update_actions()
+                self._error("Der Vergleich konnte nicht abgeschlossen werden.", error)
+                return
+            self.report, self.result_sizes = value
+            self.result_file = path
+            self.variants = {(True, True): (path, self.result_sizes)}
+            for checkbox in (self.show_new, self.show_old):
+                checkbox.blockSignals(True)
+                checkbox.setChecked(True)
+                checkbox.blockSignals(False)
+            self.new_swatch.setStyleSheet(f"background:{self.prefs.new_color}; border-radius:5px")
+            self.old_swatch.setStyleSheet(f"background:{self.prefs.old_color}; border-radius:5px")
+            self.result.canvas.set_document(path, self.result_sizes)
+            self._build_change_list()
+            self._show_screen(True)
+            self._update_actions()
+            message = f"{self.report.uncertain_changes} unsichere Zuordnungen" if self.report.uncertain_changes else ""
+            if self.report.warnings:
+                notes = "\n".join(self.report.warnings)
+                self._set_status(f"{len(self.report.warnings)} Hinweise zur Auswertung")
+                self.status.setToolTip("\n".join(filter(None, (message, notes))))
+            else:
+                self._set_status(message)
+
+        self.jobs.start(partial(build_result, *self.result_inputs, path, self.result_prefs), ready, priority=2)
+
+    def _build_change_list(self):
+        self.mark_items = []
+        self.active_change = 1
+        for number, page in enumerate(self.report.page_comparisons):
+            for change in page.changes:
+                if change.category == "unchanged":
+                    continue
+                if change.category == "uncertain":
+                    if change.before_id is not None:
+                        self.mark_items.append(("uncertain", number, page.before_elements[change.before_id].bounds_mm,
+                                                "unsicher"))
+                    continue
+                description = CHANGE_LABELS.get(change.category)
+                if change.after_id is not None:
+                    self.mark_items.append(("new", number, page.after_elements[change.after_id].bounds_mm,
+                                            f"{description}, neu" if description else "neu"))
+                if change.before_id is not None:
+                    self.mark_items.append(("old", number, page.before_elements[change.before_id].bounds_mm,
+                                            f"{description}, alt" if description else "entfallen"))
+        self.mark_items.sort(key=lambda row: {"new": 0, "old": 1, "uncertain": 2}[row[0]])
+        self.changes.title.setText(f"Abweichungen ({len(self.mark_items)})")
+        self.new_count.setText(f"Hinzugekommen ({sum(row[0] == 'new' for row in self.mark_items)})")
+        self.old_count.setText(f"Entfallen ({sum(row[0] == 'old' for row in self.mark_items)})")
+        self._change_rows()
+
+    def _change_rows(self):
+        self.changes.clear()
+        for index, (kind, page, bounds, description) in enumerate(self.mark_items, start=1):
+            if kind == "new" and not self.show_new.isChecked() or kind == "old" and not self.show_old.isChecked():
+                continue
+            row = self.changes.add(height=49)
+            row.parentWidget().setProperty("selected", index == self.active_change)
+            row.parentWidget().setObjectName(f"changeRow{index}")
+            row.addWidget(swatch({"new": self.result_prefs.new_color, "old": self.result_prefs.old_color,
+                                   "uncertain": "#82909e"}[kind]))
+            row.addWidget(tag(f"Änderung {index}", "strong"), 1)
+            label = QLabel(f"({description})")
+            row.addWidget(label)
+            focus = theme.button("target", role="plain", size=24, tip=f"Änderung {index} auf Blatt {page+1} zeigen")
+            focus.setObjectName(f"focusChange{index}")
+            focus.clicked.connect(lambda checked=False, i=index, p=page, b=bounds: self._focus_change(i, p, b))
+            row.addWidget(focus)
+
+    def _focus_change(self, index, page, bounds):
+        previous = self.active_change
+        self.active_change = index
+        for current in {previous, index}:
+            frame = self.changes.findChild(QFrame, f"changeRow{current}")
+            if frame is not None:
+                frame.setProperty("selected", current == index)
+                frame.style().unpolish(frame)
+                frame.style().polish(frame)
+                frame.update()
+        self.result.canvas.focus_rect(page, bounds)
+
+    def _change_visibility(self):
+        if not self.result_file:
+            return
+        self._change_rows()
+        self.variant_timer.start()
+
+    def _preview_variant(self):
+        if not self.result_file or self.variant_running:
+            return
+        key = self.show_new.isChecked(), self.show_old.isChecked()
+        if key in self.variants:
+            path, sizes = self.variants[key]
+            if self.result.canvas.path != path:
+                self.result.canvas.set_document(path, sizes, preserve=True)
+            return
+        run = self.run_id
+        path = Path(self.workspace.name) / f"result-{run}-{int(key[0])}{int(key[1])}.pdf"
+        self.variant_running = True
+        self._set_status("Vorschau wird aktualisiert …")
+
+        def ready(value, error):
+            self.variant_running = False
+            if run != self.run_id or self.result_file is None:
+                if self.result_file:
+                    self.variant_timer.start()
+                return
+            if error is not None:
+                self._error("Die Vorschau konnte nicht aktualisiert werden.", error)
+                return
+            self.variants[key] = (path, value[1])
+            self._set_status("")
+            self._preview_variant()
+
+        self.jobs.start(partial(build_result, *self.result_inputs, path, self.result_prefs,
+                                show_new=key[0], show_old=key[1], details=False), ready, priority=1)
+
+    def choose_result(self):
+        if not self.result_file or self.saving:
+            return
+        default = self.paths[1].with_name(f"{self.paths[1].stem}-Ergebnis.pdf")
+        filename, _ = QFileDialog.getSaveFileName(self, "Ergebnis-PDF speichern", str(default), "PDF-Dateien (*.pdf)")
+        if filename:
+            target = Path(filename)
+            self.save_to(target if target.suffix.lower() == ".pdf" else target.with_suffix(".pdf"))
+
+    def save_to(self, path):
+        if not self.result_file or self.saving:
+            return
+        self.saving = True
+        self._update_actions()
+        self._set_status("Ergebnis wird gespeichert …")
+
+        def done(value, error):
+            self.saving = False
+            self._update_actions()
+            if error is not None:
+                self._error("Die Ergebnis-PDF konnte nicht gespeichert werden.", error)
+            else:
+                self._set_status("Ergebnis gespeichert")
+
+        self.jobs.start(partial(save_result, self.result_file, path, self.result_inputs), done, priority=2)
+
+    def _show_screen(self, result):
+        self.stack.setCurrentIndex(int(result))
+        self.display_controls.setVisible(not result)
+        self.result_controls.setVisible(result)
+
+    def back(self):
+        if self.comparing or not self.stack.currentIndex():
+            return
+        self.run_id += 1
+        self.variant_timer.stop()
+        self.result_file = self.report = None
+        self.variants.clear()
+        self.mark_items.clear()
+        self.result.canvas.set_document(None)
+        self._show_screen(False)
+        self._update_actions()
+        self._set_status("")
+
+    def dragEnterEvent(self, event):
+        if not self.comparing and not self.stack.currentIndex() and any(
+            url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")
+            for url in event.mimeData().urls()
+        ):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        previews = [url.toLocalFile() for url in event.mimeData().urls()
+                    if url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")]
+        if len(previews) > 1:
+            self.set_file(0, previews[0])
+            self.set_file(1, previews[1])
+        elif previews:
+            index = int(bool(self.paths[0]) and not self.paths[1])
+            self.set_file(index, previews[0])
+        event.acceptProposedAction()
+
+    def resizeEvent(self, event):
+        if hasattr(self, "sync_label"):
+            extra_gap = 8 + min(32, max(0, (self.width() - 1000) // 20))
+            if self.section_gaps[0].sizeHint().width() != extra_gap:
+                for gap in self.section_gaps:
+                    gap.changeSize(extra_gap, 0)
+                self.display_controls.layout().invalidate()
+                self.footer_row.invalidate()
+            wide = self.width() >= 1080
+            self.display_label.setVisible(self.width() >= 960)
+            self.sync_label.setVisible(wide)
+            self.filter_label.setVisible(wide)
+            self.compare_button.setFixedWidth(min(282, max(158, int(self.width() * .168))))
+            self.save_button.setFixedWidth(min(310, max(193, int(self.width() * .185))))
+            for button in (self.compare_button, self.save_button):
+                compact = self.width() < 1240
+                if button.property("compact") != compact:
+                    button.setProperty("compact", compact)
+                    button.style().unpolish(button)
+                    button.style().polish(button)
+        super().resizeEvent(event)
+
+    def closeEvent(self, event):
+        if self.jobs.busy:
+            event.ignore()
+            if not self.closing:
+                self.closing = True
+                self._set_status("Laufende Arbeit wird beendet …")
+                self.setEnabled(False)
+                self.jobs.drained.connect(self.close)
+                self.jobs.close()
+            return
+        self.settings.setValue("window/geometry", self.saveGeometry())
+        self.settings.sync()
+        self.jobs.close()
+        self.workspace.cleanup()
+        event.accept()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("PlanCheck")
+    app.setApplicationVersion("0.1")
+    app.setStyle("Fusion")
+    window = Window()
+    window.show()
+    return app.exec()

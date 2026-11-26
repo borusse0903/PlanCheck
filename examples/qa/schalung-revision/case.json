@@ -1,0 +1,177 @@
+{
+  "id": "schalung-revision",
+  "before": "alt.pdf",
+  "after": "neu.pdf",
+  "expected": [
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "line",
+      "before_mm": [
+        94.36806,
+        232.83333
+      ],
+      "after_mm": [
+        96.8375,
+        235.65556
+      ]
+    },
+    {
+      "page": 1,
+      "category": "geometry_changed",
+      "kind": "line",
+      "before_mm": [
+        165.80556,
+        243.41667
+      ],
+      "after_mm": [
+        169.8625,
+        243.41667
+      ]
+    },
+    {
+      "page": 1,
+      "category": "removed",
+      "kind": "line",
+      "before_mm": [
+        232.83333,
+        243.41667
+      ]
+    },
+    {
+      "page": 1,
+      "category": "added",
+      "kind": "line",
+      "after_mm": [
+        231.95139,
+        232.83333
+      ]
+    },
+    {
+      "page": 1,
+      "category": "properties_changed",
+      "kind": "line",
+      "before_mm": [
+        312.20833,
+        243.41667
+      ],
+      "after_mm": [
+        312.20833,
+        243.41667
+      ],
+      "property": "stroke_width_mm"
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        153.45833,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        153.45833,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        153.45833,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        153.45833,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        225.77778,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        225.77778,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        225.77778,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        225.77778,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        338.66667,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        338.66667,
+        68.79167
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        338.66667,
+        68.96806
+      ]
+    },
+    {
+      "page": 1,
+      "category": "uncertain",
+      "kind": "line",
+      "before_mm": [
+        338.66667,
+        68.96806
+      ]
+    }
+  ],
+  "comparison": {
+    "max_move_mm": 8
+  },
+  "expect_ink": true
+}

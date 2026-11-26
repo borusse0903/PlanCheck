@@ -1,0 +1,334 @@
+"""Vektorbasiertes Änderungsblatt aus Vergleich und neuer Originalseite."""
+
+from dataclasses import dataclass
+from itertools import zip_longest
+from math import dist
+import os
+from pathlib import Path
+import re
+from tempfile import NamedTemporaryFile
+from typing import Literal
+
+import pikepdf
+
+from .compare import ComparisonOptions, PageComparison, _compare_page
+from .extract import analyze_pdf
+from .normalize import KINDS, Kind, _sheet_transform
+from .pdf_assets import read_assets
+from .pdf_content import ContentEditor
+
+_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
+_OLD = {"removed", "moved", "geometry_changed", "properties_changed"}
+_NEW = {"added", "moved", "geometry_changed", "properties_changed"}
+_PLAN_MODES = ("original", "black", "grayscale")
+
+
+@dataclass(frozen=True)
+class PdfExportOptions:
+    new_color: str = "#D32F2F"
+    old_color: str = "#B69200"
+    plan_mode: Literal["original", "black", "grayscale"] = "original"
+    hide_excluded: frozenset[Kind] = frozenset()
+    show_new_marks: bool = True
+    show_old_marks: bool = True
+
+    def __post_init__(self):
+        for value in (self.new_color, self.old_color):
+            if not _HEX_COLOR.fullmatch(value):
+                raise ValueError("Änderungsfarben müssen im Format #RRGGBB angegeben werden")
+        if self.plan_mode not in _PLAN_MODES:
+            raise ValueError("Unbekannter Planfarbmodus")
+        if set(self.hide_excluded) - set(KINDS):
+            raise ValueError("Unbekannter Elementtyp im Ausgabefilter")
+        object.__setattr__(self, "hide_excluded", frozenset(self.hide_excluded))
+
+
+@dataclass(frozen=True)
+class PdfExportReport:
+    pages: int
+    marked_changes: int
+    uncertain_changes: int
+    warnings: tuple[str, ...]
+    page_comparisons: tuple[PageComparison, ...] = ()
+
+
+def protect_pdf_inputs(destination, *sources):
+    for value in sources:
+        source = Path(value)
+        if source.resolve() == destination.resolve() or (
+            destination.exists() and source.samefile(destination)
+        ):
+            raise ValueError("Eingabe und Ausgabe müssen verschiedene Dateien sein")
+
+
+def _number(value):
+    value = f"{value:.10f}".rstrip("0").rstrip(".")
+    return "0" if value in {"", "-0"} else value
+
+
+def _command(operator, *values):
+    return " ".join([*map(_number, values), operator])
+
+
+def _color(value):
+    return tuple(int(value[start:start + 2], 16) / 255 for start in (1, 3, 5))
+
+
+def _basis(quad):
+    a, b, _, d = quad
+    return b[0] - a[0], b[1] - a[1], d[0] - a[0], d[1] - a[1], *a
+
+
+def _vector(item):
+    if item.vector:
+        return [
+            _command(op, *(value for point in points for value in point))
+            for op, points in item.vector
+        ]
+    points = item.quad or tuple(item.geometry.coords)
+    geometry = [_command("m", *points[0]), *(_command("l", *point) for point in points[1:])]
+    if item.quad:
+        geometry.append("h")
+    return geometry
+
+
+def _stroke_width(item):
+    # Nonzero marking width keeps PDF hairlines identifiable at large scales.
+    return max(0.30, item.properties.get("stroke_width_mm") or 0)
+
+
+def _draw_mark_outline(item, color, old, opposite=None):
+    width = _stroke_width(item)
+    if old:
+        # Keep an outer band visible when the revised stroke follows the same path.
+        width = max(width, _stroke_width(opposite) if opposite else width) + 0.65
+    path = _vector(item)
+    commands = ["q", _command("RG", *color), _command("w", width)]
+    if item.kind in {"line", "curve"}:
+        props = item.properties
+        commands += [_command("J", props.get("line_cap") or 0), _command("j", props.get("line_join") or 0)]
+        dash = props.get("dash_array_mm")
+        if dash and sum(dash) > 0:
+            # The normalization only reverses dash metadata for single lines.
+            if item.dash_reversed:
+                path = [_command("m", *item.geometry.coords[-1]), _command("l", *item.geometry.coords[0])]
+            phase = props.get("dash_phase_mm") or 0
+            commands.append(f"[{' '.join(map(_number, dash))}] {_number(phase)} d")
+    return [*commands, *path, "S", "Q"]
+
+
+def _old_text(item, color):
+    text = item.properties["text"].encode("cp1252", errors="replace")
+    if not text:
+        return []
+    a, b, c, d, x, y = _basis(item.quad)
+    correction = max(1, len(text)) * 0.53
+    return [
+        "q", _command("rg", *color), "BT", "/PCFont 1 Tf",
+        _command("Tm", a / correction, b / correction, c, d, x, y),
+        f"<{text.hex()}> Tj", "ET", "Q",
+    ]
+
+
+def _image_stream(pdf, asset):
+    (width, height), pixels, alpha = asset
+    image = pdf.make_stream(pixels)
+    image.Type = pikepdf.Name.XObject
+    image.Subtype = pikepdf.Name.Image
+    image.Width = width
+    image.Height = height
+    image.BitsPerComponent = 8
+    image.ColorSpace = pikepdf.Name.DeviceRGB
+    if any(value != 255 for value in alpha):
+        mask = pdf.make_stream(alpha)
+        mask.Type = pikepdf.Name.XObject
+        mask.Subtype = pikepdf.Name.Image
+        mask.Width = width
+        mask.Height = height
+        mask.BitsPerComponent = 8
+        mask.ColorSpace = pikepdf.Name.DeviceGray
+        image.SMask = mask
+    return image
+
+
+def _page_resources(page):
+    old = page.resources
+    copy = pikepdf.Dictionary(old)
+    if "/XObject" in copy:
+        copy.XObject = pikepdf.Dictionary(copy.XObject)
+    page.Resources = copy
+
+
+def _clip_commands(clips):
+    operators = {"move": "m", "line": "l", "cubic": "c"}
+    commands = []
+    for contour in clips:
+        for segment in contour:
+            commands.append(_command(
+                operators[segment.kind], *(value for point in segment.points for value in point),
+            ))
+            if segment.closes_subpath:
+                commands.append("h")
+        # A move with no closed area implements an empty PDF clipping region.
+        if not contour:
+            commands.append("0 0 m")
+        commands.extend(["W", "n"])
+    return commands
+
+
+def _append_overlay(pdf, page, page_model, index, marks, old_assets, new_assets, options, warnings):
+    if not marks:
+        return
+    old_color, new_color = _color(options.old_color), _color(options.new_color)
+    resources = pikepdf.Dictionary(
+        ExtGState=pikepdf.Dictionary(
+            PCTint=pikepdf.Dictionary(ca=0.28, CA=1),
+        ),
+        Font=pikepdf.Dictionary(
+            PCFont=pikepdf.Dictionary(
+                Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
+                BaseFont=pikepdf.Name.Helvetica, Encoding=pikepdf.Name.WinAnsiEncoding,
+            )
+        ),
+        XObject=pikepdf.Dictionary(),
+    )
+    content = []
+    prepared = []
+    for old, item, opposite, replay_old in marks:
+        assets = old_assets if old else new_assets
+        variants = {assets.clips.get((index, ref), ()) for ref in item.object_paths}
+        if len(variants) == 1:
+            clip = _clip_commands(next(iter(variants)))
+        else:
+            warnings.append(f"Seite {index + 1}: Verbundene Linie mit unterschiedlichen Clip-Pfaden")
+            clip = []
+        prepared.append((old, item, opposite, replay_old, clip))
+
+    for old, item, _, replay_old, clip in prepared:
+        if not old or not replay_old:
+            continue
+        if item.kind == "text":
+            content.extend(["q", *clip, *_old_text(item, old_color), "Q"])
+        if item.kind == "image":
+            asset = old_assets.images.get((index, item.object_paths[0]))
+            if asset is not None:
+                name = f"/PCImage{len(resources.XObject)}"
+                resources.XObject[name] = _image_stream(pdf, asset)
+                content += ["q", *clip, "/PCTint gs", _command("cm", *_basis(item.quad)), f"{name} Do", "Q"]
+
+    # Paint filled highlights first and every outline later, including old outlines.
+    for old, item, _, _, clip in prepared:
+        if item.kind == "area":
+            color = old_color if old else new_color
+            content += ["q", *clip, _command("rg", *color), "/PCTint gs", *_vector(item),
+                        "f*" if item.fill_rule == "evenodd" else "f", "Q"]
+    for old, item, opposite, _, clip in prepared:
+        content.extend(["q", *clip, *_draw_mark_outline(item, old_color if old else new_color, old, opposite), "Q"])
+    if not content:
+        return
+
+    matrix = _sheet_transform(page_model).inverse()
+    left, bottom, right, top = page_model.bounds
+    overlay = pdf.make_stream((
+        _command("cm", matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f) +
+        "\n" + "\n".join(content) + "\n"
+    ).encode("ascii"))
+    overlay.Type = pikepdf.Name.XObject
+    overlay.Subtype = pikepdf.Name.Form
+    overlay.BBox = pikepdf.Array([left, bottom, right, top])
+    overlay.Resources = resources
+    _page_resources(page)
+    name = page.add_resource(overlay, pikepdf.Name.XObject, prefix="PCOverlay")
+    page.contents_add(b"q\n", prepend=True)
+    page.contents_add(f"\nn Q q\n{name} Do\nQ\n".encode("ascii"))
+
+
+def _replay_old(item, opposite):
+    if opposite is None or item.kind not in {"text", "image"}:
+        return True
+    key = "text" if item.kind == "text" else "pixel_digest"
+    identical_content = item.properties[key] == opposite.properties[key]
+    return not (identical_content and all(
+        dist(a, b) <= 1e-6 for a, b in zip(item.quad, opposite.quad)
+    ))
+
+
+def _blank_from_old(output, old):
+    page = output.add_blank_page()
+    for key in ("/MediaBox", "/CropBox", "/BleedBox", "/TrimBox", "/ArtBox"):
+        if key in old:
+            page.obj[key] = pikepdf.Array(old.obj[key])
+    for key in ("/Rotate", "/UserUnit"):
+        if key in old:
+            page.obj[key] = old.obj[key]
+    return page
+
+
+def export_pdf_result(
+    before, after, destination, comparison=None, options=None, *, collect_comparisons=False,
+) -> PdfExportReport:
+    """Save a new PDF, keeping the source files untouched."""
+    destination = Path(destination)
+    protect_pdf_inputs(destination, before, after)
+    comparison = comparison or ComparisonOptions()
+    options = options or PdfExportOptions()
+    if options.hide_excluded - comparison.exclude:
+        raise ValueError("Ausgeblendete Typen müssen auch vom Vergleich ausgeschlossen sein")
+    image_digests = "image" not in comparison.exclude
+    old_document = analyze_pdf(before, image_digests=image_digests)
+    new_document = analyze_pdf(after, image_digests=image_digests)
+    warnings = []
+    jobs = []
+    comparisons = []
+    old_requests, new_requests, image_requests = {}, {}, {}
+    marked = uncertain = 0
+    for index, (old_page, new_page) in enumerate(zip_longest(old_document.pages, new_document.pages)):
+        report, old_primitives, new_primitives = _compare_page(old_page, new_page, comparison)
+        if collect_comparisons:
+            comparisons.append(report)
+        old_marks, new_marks = [], []
+        for change in report.changes:
+            if change.category == "uncertain":
+                uncertain += 1
+                continue
+            if change.category not in _OLD | _NEW:
+                continue
+            old = old_primitives[change.before_id] if change.category in _OLD else None
+            new = new_primitives[change.after_id] if change.category in _NEW else None
+            show_old = old is not None and options.show_old_marks
+            show_new = new is not None and options.show_new_marks
+            marked += int(show_old or show_new)
+            if show_old:
+                replay = _replay_old(old, new)
+                old_marks.append((True, old, new, replay))
+                old_requests.setdefault(index, set()).update(old.object_paths)
+                if replay and old.kind == "image":
+                    image_requests.setdefault(index, set()).add(old.object_paths[0])
+            if show_new:
+                new_marks.append((False, new, old, False))
+                new_requests.setdefault(index, set()).update(new.object_paths)
+        warnings.extend(f"Seite {index + 1}, Alt: {value}" for value in report.before_warnings)
+        warnings.extend(f"Seite {index + 1}, Neu: {value}" for value in report.after_warnings)
+        jobs.append((new_page or old_page, old_marks + new_marks))
+
+    old_assets = read_assets(before, old_document, old_requests, image_requests, warnings)
+    new_assets = read_assets(after, new_document, new_requests, {}, warnings)
+    with pikepdf.open(after) as output, pikepdf.open(before) as old_pdf:
+        editor = ContentEditor(output, options.plan_mode, options.hide_excluded)
+        new_count = len(output.pages)
+        for index, (model, marks) in enumerate(jobs):
+            if index < new_count:
+                page = output.pages[index]
+                editor.rewrite_page(page)
+            else:
+                page = _blank_from_old(output, old_pdf.pages[index])
+            _append_overlay(output, page, model, index, marks, old_assets, new_assets, options, warnings)
+        warnings.extend(sorted(editor.warnings))
+        with NamedTemporaryFile(dir=destination.parent, suffix=".pdf", delete=False) as temporary:
+            tmp = Path(temporary.name)
+        try:
+            output.save(tmp, min_version="1.6")
+            os.replace(tmp, destination)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return PdfExportReport(len(jobs), marked, uncertain, tuple(warnings), tuple(comparisons))

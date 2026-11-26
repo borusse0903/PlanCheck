@@ -1,0 +1,394 @@
+{
+  "id": "bewehrung-verschoben",
+  "before": "alt.pdf",
+  "after": "neu.pdf",
+  "expected": [
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        88.19444,
+        241.65278
+      ],
+      "after_mm": [
+        88.19444,
+        245.53333
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        74.08333,
+        185.20833
+      ],
+      "after_mm": [
+        74.08333,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        83.25556,
+        185.20833
+      ],
+      "after_mm": [
+        83.25556,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        92.42778,
+        185.20833
+      ],
+      "after_mm": [
+        92.42778,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        101.6,
+        185.20833
+      ],
+      "after_mm": [
+        101.6,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        110.77222,
+        185.20833
+      ],
+      "after_mm": [
+        110.77222,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        119.94444,
+        185.20833
+      ],
+      "after_mm": [
+        119.94444,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        129.11667,
+        185.20833
+      ],
+      "after_mm": [
+        129.11667,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        138.28889,
+        185.20833
+      ],
+      "after_mm": [
+        138.28889,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        147.46111,
+        185.20833
+      ],
+      "after_mm": [
+        147.46111,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        156.63333,
+        185.20833
+      ],
+      "after_mm": [
+        156.63333,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        165.80556,
+        185.20833
+      ],
+      "after_mm": [
+        165.80556,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        174.97778,
+        185.20833
+      ],
+      "after_mm": [
+        174.97778,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        184.15,
+        185.20833
+      ],
+      "after_mm": [
+        184.15,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        193.32222,
+        185.20833
+      ],
+      "after_mm": [
+        193.32222,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        202.49444,
+        185.20833
+      ],
+      "after_mm": [
+        202.49444,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        211.66667,
+        185.20833
+      ],
+      "after_mm": [
+        211.66667,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        220.83889,
+        185.20833
+      ],
+      "after_mm": [
+        220.83889,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        230.01111,
+        185.20833
+      ],
+      "after_mm": [
+        230.01111,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        239.18333,
+        185.20833
+      ],
+      "after_mm": [
+        239.18333,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        248.35556,
+        185.20833
+      ],
+      "after_mm": [
+        248.35556,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        257.52778,
+        185.20833
+      ],
+      "after_mm": [
+        257.52778,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        266.7,
+        185.20833
+      ],
+      "after_mm": [
+        266.7,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        275.87222,
+        185.20833
+      ],
+      "after_mm": [
+        275.87222,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        285.04444,
+        185.20833
+      ],
+      "after_mm": [
+        285.04444,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        294.21667,
+        185.20833
+      ],
+      "after_mm": [
+        294.21667,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        303.38889,
+        185.20833
+      ],
+      "after_mm": [
+        303.38889,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        312.56111,
+        185.20833
+      ],
+      "after_mm": [
+        312.56111,
+        189.08889
+      ]
+    },
+    {
+      "page": 1,
+      "category": "moved",
+      "kind": "curve",
+      "before_mm": [
+        321.73333,
+        185.20833
+      ],
+      "after_mm": [
+        321.73333,
+        189.08889
+      ]
+    }
+  ],
+  "comparison": {
+    "exclude": [
+      "line",
+      "area",
+      "text",
+      "image"
+    ],
+    "max_move_mm": 5
+  },
+  "expect_ink": true
+}

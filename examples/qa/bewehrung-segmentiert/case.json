@@ -1,0 +1,8 @@
+{
+  "id": "bewehrung-segmentiert",
+  "before": "alt.pdf",
+  "after": "neu.pdf",
+  "expected": [],
+  "comparison": {},
+  "expect_ink": true
+}

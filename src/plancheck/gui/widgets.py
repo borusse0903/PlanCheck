@@ -1,0 +1,232 @@
+"""Bausteine der PlanCheck-Fensteransichten."""
+
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit,
+    QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+)
+
+from . import theme
+
+
+def tag(text, key):
+    label = QLabel(text)
+    label.setProperty(key, True)
+    return label
+
+
+def shadow(widget):
+    effect = QGraphicsDropShadowEffect(widget)
+    effect.setBlurRadius(11)
+    effect.setOffset(0, 2)
+    effect.setColor(QColor(22, 37, 54, 95))
+    widget.setGraphicsEffect(effect)
+    return widget
+
+
+class TitleBar(theme.Chrome):
+    def __init__(self, window):
+        super().__init__()
+        self.window = window
+        self.drag_origin = None
+        self.setFixedHeight(theme.TITLE_HEIGHT)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 0, 6, 0)
+        row.setSpacing(12)
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.1</span>')
+        name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        name.setObjectName("wordmark")
+        row.addWidget(name)
+        row.addStretch()
+        for icon, title, action in (
+            ("minimize", "Minimieren", window.showMinimized),
+            ("maximize", "Maximieren oder wiederherstellen", self.toggle),
+            ("close", "Schließen", window.close),
+        ):
+            control = theme.button(icon, role="window", color=theme.WHITE, size=20, tip=title)
+            control.setFixedSize(44, 37)
+            control.clicked.connect(action)
+            row.addWidget(control)
+            if icon == "maximize":
+                self.maximize = control
+            if icon == "close":
+                control.setObjectName("closeWindow")
+
+    def toggle(self):
+        self.window.showNormal() if self.window.isMaximized() else self.window.showMaximized()
+        self.maximize.setIcon(theme.icon("restore" if self.window.isMaximized() else "maximize", theme.WHITE))
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.toggle()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self.window.windowHandle()
+            if not handle or not handle.startSystemMove():
+                self.drag_origin = event.globalPosition().toPoint() - self.window.pos()
+
+    def mouseMoveEvent(self, event):
+        if self.drag_origin is not None and not self.window.isMaximized():
+            self.window.move(event.globalPosition().toPoint() - self.drag_origin)
+
+    def mouseReleaseEvent(self, event):
+        self.drag_origin = None
+
+
+class FileField(QWidget):
+    browse = Signal()
+
+    def __init__(self, title, identifier):
+        super().__init__()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
+        column.addWidget(tag(title, "caption"))
+        panel = shadow(QFrame(objectName="fileField"))
+        panel.setFixedHeight(55)
+        row = QHBoxLayout(panel)
+        row.setContentsMargins(12, 0, 7, 0)
+        symbol = QLabel()
+        symbol.setPixmap(theme.icon("pdf", theme.RED, 28).pixmap(28, 28))
+        row.addWidget(symbol)
+        self.text = QLineEdit(objectName="filename", readOnly=True)
+        self.text.setPlaceholderText("PDF-Datei auswählen")
+        self.text.setAccessibleName(title)
+        row.addWidget(self.text, 1)
+        open_file = theme.button("folder", role="plain", size=27, tip=f"{title} öffnen")
+        open_file.setObjectName(identifier)
+        open_file.setFixedSize(43, 40)
+        open_file.clicked.connect(self.browse)
+        row.addWidget(open_file)
+        column.addWidget(panel)
+
+    def set_path(self, path):
+        self.text.setText(path.name if path else "")
+        self.text.setToolTip(str(path) if path else "")
+
+
+class Sidebar(QFrame):
+    def __init__(self, title, symbol, result=False):
+        super().__init__(objectName="card")
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(1, 1, 1, 1)
+        column.setSpacing(0)
+        header = QFrame(objectName="resultHeader" if result else "cardHeader")
+        header.setFixedHeight(56 if result else 47)
+        head = QHBoxLayout(header)
+        head.setContentsMargins(17, 0, 12, 0)
+        head.setSpacing(14)
+        mark = QLabel()
+        mark.setPixmap(theme.icon(symbol, theme.WHITE, 26).pixmap(26, 26))
+        head.addWidget(mark)
+        self.title = tag(title, "heading")
+        head.addWidget(self.title, 1)
+        column.addWidget(header)
+        if not result:
+            line = QFrame(objectName="redRule")
+            line.setFixedHeight(5)
+            column.addWidget(line)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.body = QWidget(objectName="rows")
+        self.rows = QVBoxLayout(self.body)
+        self.rows.setContentsMargins(0 if not result else 8, 7, 0 if not result else 8, 0)
+        self.rows.setSpacing(0)
+        self.rows.addStretch()
+        scroll.setWidget(self.body)
+        column.addWidget(scroll, 1)
+        column.addWidget(theme.Ribbon())
+
+    def clear(self):
+        while self.rows.count() > 1:
+            widget = self.rows.takeAt(0).widget()
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+
+    def add(self, *, height=42):
+        frame = QFrame()
+        frame.setProperty("row", True)
+        frame.setFixedHeight(height)
+        row = QHBoxLayout(frame)
+        row.setContentsMargins(12, 1, 11, 1)
+        row.setSpacing(8)
+        self.rows.insertWidget(self.rows.count() - 1, frame)
+        return row
+
+
+class Switch(QToolButton):
+    def __init__(self, label):
+        super().__init__()
+        self.setCheckable(True)
+        self.setFixedSize(53, 31)
+        self.setAccessibleName(label)
+        self.setToolTip(label)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#f00600" if self.isChecked() else "#778490"))
+        p.drawRoundedRect(QRectF(1, 2, 51, 27), 13, 13)
+        p.setBrush(QColor("white"))
+        p.drawEllipse(QRectF(27 if self.isChecked() else 5, 5, 21, 21))
+        if self.hasFocus():
+            p.setPen(QColor("#98c5ff"))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(0, 1, 52, 29), 14, 14)
+        p.end()
+
+
+def divider():
+    line = QFrame()
+    line.setObjectName("divider")
+    line.setFixedSize(1, 37)
+    return line
+
+
+def swatch(color, size=22):
+    mark = QFrame()
+    mark.setFixedSize(QSize(size, size))
+    mark.setStyleSheet(f"background:{color}; border-radius:5px;")
+    return mark
+
+
+class Dropdown(QComboBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        theme.icon("down", size=18).paint(painter, self.width()-24, (self.height()-18)//2, 18, 18)
+        painter.end()
+
+
+class Check(QCheckBox):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.setFixedSize(23, 23)
+
+    def hitButton(self, position):
+        return self.rect().contains(position)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        enabled = self.isEnabled()
+        p.setPen(QPen(QColor("#26323e" if enabled else "#aeb9c4"), 2))
+        p.setBrush(QColor("#26323e" if self.isChecked() and enabled else "#fafbfc"))
+        p.drawRoundedRect(QRectF(3, 3, 17, 17), 2.5, 2.5)
+        if self.isChecked():
+            p.setPen(QPen(QColor("#ffffff" if enabled else "#8c9ba9"), 2,
+                          Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(7, 11, 10, 14)
+            p.drawLine(10, 14, 16, 8)
+        if self.hasFocus():
+            p.setPen(QColor("#517aa9"))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(0, 0, 22, 22)
+        p.end()

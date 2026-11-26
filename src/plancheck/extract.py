@@ -1,0 +1,274 @@
+"""Objektanalyse mit PDFium und Auslesen der Seiteneinheit mit pikepdf."""
+
+from ctypes import c_float, c_int, c_uint, c_ulong
+from hashlib import sha256
+from math import isfinite
+from pathlib import Path
+import re
+from threading import Lock
+
+import pikepdf
+import pypdfium2 as pdfium
+from pypdfium2 import raw
+
+from .model import (
+    Affine, Color, Document, ImageElement, Page, PathElement, Segment, Style,
+    TextElement, bounds_of,
+)
+
+_pdfium_lock = Lock()
+
+_PATH_COMMANDS = {
+    raw.FPDF_SEGMENT_MOVETO: ("move", 1),
+    raw.FPDF_SEGMENT_LINETO: ("line", 1),
+    raw.FPDF_SEGMENT_BEZIERTO: ("cubic", 3),
+}
+_FILL_RULES = {
+    raw.FPDF_FILLMODE_ALTERNATE: "evenodd",
+    raw.FPDF_FILLMODE_WINDING: "nonzero",
+}
+
+
+def _read_segments(count, get_segment, transform):
+    if count < 0:
+        raise ValueError("Pfadsegmente konnten nicht gelesen werden")
+    index = 0
+    while index < count:
+        first = get_segment(index)
+        segment_type = raw.FPDFPathSegment_GetType(first)
+        command = _PATH_COMMANDS.get(segment_type)
+        if command is None or index + command[1] > count:
+            raise ValueError(f"Unbekanntes oder unvollständiges Pfadsegment {index}")
+        kind, length = command
+        points = []
+        for offset in range(length):
+            segment = get_segment(index + offset) if offset else first
+            if offset and raw.FPDFPathSegment_GetType(segment) != segment_type:
+                raise ValueError(f"Ungültige Bézierkurve bei Segment {index}")
+            x, y = c_float(), c_float()
+            if not raw.FPDFPathSegment_GetPoint(segment, x, y):
+                raise ValueError(f"Koordinaten für Segment {index + offset} fehlen")
+            points.append(transform.apply((x.value, y.value)))
+        yield Segment(kind, tuple(points), bool(raw.FPDFPathSegment_GetClose(segment)))
+        index += length
+
+
+def _segments(obj, transform):
+    return _read_segments(
+        raw.FPDFPath_CountSegments(obj), lambda index: raw.FPDFPath_GetPathSegment(obj, index), transform,
+    )
+
+
+def _color(getter, obj) -> Color | None:
+    r, g, b, a = c_uint(), c_uint(), c_uint(), c_uint()
+    if getter(obj, r, g, b, a):
+        return r.value, g.value, b.value, a.value
+    return None
+
+
+def _stroke_properties(obj):
+    width, phase = c_float(), c_float()
+    count = raw.FPDFPageObj_GetDashCount(obj)
+    dash = None
+    if count == 0:
+        dash = ()
+    elif count > 0:
+        values = (c_float * count)()
+        if raw.FPDFPageObj_GetDashArray(obj, values, count):
+            dash = tuple(values)
+    cap = raw.FPDFPageObj_GetLineCap(obj)
+    join = raw.FPDFPageObj_GetLineJoin(obj)
+    return {
+        "stroke_rgba": _color(raw.FPDFPageObj_GetStrokeColor, obj),
+        "stroke_width": width.value if raw.FPDFPageObj_GetStrokeWidth(obj, width) else None,
+        "dash_array": dash,
+        "dash_phase": phase.value if raw.FPDFPageObj_GetDashPhase(obj, phase) else None,
+        "line_cap": cap if cap >= 0 else None,
+        "line_join": join if join >= 0 else None,
+    }
+
+
+def _image_digest(obj):
+    bitmap = obj.get_bitmap()
+    try:
+        # RGBA removes format and row padding differences from the fingerprint.
+        return sha256(bitmap.to_pil().convert("RGBA").tobytes()).hexdigest()
+    finally:
+        bitmap.close()
+
+
+def _clip_paths(obj, matrix):
+    handle = raw.FPDFPageObj_GetClipPath(obj)
+    return tuple(
+        tuple(_read_segments(
+            raw.FPDFClipPath_CountPathSegments(handle, index),
+            lambda segment: raw.FPDFClipPath_GetPathSegment(handle, index, segment),
+            matrix,
+        ))
+        for index in range(max(0, raw.FPDFClipPath_CountPaths(handle)))
+    )
+
+
+def _extract_element(obj, path, parent, image_digests, warnings, clips):
+    transform = parent.compose(Affine(*obj.get_matrix().get()))
+    if obj.type == raw.FPDF_PAGEOBJ_PATH:
+        fill, stroke = c_int(), c_int()
+        if not raw.FPDFPath_GetDrawMode(obj, fill, stroke):
+            raise ValueError("Zeichenmodus konnte nicht gelesen werden")
+        rule = _FILL_RULES.get(fill.value)
+        style = Style(
+            fill_rule=rule,
+            fill_rgba=_color(raw.FPDFPageObj_GetFillColor, obj) if rule else None,
+            **(_stroke_properties(obj) if stroke.value else {}),
+        )
+        return PathElement(
+            object_path=path, transform=transform, bounds=parent.bounds(obj.get_bounds()),
+            segments=tuple(_segments(obj, transform)), stroked=bool(stroke.value), style=style,
+            clip_paths=clips,
+        )
+
+    quad = tuple(parent.apply(point) for point in obj.get_quad_points())
+    common = dict(object_path=path, transform=transform, bounds=bounds_of(quad), quad=quad, clip_paths=clips)
+    if obj.type == raw.FPDF_PAGEOBJ_IMAGE:
+        digest = None
+        if image_digests:
+            try:
+                digest = _image_digest(obj)
+            except (pdfium.PdfiumError, OSError, ValueError) as error:
+                warnings.append(f"{path}: Bilddaten konnten nicht dekodiert werden: {error}")
+        return ImageElement(
+            **common, pixel_size=obj.get_px_size(), filters=tuple(obj.get_filters()),
+            pixel_digest=digest,
+        )
+
+    mode = raw.FPDFTextObj_GetTextRenderMode(obj)
+    filled = mode in (0, 2, 4, 6)
+    stroked = mode in (1, 2, 5, 6)
+    style = Style(
+        fill_rgba=_color(raw.FPDFPageObj_GetFillColor, obj) if filled else None,
+        **(_stroke_properties(obj) if stroked else {}),
+    )
+    font = obj.get_font()
+    try:
+        # Subset tags can change on every print without changing the font face.
+        name = re.sub(r"^[A-Z]{6}\+", "", font.get_base_name()) if font.raw else None
+    finally:
+        font.close()
+    return TextElement(
+        **common, text=obj.extract(), font_size=obj.get_font_size(),
+        render_mode=mode if mode >= 0 else None, style=style, font_name=name,
+    )
+
+
+def _layout_layers(structure):
+    properties = structure.Root.get("/OCProperties")
+    if properties is None:
+        return None, ()
+    defaults = properties.get("/D", pikepdf.Dictionary())
+    on = {item.objgen for item in defaults.get("/ON", ())}
+    off = {item.objgen for item in defaults.get("/OFF", ())}
+    default_on = defaults.get("/BaseState") != pikepdf.Name.OFF
+    layers = {}
+    for item in properties.get("/OCGs", ()):
+        name = str(item.get("/Name", ""))
+        active = (default_on or item.objgen in on) and item.objgen not in off
+        layers[name] = active if name and name not in layers else None
+    notes = ()
+    if defaults.get("/AS"):
+        notes = ("Automatische PDF-Ebenenregeln /AS nicht ausgewertet",)
+    return layers, notes
+
+
+def _mark_string(getter, *args):
+    size = c_ulong()
+    if not getter(*args, None, 0, size) or not size.value:
+        return None
+    buffer = (raw.FPDF_WCHAR * ((size.value + 1) // 2))()
+    if not getter(*args, buffer, size.value, size):
+        return None
+    return bytes(buffer).decode("utf-16-le", errors="replace").rstrip("\x00")
+
+
+def _layer_visible(obj, layers, details):
+    if layers is None:
+        return True
+    for index in range(raw.FPDFPageObj_CountMarks(obj)):
+        mark = raw.FPDFPageObj_GetMark(obj, index)
+        if _mark_string(raw.FPDFPageObjMark_GetName, mark) != "OC":
+            continue
+        name = _mark_string(raw.FPDFPageObjMark_GetParamStringValue, mark, b"Name")
+        visible = layers.get(name)
+        if visible is False:
+            return False
+        if visible is None:
+            details.add("PDF-Ebenensichtbarkeit für eine komplexe Markierung nicht aufgelöst")
+    return True
+
+
+def _walk(
+    page, textpage, max_form_depth, warnings, image_digests, include_clips, layers, layer_details,
+    form=None, prefix=(), parent=Affine(), inherited_clips=(),
+):
+    objects = page.get_objects(max_depth=1, form=form, level=len(prefix), textpage=textpage)
+    for index, obj in enumerate(objects):
+        path = (*prefix, index)
+        try:
+            if not _layer_visible(obj, layers, layer_details):
+                continue
+            clips = inherited_clips
+            if include_clips:
+                try:
+                    clips += _clip_paths(obj, parent)
+                except ValueError as error:
+                    warnings.append(f"{path}: Clip-Pfad unvollständig: {error}")
+            if obj.type == raw.FPDF_PAGEOBJ_FORM:
+                if len(prefix) >= max_form_depth:
+                    warnings.append(f"{path}: Maximale Form-Tiefe erreicht")
+                    continue
+                transform = parent.compose(Affine(*obj.get_matrix().get()))
+                yield from _walk(
+                    page, textpage, max_form_depth, warnings, image_digests, include_clips,
+                    layers, layer_details, obj, path, transform, clips,
+                )
+            elif obj.type in (raw.FPDF_PAGEOBJ_PATH, raw.FPDF_PAGEOBJ_TEXT, raw.FPDF_PAGEOBJ_IMAGE):
+                yield _extract_element(obj, path, parent, image_digests, warnings, clips)
+            else:
+                warnings.append(f"{path}: Nicht unterstützter PDFium-Objekttyp {obj.type}")
+        except (pdfium.PdfiumError, ValueError) as error:
+            warnings.append(f"{path}: {error}")
+
+
+def analyze_pdf(
+    source: str | Path, *, password: str | None = None, max_form_depth: int = 32,
+    image_digests: bool = False, include_clips: bool = True,
+) -> Document:
+    """Analysiert alle Seiten in unrotierten PDF-Seitenkoordinaten."""
+    if max_form_depth < 0:
+        raise ValueError("max_form_depth muss mindestens 0 sein")
+    path = Path(source)
+    pages = []
+    with pikepdf.open(path, password=password or "", attempt_recovery=False) as structure:
+        layers, layer_notes = _layout_layers(structure)
+        with _pdfium_lock, pdfium.PdfDocument(path, password=password) as document:
+            if len(structure.pages) != len(document):
+                raise ValueError("pikepdf und PDFium erkennen unterschiedliche Seitenzahlen")
+            for index, structural_page in enumerate(structure.pages):
+                unit = float(structural_page.obj.get("/UserUnit", 1))
+                if not isfinite(unit) or unit <= 0:
+                    raise ValueError(f"Ungültige /UserUnit auf Seite {index + 1}")
+                page = document[index]
+                try:
+                    textpage = page.get_textpage()
+                    warnings = []
+                    layer_details = set(layer_notes)
+                    elements = tuple(_walk(
+                        page, textpage, max_form_depth, warnings, image_digests, include_clips, layers, layer_details,
+                    ))
+                    warnings.extend(sorted(layer_details))
+                    pages.append(Page(
+                        index + 1, page.get_bbox(), page.get_rotation(), unit,
+                        elements, tuple(warnings),
+                    ))
+                finally:
+                    page.close()
+    return Document(tuple(pages))

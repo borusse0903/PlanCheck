@@ -1,0 +1,18 @@
+PlanCheck 0.1 – portabler Windows-x64-Build
+
+1. Das ZIP vollständig entpacken.
+2. PlanCheck.exe im entpackten Ordner starten.
+3. Plan A und Plan B wählen. Unter Beispiele liegen zwei PDFs zum Ausprobieren.
+
+Der Build enthält Python und die Programmbibliotheken. Der Ordner runtime
+und die Datei launch.py müssen neben PlanCheck.exe bleiben. Ein eigenes
+Python oder ein Installationsprogramm ist für die Benutzung nicht erforderlich.
+Zielsystem ist Windows 10 ab Version 1809 oder Windows 11, jeweils x64.
+Eine Internetverbindung ist für den Planvergleich nicht erforderlich.
+
+Der Build ist unsigniert. Die SHA-256-Prüfsumme wird separat bereitgestellt.
+
+PlanCheck speichert Einstellungen benutzerbezogen über QSettings.
+Zum Löschen der Programmdateien kann der entpackte Ordner entfernt werden.
+Lizenzinformationen und Quellcode-Hinweise stehen in DRITTANBIETER.txt
+und in den mitgelieferten Lizenzdateien.

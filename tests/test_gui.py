@@ -1,0 +1,323 @@
+"""PySide6-Smoke- und Integrationstests ohne Bildschirmserver."""
+
+import os
+from pathlib import Path
+from time import monotonic
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QToolButton
+
+from plancheck import analyze_pdf
+from plancheck.gui.app import Window
+from plancheck.gui.backend import PREVIEW_PIXEL_BUDGET, PageSize, Preferences, render_region
+from plancheck.gui.settings import SettingsDialog, load_preferences, store_preferences
+
+ROOT = Path(__file__).resolve().parents[1]
+PAIR = ROOT / "examples" / "pdf-export"
+
+
+def wait(app, predicate, timeout=8):
+    end = monotonic() + timeout
+    while not predicate():
+        app.processEvents()
+        if monotonic() >= end:
+            pytest.fail("Qt-Hintergrundauftrag wurde nicht abgeschlossen")
+        QTest.qWait(12)
+
+
+@pytest.fixture(scope="module")
+def app():
+    application = QApplication.instance() or QApplication([])
+    application.setQuitOnLastWindowClosed(False)
+    application.setStyle("Fusion")
+    return application
+
+
+@pytest.fixture
+def window(app, tmp_path):
+    settings = QSettings(str(tmp_path / "gui.ini"), QSettings.Format.IniFormat)
+    window = Window(settings)
+    window.resize(1440, 810)
+    window.show()
+    yield window
+    for dialog in list(window.dialogs):
+        dialog.close()
+    window.close()
+    wait(app, lambda: not window.isVisible())
+
+
+def click(widget):
+    QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+
+
+def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch, tmp_path):
+    a, b = (PAIR / f"aenderungen-{rev}.pdf" for rev in ("alt", "neu"))
+    original = a.read_bytes(), b.read_bytes()
+    selection = iter([a, b])
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(next(selection)), ""))
+    for name in ("openA", "openB"):
+        click(window.findChild(QToolButton, name))
+    assert not window.compare_button.isEnabled()
+    wait(app, lambda: all(window.plans) and all(view.canvas.image is not None for view in window.previews))
+    assert window.fields[0].text.text() == a.name
+
+    canvas = window.previews[0].canvas
+    canvas.step_zoom(1)
+    assert window.previews[1].canvas.zoom == canvas.zoom
+    click(window.sync)
+    canvas.step_zoom(1)
+    assert window.previews[1].canvas.zoom != canvas.zoom
+    click(window.findChild(QToolButton, "mode_hand"))
+    old_center = QPointF(canvas.center)
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=QPoint(100, 100))
+    QTest.mouseMove(canvas, QPoint(150, 120))
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=QPoint(150, 120))
+    assert canvas.center != old_center
+    click(window.findChild(QToolButton, "fitPlans"))
+    assert canvas.zoom == 1
+    window.display.setCurrentIndex(1)
+    assert window.previews[0].isVisible() and not window.previews[1].isVisible()
+    window.display.setCurrentIndex(0)
+
+    click(window.compare_button)
+    assert window.comparing
+    wait(app, lambda: window.stack.currentIndex() == 1 and window.result.canvas.image is not None)
+    assert window.mark_items and "Abweichungen" in window.changes.title.text()
+    click(window.findChild(QToolButton, "focusChange1"))
+    assert window.result.canvas.zoom > 1
+    full = window.result_file
+    window.show_old.setChecked(False)
+    wait(app, lambda: (True, False) in window.variants and window.result.canvas.path != full)
+    assert window.result.canvas.zoom > 1
+    assert analyze_pdf(full).pages[0].elements != analyze_pdf(window.result.canvas.path).pages[0].elements
+
+    destination = tmp_path / "saved.pdf"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(destination), ""))
+    click(window.save_button)
+    wait(app, lambda: destination.is_file() and not window.saving)
+    assert destination.read_bytes() == full.read_bytes()
+    assert analyze_pdf(destination).pages
+    assert (a.read_bytes(), b.read_bytes()) == original
+    from PySide6.QtWidgets import QMenu
+
+    start = window.findChild(QToolButton, "footerLogo")
+    menu = start.findChild(QMenu, "startMenu")
+    click(start)
+    wait(app, menu.isVisible)
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[0]).center())
+    assert window.paths == [a, b] and window.stack.currentIndex() == 0
+
+
+def test_settings_preferences_and_layer_shortcuts(app, window):
+    dialog = SettingsDialog(window.prefs, window)
+    row = dialog.types["area"]
+    assert not row[1].isEnabled()
+    row[0].setChecked(False)
+    row[1].setChecked(False)
+    dialog.mode.setCurrentIndex(dialog.mode.findData("grayscale"))
+    dialog.colors.update(new_color="#1055DD", old_color="#AA2680")
+    prefs = dialog.preferences()
+    store_preferences(window.settings, prefs)
+    assert load_preferences(window.settings) == prefs
+    assert prefs.comparison().exclude == {"area"}
+    assert prefs.export().hide_excluded == {"area"}
+    assert prefs.export().plan_mode == "grayscale"
+    click(window.findChild(QToolButton, "layer_remove_line"))
+    assert {"line"} <= window.prefs.hidden
+    click(window.findChild(QToolButton, "layer_eye_line"))
+    assert "line" in window.prefs.excluded and "line" not in window.prefs.hidden
+
+
+def test_settings_applied_to_real_pdf(app, window):
+    from pypdfium2 import PdfDocument
+    from plancheck.extract import _pdfium_lock
+
+    path = PAIR / "planfarben-filter-neu.pdf"
+    window.prefs = Preferences(
+        excluded=frozenset({"image"}), hidden=frozenset({"image"}),
+        plan_mode="grayscale", new_color="#1055DD", old_color="#AA2680",
+    )
+    window.set_file(0, PAIR / "planfarben-filter-alt.pdf")
+    window.set_file(1, path)
+    wait(app, lambda: all(window.plans))
+    click(window.compare_button)
+    wait(app, lambda: window.result_file is not None)
+    assert all(item.kind != "image" for item in analyze_pdf(window.result_file).pages[0].elements)
+    assert "#1055DD" in window.new_swatch.styleSheet()
+    with _pdfium_lock, PdfDocument(window.result_file) as document:
+        page = document[0]
+        bitmap = page.render(scale=4)
+        try:
+            colors = bitmap.to_pil().convert("RGB").getcolors(640_000)
+            palette = {color for _, color in colors}
+            assert {(16, 85, 221), (170, 38, 128), (182, 182, 182)} <= palette
+        finally:
+            bitmap.close()
+            page.close()
+
+
+def test_pdf_errors_and_swap(app, window, tmp_path):
+    malformed = tmp_path / "invalid.pdf"
+    malformed.write_text("kein PDF")
+    window.set_file(0, malformed)
+    wait(app, lambda: bool(window.dialogs))
+    assert "konnte nicht geöffnet" in window.status.text()
+    assert not window.compare_button.isEnabled()
+    for dialog in list(window.dialogs):
+        dialog.close()
+    a, b = (PAIR / f"form-instanz-{rev}.pdf" for rev in ("alt", "neu"))
+    window.set_file(0, a)
+    window.set_file(1, b)
+    wait(app, lambda: all(window.plans))
+    click(window.findChild(QToolButton, "swapPlans"))
+    assert window.paths == [b, a]
+    assert window.fields[0].text.text() == b.name
+
+
+def test_a0_preview_renders_only_requested_pixels(tmp_path):
+    import pikepdf
+
+    path = tmp_path / "A0.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(3370, 2384))
+        page.Contents = pdf.make_stream(b"3 w 1700 1400 m 1800 1400 l S")
+        pdf.save(path)
+    tile = render_region(path, 0, PageSize(3370, 2384, 1), (1690, 950, 120, 80), 8)
+    assert tile.width() == 960 and tile.height() == 640
+    assert tile.width() * tile.height() < PREVIEW_PIXEL_BUDGET
+    assert tile.pixelColor(400, 275).lightness() < 50
+    full = render_region(path, 0, PageSize(3370, 2384, 1), (0, 0, 3370, 2384), 8)
+    assert full.width() * full.height() < PREVIEW_PIXEL_BUDGET * 1.005
+
+
+def test_settings_dialog_applies_and_persists_via_toolbar(app, window):
+    from PySide6.QtCore import QTimer
+
+    def accept():
+        dialog = app.activeModalWidget()
+        assert isinstance(dialog, SettingsDialog)
+        dialog.types["text"][0].setChecked(False)
+        dialog.mode.setCurrentIndex(dialog.mode.findData("black"))
+        dialog.accept()
+
+    QTimer.singleShot(0, accept)
+    click(window.findChild(QToolButton, "openSettings"))
+    assert window.prefs.plan_mode == "black"
+    assert window.prefs.excluded == {"text"}
+    assert window.prefs.hidden == frozenset()
+    assert load_preferences(window.settings) == window.prefs
+
+
+def test_compact_window_keeps_primary_actions_visible(app, window):
+    window.resize(880, 580)
+    app.processEvents()
+    assert window.compare_button.property("compact") is True
+    for control in (window.compare_button, window.save_button):
+        assert control.isVisible()
+        right_edge = control.mapTo(window, control.rect().topRight()).x()
+        assert right_edge < window.width()
+    assert not window.sync_label.isVisible()
+
+
+def test_gui_remains_responsive_while_comparing(app, window, monkeypatch):
+    from threading import Event
+
+    from PySide6.QtCore import QTimer
+    import plancheck.gui.app as gui
+
+    running, release = Event(), Event()
+    original = gui.build_result
+
+    def delayed(*args, **kwargs):
+        running.set()
+        if not release.wait(8):
+            raise RuntimeError("Vergleichstest hat Zeitlimit überschritten")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gui, "build_result", delayed)
+    for index, rev in enumerate(("alt", "neu")):
+        window.set_file(index, PAIR / f"form-instanz-{rev}.pdf")
+    wait(app, lambda: all(window.plans))
+    try:
+        click(window.compare_button)
+        wait(app, running.is_set)
+        ticks = []
+        QTimer.singleShot(0, lambda: ticks.append(window.comparing))
+        wait(app, lambda: bool(ticks))
+        assert ticks == [True]
+        assert window.stack.currentIndex() == 0
+    finally:
+        release.set()
+    wait(app, lambda: window.stack.currentIndex() == 1)
+
+
+def test_start_menu_opens_above_full_height_button(app, window, monkeypatch):
+    from PySide6.QtCore import QSize
+    from PySide6.QtWidgets import QMenu, QMessageBox
+
+    button = window.findChild(QToolButton, "footerLogo")
+    menu = button.findChild(QMenu, "startMenu")
+    assert button.size() == button.iconSize() == QSize(64, 64)
+    assert button.height() == button.parentWidget().height()
+    for name in ("mode_pointer", "mode_hand", "fitPlans"):
+        tool = window.findChild(QToolButton, name)
+        assert tool.size() == QSize(48, 48)
+        assert tool.y() == 8
+
+    calls = []
+    monkeypatch.setattr(QMessageBox, "about", lambda *args: calls.append(args[1]))
+    click(button)
+    wait(app, menu.isVisible)
+    assert menu.geometry().bottom() < button.mapToGlobal(QPoint(0, 0)).y()
+    actions = [action for action in menu.actions() if not action.isSeparator()]
+    assert [action.text() for action in actions] == [
+        "Neuer Vergleich", "Einstellungen", "Über PlanCheck", "Beenden",
+    ]
+    QTest.keyClick(menu, Qt.Key.Key_Escape)
+    assert not menu.isVisible()
+    click(button)
+    wait(app, menu.isVisible)
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(actions[2]).center())
+    assert calls == ["Über PlanCheck"]
+    assert not menu.isVisible()
+
+
+def test_footer_tools_stay_together_and_divider_gains_space(app, window):
+    pointer, hand, fit = [
+        window.findChild(QToolButton, name)
+        for name in ("mode_pointer", "mode_hand", "fitPlans")
+    ]
+    from PySide6.QtWidgets import QLabel
+
+    start = window.findChild(QToolButton, "footerLogo")
+    divider = window.footer_divider
+    linked = window.findChild(QLabel, "syncLink")
+
+    def gaps():
+        return tuple(
+            right.x() - left.geometry().right() - 1
+            for left, right in ((start, pointer), (pointer, hand), (hand, fit), (fit, divider),
+                                (divider, window.display_controls), (window.display, window.sync_divider),
+                                (window.sync_divider, linked))
+        )
+
+    window.resize(880, 580)
+    app.processEvents()
+    compact = gaps()
+    window.resize(1680, 895)
+    app.processEvents()
+    wide = gaps()
+    assert wide[1:3] == compact[1:3] == (10, 10)
+    assert wide[0] == wide[3]
+    assert compact[0] == compact[3]
+    assert len(set(wide[3:])) == len(set(compact[3:])) == 1
+    assert wide[3] > compact[3] + 20
+    assert window.sync.x() > linked.geometry().right()
+    assert window.save_button.mapTo(window, window.save_button.rect().topRight()).x() < window.width()

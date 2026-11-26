@@ -1,0 +1,68 @@
+"""Run using the packaged runtime on Windows to verify GUI and Vektor-PDF export."""
+
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+from PySide6.QtCore import QSettings
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+import pypdfium2
+
+from plancheck.extract import _pdfium_lock
+from plancheck.gui.app import Window
+
+
+def wait(predicate, window):
+    deadline = monotonic() + 25
+    while not predicate():
+        if window.dialogs:
+            raise RuntimeError(next(iter(window.dialogs)).informativeText())
+        if monotonic() > deadline:
+            raise TimeoutError(f"PlanCheck: {window.status.text()}")
+        QTest.qWait(30)
+
+
+def main(directory):
+    source = directory / "Beispiele"
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        app = QApplication([])
+        app.setStyle("Fusion")
+        settings = QSettings(str(root / "qa.ini"), QSettings.Format.IniFormat)
+        window = Window(settings)
+        window.show()
+        try:
+            for index, revision in enumerate(("alt", "neu")):
+                window.set_file(index, source / f"Plan-{revision}.pdf")
+            wait(lambda: all(view.canvas.image is not None for view in window.previews), window)
+            window.start_comparison()
+            wait(lambda: window.result.canvas.image is not None, window)
+            assert window.report.marked_changes == 1 and window.report.uncertain_changes == 0
+
+            output = root / "Ergebnis.pdf"
+            window.save_to(output)
+            wait(lambda: output.is_file() and not window.saving, window)
+            with _pdfium_lock, pypdfium2.PdfDocument(output) as document:
+                page = document[0]
+                try:
+                    bitmap = page.render(scale=2)
+                    try:
+                        colors = bitmap.to_pil().convert("RGB").getcolors(1_000_000)
+                        palette = {color for _, color in colors}
+                        assert {(211, 47, 47), (182, 146, 0)} <= palette
+                    finally:
+                        bitmap.close()
+                finally:
+                    page.close()
+            print(f"PlanCheck 0.1: {app.platformName()} GUI, Vorschauen, Vergleich und Vektor-PDF OK")
+        finally:
+            for dialog in list(window.dialogs):
+                dialog.close()
+            window.close()
+            QTest.qWait(100)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))

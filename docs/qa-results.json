@@ -1,0 +1,789 @@
+{
+  "cases": [
+    {
+      "correct": 0,
+      "false_positive": 0,
+      "missed": 0,
+      "ambiguous": 0,
+      "expected_ambiguous_matched": 0,
+      "false_details": [],
+      "missed_details": [],
+      "ambiguous_details": [],
+      "id": "bewehrung-segmentiert",
+      "export": {
+        "pages": 1,
+        "marked": 0,
+        "warnings": [],
+        "pages_with_ink": 1
+      }
+    },
+    {
+      "correct": 2,
+      "false_positive": 0,
+      "missed": 0,
+      "ambiguous": 0,
+      "expected_ambiguous_matched": 0,
+      "false_details": [],
+      "missed_details": [],
+      "ambiguous_details": [],
+      "id": "bewehrung-sichtbarkeit",
+      "export": {
+        "pages": 1,
+        "marked": 2,
+        "warnings": [],
+        "pages_with_ink": 1
+      }
+    },
+    {
+      "correct": 1,
+      "false_positive": 0,
+      "missed": 0,
+      "ambiguous": 0,
+      "expected_ambiguous_matched": 0,
+      "false_details": [],
+      "missed_details": [],
+      "ambiguous_details": [],
+      "id": "bewehrung-transparenz",
+      "export": {
+        "pages": 1,
+        "marked": 1,
+        "warnings": [],
+        "pages_with_ink": 1
+      }
+    },
+    {
+      "correct": 29,
+      "false_positive": 0,
+      "missed": 0,
+      "ambiguous": 0,
+      "expected_ambiguous_matched": 0,
+      "false_details": [],
+      "missed_details": [],
+      "ambiguous_details": [],
+      "id": "bewehrung-verschoben",
+      "export": {
+        "pages": 1,
+        "marked": 29,
+        "warnings": [],
+        "pages_with_ink": 1
+      }
+    },
+    {
+      "correct": 0,
+      "false_positive": 0,
+      "missed": 0,
+      "ambiguous": 14,
+      "expected_ambiguous_matched": 14,
+      "false_details": [],
+      "missed_details": [],
+      "ambiguous_details": [
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            315.7361111111111,
+            246.94444444444443
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            315.7361111111111,
+            246.94444444444443
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        }
+      ],
+      "id": "schalung-doppelt",
+      "export": {
+        "pages": 1,
+        "marked": 0,
+        "warnings": [],
+        "pages_with_ink": 1
+      }
+    },
+    {
+      "correct": 0,
+      "false_positive": 0,
+      "missed": 0,
+      "ambiguous": 12,
+      "expected_ambiguous_matched": 12,
+      "false_details": [],
+      "missed_details": [],
+      "ambiguous_details": [
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        }
+      ],
+      "id": "schalung-druck",
+      "export": {
+        "pages": 1,
+        "marked": 0,
+        "warnings": [],
+        "pages_with_ink": 1
+      }
+    },
+    {
+      "correct": 5,
+      "false_positive": 0,
+      "missed": 0,
+      "ambiguous": 12,
+      "expected_ambiguous_matched": 12,
+      "false_details": [],
+      "missed_details": [],
+      "ambiguous_details": [
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        }
+      ],
+      "id": "schalung-revision",
+      "export": {
+        "pages": 1,
+        "marked": 5,
+        "warnings": [],
+        "pages_with_ink": 1
+      }
+    },
+    {
+      "correct": 0,
+      "false_positive": 2,
+      "missed": 1,
+      "ambiguous": 12,
+      "expected_ambiguous_matched": 12,
+      "false_details": [
+        {
+          "page": 1,
+          "category": "removed",
+          "kind": "line",
+          "before_mm": [
+            114.65277777777777,
+            236.3611111111111
+          ],
+          "after_mm": null,
+          "reason": null,
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "added",
+          "kind": "line",
+          "before_mm": null,
+          "after_mm": [
+            139.34722222222223,
+            236.3611111111111
+          ],
+          "reason": null,
+          "properties": []
+        }
+      ],
+      "missed_details": [
+        {
+          "page": 1,
+          "category": "moved",
+          "kind": "line",
+          "before_mm": [
+            114.65278,
+            236.36111
+          ],
+          "after_mm": [
+            139.34722,
+            236.36111
+          ]
+        }
+      ],
+      "ambiguous_details": [
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            153.45833333333331,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            225.77777777777777,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.79166666666666
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        },
+        {
+          "page": 1,
+          "category": "uncertain",
+          "kind": "line",
+          "before_mm": [
+            338.66666666666663,
+            68.96805555555554
+          ],
+          "after_mm": null,
+          "reason": "ambiguous_unchanged",
+          "properties": []
+        }
+      ],
+      "id": "schalung-versatz-grenzfall",
+      "export": {
+        "pages": 1,
+        "marked": 2,
+        "warnings": [],
+        "pages_with_ink": 1
+      }
+    }
+  ],
+  "totals": {
+    "correct": 37,
+    "false_positive": 2,
+    "missed": 1,
+    "ambiguous": 50
+  }
+}

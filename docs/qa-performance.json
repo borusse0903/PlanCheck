@@ -1,0 +1,47 @@
+{
+  "python": "3.12.14",
+  "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+  "pdfium": "159.0.8149.0@sourcebuild-toolchained",
+  "pikepdf": "10.18.2",
+  "shapely": "2.2.0",
+  "results": [
+    {
+      "grid_entries": 8000,
+      "exact_duplicates": 0,
+      "extract_seconds": 0.312,
+      "compare_seconds": 0.682,
+      "json_seconds": 0.328,
+      "json_bytes": 12889135,
+      "compare_peak_rss_mib": 105.3,
+      "counts": {
+        "unchanged": 8496,
+        "moved": 10
+      },
+      "objects_before": 8081,
+      "objects_after": 8081,
+      "pdf_seconds": 1.131,
+      "pdf_bytes": 41188,
+      "pdf_marked": 10,
+      "pdf_peak_rss_mib": 105.5
+    },
+    {
+      "grid_entries": 32000,
+      "exact_duplicates": 0,
+      "extract_seconds": 1.487,
+      "compare_seconds": 2.866,
+      "json_seconds": 1.234,
+      "json_bytes": 51363577,
+      "compare_peak_rss_mib": 283.6,
+      "counts": {
+        "unchanged": 33734,
+        "moved": 35
+      },
+      "objects_before": 32081,
+      "objects_after": 32081,
+      "pdf_seconds": 4.685,
+      "pdf_bytes": 157910,
+      "pdf_marked": 35,
+      "pdf_peak_rss_mib": 283.4
+    }
+  ]
+}
