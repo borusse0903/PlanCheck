@@ -92,12 +92,13 @@ jobs:
             gh release create v0.1 --verify-tag --draft --title 'PlanCheck 0.1' \
               --notes 'Portabler Windows-x64-Build. ZIP vollständig entpacken, dann PlanCheck.exe starten. Python ist enthalten.'
           fi
+          release_api="$(gh release view v0.1 --json apiUrl --jq .apiUrl)"
           for asset in "$zip" "$zip.sha256"; do
             if ! gh release view v0.1 --json assets --jq '.assets[].name' | grep -Fxq "$asset"; then
               gh release upload v0.1 "$asset"
             fi
             expected="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
-            actual="$(gh api "repos/$GH_REPO/releases/tags/v0.1" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+            actual="$(gh api "$release_api" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
             test "$actual" = "$expected"
           done
           gh release edit v0.1 --draft=false
