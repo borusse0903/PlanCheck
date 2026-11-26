@@ -1,20 +1,22 @@
 """Adapter für PDFium und die PlanCheck-Engine. Aufrufe laufen im Worker."""
 
-from collections import Counter
 from dataclasses import dataclass, replace
-from math import sqrt
+from math import isfinite, sqrt
 import os
 from pathlib import Path
 from shutil import copyfile
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import pikepdf
 import pypdfium2
 from PySide6.QtGui import QImage
 
 from ..compare import ComparisonOptions
-from ..extract import _pdfium_lock, analyze_pdf
-from ..pdf_export import PdfExportOptions, export_pdf_result, protect_pdf_inputs
+from ..extract import _pdfium_lock
+from ..pdf_export import (
+    DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR, PdfExportOptions, export_pdf_result, protect_pdf_inputs,
+)
+from ..pdf_layers import LayerId, PdfLayer, read_layers, write_without_layers
 
 PREVIEW_PIXEL_BUDGET = 3_200_000
 
@@ -29,25 +31,14 @@ class PageSize:
 @dataclass(frozen=True)
 class PlanInfo:
     sizes: tuple[PageSize, ...]
-    counts: dict
+    layers: tuple[PdfLayer, ...]
 
 
 def inspect_plan(path):
-    document = analyze_pdf(path, include_clips=False)
-    scales = tuple(page.user_unit for page in document.pages)
-    sizes = page_sizes(path, scales)
-    counts = Counter()
-    for page in document.pages:
-        for element in page.elements:
-            if element.kind != "path":
-                counts[element.kind] += 1
-                continue
-            if element.style.fill_rule:
-                counts["area"] += 1
-            if element.stroked:
-                counts["line"] += int(any(segment.kind == "line" for segment in element.segments))
-                counts["curve"] += int(any(segment.kind == "cubic" for segment in element.segments))
-    return PlanInfo(sizes, dict(counts))
+    with pikepdf.open(path) as document:
+        scales = tuple(float(page.obj.get("/UserUnit", 1)) for page in document.pages)
+        layers = read_layers(document)
+    return PlanInfo(page_sizes(path, scales), layers)
 
 
 def page_sizes(path, scales=None):
@@ -57,6 +48,10 @@ def page_sizes(path, scales=None):
     with _pdfium_lock, pypdfium2.PdfDocument(path) as document:
         if not len(document):
             raise ValueError("Das PDF enthält keine Seiten.")
+        if len(document) != len(scales):
+            raise ValueError("pikepdf und PDFium erkennen unterschiedliche Seitenzahlen")
+        if any(not isfinite(scale) or scale <= 0 for scale in scales):
+            raise ValueError("Ungültige /UserUnit in der PDF-Datei.")
         return tuple(PageSize(*document.get_page_size(index), scale) for index, scale in enumerate(scales))
 
 
@@ -86,8 +81,8 @@ class Preferences:
     excluded: frozenset[str] = frozenset()
     hidden: frozenset[str] = frozenset()
     plan_mode: str = "original"
-    new_color: str = "#D32F2F"
-    old_color: str = "#B69200"
+    new_color: str = DEFAULT_NEW_COLOR
+    old_color: str = DEFAULT_OLD_COLOR
 
     def comparison(self):
         return ComparisonOptions(exclude=self.excluded)
@@ -95,19 +90,47 @@ class Preferences:
     def export(self):
         return PdfExportOptions(self.new_color, self.old_color, self.plan_mode, self.hidden)
 
-    def with_type(self, kind, excluded, hide=False):
-        return replace(
-            self,
-            excluded=(self.excluded | {kind}) if excluded else (self.excluded - {kind}),
-            hidden=(self.hidden | {kind}) if excluded and hide else (self.hidden - {kind}),
-        )
+@dataclass(frozen=True)
+class LayerSelection:
+    excluded: frozenset[str] = frozenset()
+    removed_before: frozenset[LayerId] = frozenset()
+    removed_after: frozenset[LayerId] = frozenset()
 
 
-def build_result(before, after, destination, prefs, *, show_new=True, show_old=True, details=True):
+def build_result(before, after, destination, prefs, *, show_new=True, show_old=True, details=True,
+                 layers=LayerSelection()):
+    destination = Path(destination)
     export = replace(prefs.export(), show_new_marks=show_new, show_old_marks=show_old)
-    report = export_pdf_result(
-        before, after, destination, prefs.comparison(), export, collect_comparisons=details,
-    )
+    if layers == LayerSelection():
+        report = export_pdf_result(
+            before, after, destination, prefs.comparison(), export, collect_comparisons=details,
+        )
+        return report, page_sizes(destination)
+    protect_pdf_inputs(destination, before, after)
+    with TemporaryDirectory(prefix="layer-", dir=destination.parent) as directory:
+        work = Path(directory)
+        cache = {}
+
+        def copy_without(source, ids):
+            key = source, ids
+            if key not in cache:
+                cache[key] = write_without_layers(source, work / f"{len(cache)}.pdf", ids)
+            return cache[key]
+
+        def comparison_input(source, removed):
+            if not layers.excluded:
+                return copy_without(source, removed)
+            with pikepdf.open(source) as pdf:
+                excluded = {layer.key for layer in read_layers(pdf) if layer.name in layers.excluded}
+            return copy_without(source, removed | excluded)
+
+        base = copy_without(after, layers.removed_after)
+        report = export_pdf_result(
+            comparison_input(before, layers.removed_before),
+            comparison_input(after, layers.removed_after),
+            destination, prefs.comparison(), export,
+            collect_comparisons=details, output_base=base,
+        )
     return report, page_sizes(destination)
 
 

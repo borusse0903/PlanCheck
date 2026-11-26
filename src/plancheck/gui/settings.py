@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..normalize import KINDS
+from ..pdf_export import DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR
 from .backend import Preferences
 from .widgets import Check, Dropdown
 
@@ -25,13 +26,13 @@ def load_preferences(settings: QSettings):
     prefs = Preferences(
         excluded=excluded, hidden=types("filter/hidden") & excluded,
         plan_mode=str(settings.value("colors/mode", "original")),
-        new_color=str(settings.value("colors/new", "#D32F2F")),
-        old_color=str(settings.value("colors/old", "#B69200")),
+        new_color=str(settings.value("colors/new", DEFAULT_NEW_COLOR)),
+        old_color=str(settings.value("colors/old", DEFAULT_OLD_COLOR)),
     )
     try:
         prefs.export()
     except ValueError:
-        return replace(prefs, plan_mode="original", new_color="#D32F2F", old_color="#B69200")
+        return replace(prefs, plan_mode="original", new_color=DEFAULT_NEW_COLOR, old_color=DEFAULT_OLD_COLOR)
     return prefs
 
 
@@ -48,7 +49,7 @@ class SettingsDialog(QDialog):
     def __init__(self, prefs, parent):
         super().__init__(parent)
         self.setObjectName("settingsDialog")
-        self.setWindowTitle("PlanCheck 0.1 – Einstellungen")
+        self.setWindowTitle("PlanCheck 0.2 – Einstellungen")
         self.setMinimumWidth(470)
         self.colors = {"new_color": prefs.new_color, "old_color": prefs.old_color}
         self.types = {}

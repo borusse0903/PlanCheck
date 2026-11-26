@@ -11,11 +11,13 @@ from typing import Literal
 
 import pikepdf
 
-from .compare import ComparisonOptions, PageComparison, _compare_page
-from .extract import analyze_pdf
+from .compare import ComparisonOptions, PageComparison, _analyze_pair, _compare_page
 from .normalize import KINDS, Kind, _sheet_transform
 from .pdf_assets import read_assets
 from .pdf_content import ContentEditor
+
+DEFAULT_NEW_COLOR = "#D32F2F"
+DEFAULT_OLD_COLOR = "#FFC000"
 
 _HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
 _OLD = {"removed", "moved", "geometry_changed", "properties_changed"}
@@ -25,8 +27,8 @@ _PLAN_MODES = ("original", "black", "grayscale")
 
 @dataclass(frozen=True)
 class PdfExportOptions:
-    new_color: str = "#D32F2F"
-    old_color: str = "#B69200"
+    new_color: str = DEFAULT_NEW_COLOR
+    old_color: str = DEFAULT_OLD_COLOR
     plan_mode: Literal["original", "black", "grayscale"] = "original"
     hide_excluded: frozenset[Kind] = frozenset()
     show_new_marks: bool = True
@@ -266,17 +268,17 @@ def _blank_from_old(output, old):
 
 def export_pdf_result(
     before, after, destination, comparison=None, options=None, *, collect_comparisons=False,
+    output_base=None,
 ) -> PdfExportReport:
     """Save a new PDF, keeping the source files untouched."""
     destination = Path(destination)
-    protect_pdf_inputs(destination, before, after)
+    base = after if output_base is None else output_base
+    protect_pdf_inputs(destination, before, after, base)
     comparison = comparison or ComparisonOptions()
     options = options or PdfExportOptions()
     if options.hide_excluded - comparison.exclude:
         raise ValueError("Ausgeblendete Typen müssen auch vom Vergleich ausgeschlossen sein")
-    image_digests = "image" not in comparison.exclude
-    old_document = analyze_pdf(before, image_digests=image_digests)
-    new_document = analyze_pdf(after, image_digests=image_digests)
+    old_document, new_document = _analyze_pair(before, after, comparison)
     warnings = []
     jobs = []
     comparisons = []
@@ -313,9 +315,11 @@ def export_pdf_result(
 
     old_assets = read_assets(before, old_document, old_requests, image_requests, warnings)
     new_assets = read_assets(after, new_document, new_requests, {}, warnings)
-    with pikepdf.open(after) as output, pikepdf.open(before) as old_pdf:
+    with pikepdf.open(base) as output, pikepdf.open(before) as old_pdf:
         editor = ContentEditor(output, options.plan_mode, options.hide_excluded)
         new_count = len(output.pages)
+        if new_count != len(new_document.pages):
+            raise ValueError("Die Ausgabegrundlage hat eine andere Seitenanzahl als Plan B.")
         for index, (model, marks) in enumerate(jobs):
             if index < new_count:
                 page = output.pages[index]

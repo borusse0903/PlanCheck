@@ -41,8 +41,11 @@ def test_dense_duplicates_share_candidate_search(monkeypatch, tmp_path):
 
     monkeypatch.setattr(_Matcher, "_find_candidates", counted)
     path = tmp_path / "duplicates.pdf"
-    make(path, line(50, 250, 500, 250) * 512)
-    page, = compare_pdfs(path, path).pages
+    target = tmp_path / "duplicates-after.pdf"
+    content = line(50, 250, 500, 250) * 512
+    make(path, content)
+    make(target, content + "% anderer Export\n")
+    page, = compare_pdfs(path, target).pages
     assert calls == ["unchanged"]
     assert len(page.changes) == 512
     assert all(change.category == "uncertain" for change in page.changes)

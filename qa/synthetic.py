@@ -200,7 +200,7 @@ def build(target):
     )
 
     double = line(820, 700, 970, 700)
-    add("schalung-doppelt", base + double * 2, base + double * 2,
+    add("schalung-doppelt", base + double * 2, base + double * 2 + "% anderer Export\n",
         [expectation("uncertain", "line", (895, 700))] * 2 + dimension_duplicates)
 
     add(

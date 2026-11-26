@@ -1,16 +1,15 @@
-name: PlanCheck 0.1 Windows release
+name: PlanCheck 0.2 Windows release
 
 on:
   push:
-    branches: [main]
-    paths: ['.github/workflows/windows-release.yml']
+    tags: [v0.2]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: plancheck-release-v0.1
+  group: plancheck-release-v0.2
   cancel-in-progress: false
 
 jobs:
@@ -21,22 +20,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/v0.1
+          ref: refs/tags/v0.2
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Cross-build Windows x64 from v0.1
+      - name: Cross-build Windows x64 from v0.2
         run: |
           python -m pip install ziglang==0.15.2
           zig="$(python -c 'from pathlib import Path; import ziglang; print(Path(ziglang.__file__).with_name("zig"))')"
           python tools/windows/build.py --zig "$zig" --out "$RUNNER_TEMP/plancheck-release"
           cd "$RUNNER_TEMP/plancheck-release"
-          sha256sum -c PlanCheck-0.1-windows-x64-portabel.zip.sha256
+          sha256sum -c PlanCheck-0.2-windows-x64-portabel.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: plancheck-v0.1-windows-x64
-          path: ${{ runner.temp }}/plancheck-release/PlanCheck-0.1-windows-x64-portabel.zip*
+          name: plancheck-v0.2-windows-x64
+          path: ${{ runner.temp }}/plancheck-release/PlanCheck-0.2-windows-x64-portabel.zip*
           if-no-files-found: error
           compression-level: 0
 
@@ -47,18 +46,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/v0.1
+          ref: refs/tags/v0.2
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: plancheck-v0.1-windows-x64
+          name: plancheck-v0.2-windows-x64
           path: ${{ runner.temp }}/release
       - name: Test the packaged Windows runtime and PDF export
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          $name = 'PlanCheck-0.1-windows-x64-portabel'
+          $name = 'PlanCheck-0.2-windows-x64-portabel'
           $archive = Join-Path $env:RUNNER_TEMP "release/$name.zip"
           $expected = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) {
@@ -82,28 +81,28 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: plancheck-v0.1-windows-x64
+          name: plancheck-v0.2-windows-x64
       - name: Publish the verified ZIP and checksum
         run: |
           set -euo pipefail
-          zip=PlanCheck-0.1-windows-x64-portabel.zip
+          zip=PlanCheck-0.2-windows-x64-portabel.zip
           sha256sum -c "$zip.sha256"
-          if ! gh release view v0.1 --json tagName >/dev/null; then
-            gh release create v0.1 --verify-tag --draft --title 'PlanCheck 0.1' \
-              --notes 'Portabler Windows-x64-Build. ZIP vollständig entpacken, dann PlanCheck.exe starten. Python ist enthalten.'
+          if ! gh release view v0.2 --json tagName >/dev/null; then
+            gh release create v0.2 --verify-tag --draft --title 'PlanCheck 0.2' \
+              --notes 'Portabler Windows-x64-Build mit echten PDF-Ebenen und Ebenensteuerung, korrigiertem Vergleich identischer Dateien, Gelb #FFC000 für entfernte Geometrie und aktualisierter Oberfläche. ZIP vollständig entpacken, dann PlanCheck.exe starten. Python ist enthalten.'
           fi
-          if [ "$(gh release view v0.1 --json isDraft --jq .isDraft)" = false ]; then
+          if [ "$(gh release view v0.2 --json isDraft --jq .isDraft)" = false ]; then
             mkdir verified
-            gh release download v0.1 --pattern "$zip*" --dir verified
+            gh release download v0.2 --pattern "$zip*" --dir verified
             (cd verified && sha256sum -c "$zip.sha256")
             exit 0
           fi
-          release_api="$(gh release view v0.1 --json apiUrl --jq .apiUrl)"
-          gh release upload v0.1 "$zip" "$zip.sha256" --clobber
+          release_api="$(gh release view v0.2 --json apiUrl --jq .apiUrl)"
+          gh release upload v0.2 "$zip" "$zip.sha256" --clobber
           for asset in "$zip" "$zip.sha256"; do
             expected="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
             actual="$(gh api "$release_api" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
             test "$actual" = "$expected"
           done
-          gh release edit v0.1 --draft=false
-          gh release view v0.1 --json assets --jq '.assets[].url'
+          gh release edit v0.2 --draft=false
+          gh release view v0.2 --json assets --jq '.assets[].url'

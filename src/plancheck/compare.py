@@ -303,10 +303,17 @@ def _references(primitives):
 def _compare_page(before, after, options):
     kinds = frozenset(KINDS) - options.exclude
     left, left_warnings = normalize_page(before, kinds, options.tolerance_mm) if before else ([], [])
-    right, right_warnings = normalize_page(after, kinds, options.tolerance_mm) if after else ([], [])
+    left_refs = _references(left)
+    if before is not None and before is after:
+        right, right_warnings, right_refs = left, left_warnings, left_refs
+        changes = tuple(Change("unchanged", i, i) for i in range(len(left)))
+    else:
+        right, right_warnings = normalize_page(after, kinds, options.tolerance_mm) if after else ([], [])
+        right_refs = _references(right)
+        changes = _Matcher(left, right, options).compare()
     report = PageComparison(
         before.number if before else None, after.number if after else None,
-        _references(left), _references(right), _Matcher(left, right, options).compare(),
+        left_refs, right_refs, changes,
         (*before.warnings, *left_warnings) if before else (),
         (*after.warnings, *right_warnings) if after else (),
     )
@@ -324,13 +331,30 @@ def compare_documents(
     )
 
 
+def _same_pdf_bytes(before: str | Path, after: str | Path) -> bool:
+    left, right = Path(before), Path(after)
+    if left.samefile(right):
+        return True
+    if left.stat().st_size != right.stat().st_size:
+        return False
+    chunk_size = 1024 * 1024
+    with left.open("rb") as source, right.open("rb") as candidate:
+        for chunk in iter(lambda: source.read(chunk_size), b""):
+            if chunk != candidate.read(chunk_size):
+                return False
+        return not candidate.read(1)
+
+
+def _analyze_pair(before: str | Path, after: str | Path, options: ComparisonOptions):
+    identical = _same_pdf_bytes(before, after)
+    image_digests = "image" not in options.exclude
+    first = analyze_pdf(before, image_digests=image_digests)
+    second = first if identical else analyze_pdf(after, image_digests=image_digests)
+    return first, second
+
+
 def compare_pdfs(
     before: str | Path, after: str | Path, options: ComparisonOptions | None = None,
 ) -> ComparisonResult:
     options = options or ComparisonOptions()
-    image_digests = "image" not in options.exclude
-    return compare_documents(
-        analyze_pdf(before, image_digests=image_digests),
-        analyze_pdf(after, image_digests=image_digests),
-        options,
-    )
+    return compare_documents(*_analyze_pair(before, after, options), options)

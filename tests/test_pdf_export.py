@@ -10,7 +10,7 @@ from plancheck import ComparisonOptions, PdfExportOptions, analyze_pdf, export_p
 from plancheck.normalize import KINDS, normalize_page
 
 RED = (211, 47, 47)
-GOLD = (182, 146, 0)
+GOLD = (255, 192, 0)
 WHITE = (255, 255, 255)
 
 
@@ -245,7 +245,7 @@ def test_preserves_page_metadata_and_old_only_pages(tmp_path):
         assert tuple(second.obj.CropBox) == (10, 20, 250, 490)
         assert (second.obj.Rotate, second.obj.UserUnit) == (270, 2)
     rendered = render(output, index=1)
-    assert any(r > 140 and 90 < g < 170 and b < 50 for r, g, b in pixels(rendered))
+    assert any(max(abs(a - b) for a, b in zip(pixel, GOLD)) <= 4 for pixel in pixels(rendered))
 
 
 def test_cli_options_input_protection_and_validation(tmp_path):

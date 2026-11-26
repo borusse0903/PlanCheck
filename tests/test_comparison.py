@@ -99,8 +99,10 @@ def test_ambiguous_moves_are_unassigned(tmp_path, reverse):
 
 
 def test_duplicate_geometry_does_not_get_forced_assignment(tmp_path):
-    source = _pdf(tmp_path / "dup.pdf", b"1 1 m 20 1 l S 1 1 m 20 1 l S")
-    page, = compare_pdfs(source, source).pages
+    content = b"1 1 m 20 1 l S 1 1 m 20 1 l S"
+    source = _pdf(tmp_path / "dup.pdf", content)
+    target = _pdf(tmp_path / "dup-after.pdf", content + b"\n% anderer Export")
+    page, = compare_pdfs(source, target).pages
     assert len(page.changes) == 2
     assert all(
         change.reason == "ambiguous_unchanged" and change.candidate_after_ids == (0, 1)
@@ -220,3 +222,21 @@ def test_reversed_dash_phase_accounts_for_direction(tmp_path):
     change, = compare_pdfs(before, unequal).pages[0].changes
     assert change.category == "properties_changed"
     assert change.changed_properties == ("dash_phase_mm",)
+
+
+def test_identical_pdf_and_renamed_copy_have_zero_discrepancies(tmp_path):
+    from plancheck import export_pdf_result
+
+    original = _pdf(tmp_path / "original.pdf", b"1 1 m 20 1 l S 1 1 m 20 1 l S")
+    renamed = tmp_path / "renamed.pdf"
+    renamed.write_bytes(original.read_bytes())
+
+    for target in (original, renamed):
+        page, = compare_pdfs(original, target).pages
+        assert [change.category for change in page.changes] == ["unchanged", "unchanged"]
+
+    output = tmp_path / "result.pdf"
+    report = export_pdf_result(original, renamed, output, collect_comparisons=True)
+    assert output.is_file()
+    assert report.marked_changes == report.uncertain_changes == 0
+    assert len(report.page_comparisons[0].changes) == 2

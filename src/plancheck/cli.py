@@ -12,7 +12,9 @@ from .compare import ComparisonOptions, compare_pdfs
 from .extract import analyze_pdf
 from .json_export import write_json
 from .normalize import KINDS
-from .pdf_export import PdfExportOptions, export_pdf_result, protect_pdf_inputs
+from .pdf_export import (
+    DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR, PdfExportOptions, export_pdf_result, protect_pdf_inputs,
+)
 
 
 def main() -> int:
@@ -26,8 +28,8 @@ def main() -> int:
         parser.add_argument("--max-move-mm", type=float, default=10.0, help="Suchradius für Verschiebungen auf dem Blatt")
         parser.add_argument("--exclude", choices=KINDS, action="append", default=[], help="Typ vom Vergleich ausschließen, wiederholbar")
         if exporting:
-            parser.add_argument("--new-color", default="#D32F2F", help="Farbe der neuen Darstellung als #RRGGBB")
-            parser.add_argument("--old-color", default="#B69200", help="Farbe der alten Darstellung als #RRGGBB")
+            parser.add_argument("--new-color", default=DEFAULT_NEW_COLOR, help="Farbe der neuen Darstellung als #RRGGBB")
+            parser.add_argument("--old-color", default=DEFAULT_OLD_COLOR, help="Farbe der alten Darstellung als #RRGGBB")
             parser.add_argument(
                 "--plan-colors", choices=("original", "black", "grayscale"), default="original",
                 help="Farbmodus für den zugrunde liegenden Plan",

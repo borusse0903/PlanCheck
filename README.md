@@ -211,7 +211,7 @@ enthält die Anzahl der markierten und der unsicheren Änderungen sowie Warnunge
 | Einstellung | Wirkung |
 | --- | --- |
 | `--new-color "#D32F2F"` | Eigene Farbe für hinzugefügte Elemente und neue Darstellungen |
-| `--old-color "#B69200"` | Eigene Farbe für entfernte Elemente und alte Darstellungen |
+| `--old-color "#FFC000"` | Eigene Farbe für entfernte Elemente und alte Darstellungen |
 | `--plan-colors original\|black\|grayscale` | Originalfarben, Schwarz oder Graustufen für den Basisplan |
 | `--exclude line\|curve\|area\|text\|image` | Typ vom Vergleich ausschließen. In der Ausgabe folgt er weiterhin den Planfarben. |
 | `--hide-excluded line\|curve\|area\|text\|image` | Einen vom Vergleich ausgeschlossenen Typ auch aus der PDF entfernen. |
@@ -291,7 +291,7 @@ und rendert die Ergebnis-PDFs erneut. Echte CAD-Paare können lokal in die
 Der [technische Qualitätsbericht](docs/qualitaetsbericht.md) enthält die
 Trefferauswertung, Performancewerte, Grenzen und Reproduktionsbefehle.
 
-## Desktop-Oberfläche PlanCheck 0.1
+## Desktop-Oberfläche PlanCheck 0.2
 
 ```powershell
 py -3.12 -m pip install -e ".[gui,test]"
@@ -304,4 +304,4 @@ den Abgleich mit den Vorlagen sowie die geprüften Plattformen.
 ## Portabler Windows-Build
 
 Der [Windows-Build-Leitfaden](docs/windows-build.md) beschreibt die
-verpackte Version PlanCheck 0.1, den reproduzierbaren Build und den Probelauf.
+verpackte Version PlanCheck 0.2, den reproduzierbaren Build und den Probelauf.

@@ -115,7 +115,7 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
     assert window.paths == [a, b] and window.stack.currentIndex() == 0
 
 
-def test_settings_preferences_and_layer_shortcuts(app, window):
+def test_settings_preferences(app, window):
     dialog = SettingsDialog(window.prefs, window)
     row = dialog.types["area"]
     assert not row[1].isEnabled()
@@ -129,10 +129,39 @@ def test_settings_preferences_and_layer_shortcuts(app, window):
     assert prefs.comparison().exclude == {"area"}
     assert prefs.export().hide_excluded == {"area"}
     assert prefs.export().plan_mode == "grayscale"
-    click(window.findChild(QToolButton, "layer_remove_line"))
-    assert {"line"} <= window.prefs.hidden
-    click(window.findChild(QToolButton, "layer_eye_line"))
-    assert "line" in window.prefs.excluded and "line" not in window.prefs.hidden
+
+
+def test_layer_sidebar_shows_pdf_layers_by_source(app, window, tmp_path):
+    import pikepdf
+    from PySide6.QtWidgets import QLabel
+
+    path = tmp_path / "layer.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        pdf.add_blank_page()
+        groups = [
+            pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String(name)))
+            for name in ("01_Schalung", "02_Bemaßung")
+        ]
+        pdf.Root.OCProperties = pikepdf.Dictionary(
+            OCGs=pikepdf.Array(groups),
+            D=pikepdf.Dictionary(OFF=pikepdf.Array([groups[1]])),
+        )
+        pdf.save(path)
+    window.set_file(0, path)
+    window.set_file(1, PAIR / "form-instanz-neu.pdf")
+    wait(app, lambda: all(window.plans))
+
+    def labels():
+        return [label.text() for label in window.layers.body.findChildren(QLabel)]
+
+    assert labels() == [
+        "01_Schalung", "Plan A", "02_Bemaßung", "Plan A",
+        "Keine PDF-Ebenen vorhanden", "Plan B",
+    ]
+    window.swap()
+    assert labels() == [
+        "Keine PDF-Ebenen vorhanden", "Plan A", "01_Schalung", "Plan B", "02_Bemaßung", "Plan B",
+    ]
 
 
 def test_settings_applied_to_real_pdf(app, window):
@@ -321,3 +350,57 @@ def test_footer_tools_stay_together_and_divider_gains_space(app, window):
     assert wide[3] > compact[3] + 20
     assert window.sync.x() > linked.geometry().right()
     assert window.save_button.mapTo(window, window.save_button.rect().topRight()).x() < window.width()
+
+
+def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_path):
+    import pikepdf
+    from plancheck.gui.backend import inspect_plan
+    from plancheck.gui.widgets import Check
+
+    def create(path, x):
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(200, 160))
+            walls = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String("Wände")))
+            pdf.Root.OCProperties = pikepdf.Dictionary(
+                OCGs=pikepdf.Array([walls]), D=pikepdf.Dictionary(Order=pikepdf.Array([walls])),
+            )
+            page.Resources = pikepdf.Dictionary(Properties=pikepdf.Dictionary(W=walls))
+            page.Contents = pdf.make_stream(
+                f"/OC /W BDC {x} 20 40 50 re f EMC 125 125 20 20 re f".encode()
+            )
+            pdf.save(path)
+
+    before, after = tmp_path / "before.pdf", tmp_path / "after.pdf"
+    create(before, 20)
+    create(after, 40)
+    original = before.read_bytes(), after.read_bytes()
+    for index, path in enumerate((before, after)):
+        window.set_file(index, path)
+    wait(app, lambda: all(view.canvas.image is not None for view in window.previews))
+    canvas = window.previews[1].canvas
+    original_preview = canvas.image
+    click(window.findChild(QToolButton, "layerEye_1_0"))
+    wait(app, lambda: canvas.path != after and canvas.image is not None)
+    assert canvas.image != original_preview
+    assert not inspect_plan(canvas.path).layers[0].visible
+
+    click(window.findChild(Check, "layerCompare_1_0"))
+    assert not window.findChild(Check, "layerCompare_0_0").isChecked()
+    window.start_comparison()
+    wait(app, lambda: window.result_file is not None)
+    assert window.report.marked_changes == window.report.uncertain_changes == 0
+    assert [layer.name for layer in inspect_plan(window.result_file).layers] == ["Wände"]
+    assert len(analyze_pdf(window.result_file).pages[0].elements) == 2
+
+    window.back()
+    click(window.findChild(QToolButton, "layerDelete_1_0"))
+    assert not window.findChild(Check, "layerCompare_0_0").isEnabled()
+    click(window.findChild(QToolButton, "layerDelete_1_0"))
+    assert window.findChild(Check, "layerCompare_0_0").isEnabled()
+    click(window.findChild(QToolButton, "layerDelete_1_0"))
+    window.start_comparison()
+    wait(app, lambda: window.result_file is not None)
+    assert window.report.marked_changes == window.report.uncertain_changes == 0
+    assert not inspect_plan(window.result_file).layers
+    assert len(analyze_pdf(window.result_file).pages[0].elements) == 1
+    assert (before.read_bytes(), after.read_bytes()) == original

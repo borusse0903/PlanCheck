@@ -1,4 +1,4 @@
-"""Zentrale Gestaltung für beide Ansichten von PlanCheck 0.1."""
+"""Zentrale Gestaltung für beide Ansichten von PlanCheck 0.2."""
 
 from math import cos, pi, sin
 from pathlib import Path
@@ -11,7 +11,7 @@ INK = "#11171d"
 WHITE = "#ffffff"
 RED = "#f20000"
 FONT = "Segoe UI"
-TITLE_HEIGHT = 49
+TITLE_HEIGHT = 50
 FOOTER_HEIGHT = 64
 FOOTER_TOOL_SIZE = 48
 
@@ -72,7 +72,7 @@ def tint(color):
     return QColor(color)
 
 
-def footer_icon():
+def application_icon():
     return QIcon(str(Path(__file__).with_name("assets") / "plancheck.ico"))
 
 
@@ -176,12 +176,6 @@ def icon(name, color=INK, size=23):
             line((9, 5), (16, 12), (9, 19))
         else:
             line((5, 9), (12, 16), (19, 9))
-    elif name == "mark":
-        rect(1, 1, 22, 22, 4)
-        line((5, 16), (5, 7), (13, 7), (13, 10), (18, 10), (18, 17), (10, 17))
-        line((8, 20), (8, 12), (15, 12), (15, 15))
-        painter.setPen(QPen(tint(RED), 2))
-        painter.drawArc(QRectF(2, 2, 20, 20), 26 * 16, 210 * 16)
     painter.end()
     return QIcon(pixmap)
 
@@ -207,32 +201,26 @@ class Chrome(QFrame):
     def __init__(self, footer=False):
         super().__init__()
         self.footer = footer
+        self.title_background = None if footer else QPixmap(
+            str(Path(__file__).with_name("assets") / "title-background.png")
+        )
 
     def paintEvent(self, event):
         p = QPainter(self)
-        g = QLinearGradient(0, 0, 0, self.height())
-        for offset, color in ((0, "#747e89"), (.28, "#39434e"), (1, "#10171f")) if self.footer else (
-            (0, "#333f4a"), (.55, "#212b36"), (1, "#141c25"),
-        ):
-            g.setColorAt(offset, tint(color))
-        p.fillRect(self.rect(), g)
-        w, h = self.width(), self.height()
-        if not self.footer:
-            streak = QLinearGradient(w * .44, h, w * .57, 0)
-            streak.setColorAt(0, tint("#eef4fb"))
-            streak.setColorAt(.57, tint("#e2ebf4"))
-            streak.setColorAt(1, tint("#35414d"))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(streak)
-            p.drawPolygon(QPolygonF([QPointF(w*.42, h), QPointF(w*.545, 0), QPointF(w*.61, 0), QPointF(w*.49, h)]))
-            glow = QLinearGradient(w*.83, h, w*.91, 0)
-            glow.setColorAt(0, tint("#acb7c3"))
-            glow.setColorAt(1, tint("#303b46"))
-            p.setBrush(glow)
-            p.drawPolygon(QPolygonF([QPointF(w*.8, h), QPointF(w*.895, 0), QPointF(w*.92, 0), QPointF(w*.86, h)]))
+        if self.title_background:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawPixmap(self.rect(), self.title_background)
+        else:
+            g = QLinearGradient(0, 0, 0, self.height())
+            colors = ((0, "#747e89"), (.28, "#39434e"), (1, "#10171f")) if self.footer else (
+                (0, "#333f4a"), (.55, "#212b36"), (1, "#141c25"),
+            )
+            for offset, color in colors:
+                g.setColorAt(offset, tint(color))
+            p.fillRect(self.rect(), g)
         p.setPen(tint("#cbd3dc"))
-        y = 0 if self.footer else h - 1
-        p.drawLine(0, y, w, y)
+        y = 0 if self.footer else self.height() - 1
+        p.drawLine(0, y, self.width(), y)
         p.end()
 
 

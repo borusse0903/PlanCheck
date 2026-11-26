@@ -194,7 +194,7 @@ class Preview(QFrame):
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
         header = QFrame(objectName="cardHeader")
-        header.setFixedHeight(51)
+        header.setFixedHeight(theme.TITLE_HEIGHT)
         controls = QHBoxLayout(header)
         controls.setContentsMargins(16, 4, 11, 4)
         controls.setSpacing(8)
