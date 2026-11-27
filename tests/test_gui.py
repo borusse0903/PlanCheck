@@ -82,9 +82,18 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
     assert canvas.center != old_center
     click(window.findChild(QToolButton, "fitPlans"))
     assert canvas.zoom == 1
-    window.display.setCurrentIndex(1)
-    assert window.previews[0].isVisible() and not window.previews[1].isVisible()
-    window.display.setCurrentIndex(0)
+    display = window.display
+    for mode, visibility in ((1, (True, False)), (2, (False, True)), (0, (True, True))):
+        click(display)
+        popup = display.view()
+        wait(app, popup.isVisible)
+        QTest.keyClick(popup, Qt.Key.Key_Home)
+        for _ in range(mode):
+            QTest.keyClick(popup, Qt.Key.Key_Down)
+        QTest.keyClick(popup, Qt.Key.Key_Return)
+        wait(app, lambda: not popup.isVisible())
+        assert display.currentIndex() == mode
+        assert tuple(preview.isVisible() for preview in window.previews) == visibility
 
     click(window.compare_button)
     assert window.comparing
@@ -131,7 +140,7 @@ def test_settings_preferences(app, window):
     assert prefs.export().plan_mode == "grayscale"
 
 
-def test_layer_sidebar_shows_pdf_layers_by_source(app, window, tmp_path):
+def test_layer_sidebar_sorts_unique_names_across_sources(app, window, tmp_path):
     import pikepdf
     from PySide6.QtWidgets import QLabel
 
@@ -140,28 +149,29 @@ def test_layer_sidebar_shows_pdf_layers_by_source(app, window, tmp_path):
         pdf.add_blank_page()
         groups = [
             pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String(name)))
-            for name in ("01_Schalung", "02_Bemaßung")
+            for name in ("Z_Schalung", "01_Bemaßung")
         ]
         pdf.Root.OCProperties = pikepdf.Dictionary(
             OCGs=pikepdf.Array(groups),
             D=pikepdf.Dictionary(OFF=pikepdf.Array([groups[1]])),
         )
         pdf.save(path)
+    other = tmp_path / "other.pdf"
+    with pikepdf.open(PAIR / "form-instanz-neu.pdf") as pdf:
+        group = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String("02_Wände")))
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array([group]), D=pikepdf.Dictionary())
+        pdf.save(other)
     window.set_file(0, path)
-    window.set_file(1, PAIR / "form-instanz-neu.pdf")
+    window.set_file(1, other)
     wait(app, lambda: all(window.plans))
 
     def labels():
         return [label.text() for label in window.layers.body.findChildren(QLabel)]
 
-    assert labels() == [
-        "01_Schalung", "Plan A", "02_Bemaßung", "Plan A",
-        "Keine PDF-Ebenen vorhanden", "Plan B",
-    ]
+    expected = ["01_Bemaßung", "02_Wände", "Z_Schalung", "Ohne Ebenenzuordnung"]
+    assert labels() == expected
     window.swap()
-    assert labels() == [
-        "Keine PDF-Ebenen vorhanden", "Plan A", "01_Schalung", "Plan B", "02_Bemaßung", "Plan B",
-    ]
+    assert labels() == expected
 
 
 def test_settings_applied_to_real_pdf(app, window):
@@ -294,11 +304,14 @@ def test_start_menu_opens_above_full_height_button(app, window, monkeypatch):
     button = window.findChild(QToolButton, "footerLogo")
     menu = button.findChild(QMenu, "startMenu")
     assert button.size() == button.iconSize() == QSize(64, 64)
-    assert button.height() == button.parentWidget().height()
+    assert button.toolTip() == ""
+    assert button.parentWidget().height() == 70
+    assert button.y() == 3
+    assert button.parentWidget().height() - button.y() - button.height() == 3
     for name in ("mode_pointer", "mode_hand", "fitPlans"):
         tool = window.findChild(QToolButton, name)
         assert tool.size() == QSize(48, 48)
-        assert tool.y() == 8
+        assert tool.y() == 11
 
     calls = []
     monkeypatch.setattr(QMessageBox, "about", lambda *args: calls.append(args[1]))
@@ -354,6 +367,9 @@ def test_footer_tools_stay_together_and_divider_gains_space(app, window):
 
 def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_path):
     import pikepdf
+    from PySide6.QtWidgets import QFrame, QLabel
+    from pypdfium2 import PdfDocument
+    from plancheck.extract import _pdfium_lock
     from plancheck.gui.backend import inspect_plan
     from plancheck.gui.widgets import Check
 
@@ -377,30 +393,121 @@ def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_pa
     for index, path in enumerate((before, after)):
         window.set_file(index, path)
     wait(app, lambda: all(view.canvas.image is not None for view in window.previews))
-    canvas = window.previews[1].canvas
-    original_preview = canvas.image
-    click(window.findChild(QToolButton, "layerEye_1_0"))
-    wait(app, lambda: canvas.path != after and canvas.image is not None)
-    assert canvas.image != original_preview
-    assert not inspect_plan(canvas.path).layers[0].visible
+    assert [label.text() for label in window.layers.body.findChildren(QLabel)] == [
+        "Wände", "Ohne Ebenenzuordnung",
+    ]
+    canvases = [view.canvas for view in window.previews]
 
-    click(window.findChild(Check, "layerCompare_1_0"))
-    assert not window.findChild(Check, "layerCompare_0_0").isChecked()
+    def pixel(path, x, y):
+        with _pdfium_lock, PdfDocument(path) as pdf:
+            bitmap = pdf[0].render()
+            try:
+                return bitmap.to_pil().getpixel((x, y))[:3]
+            finally:
+                bitmap.close()
+
+    def select_layer(index):
+        row = window.findChild(QFrame, f"layerRow_{index}")
+        click(row.findChild(QLabel))
+
+    select_layer(0)
+    wait(app, lambda: all(canvas.path not in (before, after) for canvas in canvases))
+    assert window.highlighted_layers == {"Wände"}
+    assert pixel(canvases[0].path, 30, 120) == pixel(canvases[1].path, 50, 120) == (230, 0, 0)
+    assert pixel(canvases[0].path, 130, 25) == (0, 0, 0)
+    highlighted = tuple(canvas.path for canvas in canvases)
+
+    select_layer(1)
+    wait(app, lambda: all(canvas.path not in highlighted for canvas in canvases))
+    assert window.highlighted_layers == {None}
+    assert pixel(canvases[0].path, 30, 120) == (0, 0, 0)
+    assert pixel(canvases[1].path, 130, 25) == (230, 0, 0)
+
+    select_layer(1)
+    assert not window.highlighted_layers
+    assert [canvas.path for canvas in canvases] == [before, after]
+    click(window.findChild(QToolButton, "layerEye_0"))
+    wait(app, lambda: all(canvas.path != source and canvas.image is not None
+                          for canvas, source in zip(canvases, (before, after))))
+    assert all(not inspect_plan(canvas.path).layers[0].visible for canvas in canvases)
+
+    click(window.findChild(Check, "layerCompare_0"))
+    assert not window.findChild(Check, "layerCompare_0").isChecked()
     window.start_comparison()
     wait(app, lambda: window.result_file is not None)
     assert window.report.marked_changes == window.report.uncertain_changes == 0
-    assert [layer.name for layer in inspect_plan(window.result_file).layers] == ["Wände"]
+    assert [layer.name for layer in inspect_plan(window.result_file).layers] == ["Wände", "Ohne Ebenenzuordnung"]
     assert len(analyze_pdf(window.result_file).pages[0].elements) == 2
 
     window.back()
-    click(window.findChild(QToolButton, "layerDelete_1_0"))
-    assert not window.findChild(Check, "layerCompare_0_0").isEnabled()
-    click(window.findChild(QToolButton, "layerDelete_1_0"))
-    assert window.findChild(Check, "layerCompare_0_0").isEnabled()
-    click(window.findChild(QToolButton, "layerDelete_1_0"))
+    click(window.findChild(QToolButton, "layerDelete_0"))
+    assert all(window.layer_removed)
+    assert not window.findChild(Check, "layerCompare_0").isEnabled()
+    click(window.findChild(QToolButton, "layerDelete_0"))
+    assert window.findChild(Check, "layerCompare_0").isEnabled()
+    click(window.findChild(QToolButton, "layerDelete_0"))
     window.start_comparison()
     wait(app, lambda: window.result_file is not None)
     assert window.report.marked_changes == window.report.uncertain_changes == 0
-    assert not inspect_plan(window.result_file).layers
+    assert [layer.name for layer in inspect_plan(window.result_file).layers] == ["Ohne Ebenenzuordnung"]
     assert len(analyze_pdf(window.result_file).pages[0].elements) == 1
+
+    window.back()
+    click(window.findChild(QToolButton, "layerDelete_1"))
+    window.start_comparison()
+    wait(app, lambda: window.result_file is not None)
+    assert not inspect_plan(window.result_file).layers
+    assert not analyze_pdf(window.result_file).pages[0].elements
     assert (before.read_bytes(), after.read_bytes()) == original
+
+
+@pytest.mark.parametrize("stored, expected", [
+    (None, "#FFC000"), ("#b69200", "#FFC000"), ("#AA2680", "#AA2680"),
+])
+def test_old_color_default_migrates_once(app, tmp_path, stored, expected):
+    from dataclasses import replace
+
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    if stored is not None:
+        settings.setValue("colors/old", stored)
+    settings.setValue("colors/new", "#1055DD")
+
+    prefs = load_preferences(settings)
+    assert (prefs.old_color, prefs.new_color) == (expected, "#1055DD")
+    if stored is not None:
+        assert settings.value("colors/old") == expected
+
+    store_preferences(settings, replace(prefs, old_color="#B69200"))
+    assert load_preferences(settings).old_color == "#B69200"
+
+
+def test_layer_master_eye_tracks_and_toggles_both_plans(app, window):
+    from plancheck.gui import theme
+
+    button = window.findChild(QToolButton, "layerMasterEye")
+    assert not button.isEnabled()
+    before, after = (PAIR / f"form-instanz-{revision}.pdf" for revision in ("alt", "neu"))
+    for index, source in enumerate((before, after)):
+        window.set_file(index, source)
+    wait(app, lambda: all(view.canvas.image is not None for view in window.previews))
+
+    def assert_icon(symbol):
+        size = button.iconSize()
+        expected = theme.icon(symbol, theme.LAYER_MASTER_RED).pixmap(size).toImage()
+        assert button.icon().pixmap(size).toImage() == expected
+
+    assert_icon("eye")
+    click(window.findChild(QToolButton, "layerEye_0"))
+    assert_icon("eye-off")
+    click(button)
+    assert_icon("eye")
+    click(button)
+    assert_icon("eye-off")
+    assert all(list(choices.values()) == [False] for choices in window.layer_visibility)
+    wait(app, lambda: all(
+        view.canvas.path not in (before, after) and view.canvas.image is not None
+        for view in window.previews
+    ))
+    click(button)
+    assert_icon("eye")
+    assert window.layer_visibility == [{}, {}]

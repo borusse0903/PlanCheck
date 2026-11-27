@@ -1,4 +1,4 @@
-# PlanCheck 0.2 – Desktop-Oberfläche
+# PlanCheck 0.3 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 
@@ -15,8 +15,8 @@ und Shiboken. Die bisherige PlanCheck-Kommandozeile bleibt separat nutzbar.
 
 | Bereich | Umsetzung und Abweichungen |
 | --- | --- |
-| Fensterrahmen | Dunkler Rahmen, rotweiße Wortmarke, diagonale Glanzflächen und Fensterknöpfe. Die Titelleiste verwendet die bereitgestellte PNG-Grafik als Hintergrund. Unten links öffnet das bereitgestellte PlanCheck-Originalsymbol das Startmenü. |
-| Planauswahl | Dateifelder, Tausch, roter Vergleichsknopf und Einstellungen liegen oberhalb der beiden Planvorschauen. Die Layer-Leiste zeigt die in den PDFs benannten Ebenen (OCGs) mit Zuordnung zu Plan A oder B. Auge, Kästchen und Papierkorb wirken auf diese Ebenen. |
+| Fensterrahmen | Die Titelleiste verwendet denselben dunklen Farbverlauf wie die Kopfzeilen von Plan A, Plan B und Layer. Sie enthält die rotweiße Wortmarke und die Fensterknöpfe. Unten links öffnet das bereitgestellte PlanCheck-Originalsymbol das Startmenü. |
+| Planauswahl | Dateifelder, Tausch, roter Vergleichsknopf und Einstellungen liegen oberhalb der beiden Planvorschauen. Die Layer-Leiste zeigt die in den PDFs benannten Ebenen (OCGs) nach Namen zusammengefasst. Auge, Kästchen und Papierkorb wirken auf diese Ebenen. |
 | Ergebnis | Zusammengeführter Plan links, Abweichungen mit Farbfeld und Sprungziel rechts, Sichtbarkeitsschalter unten. Bei Verschiebungen und Änderungen gibt es je einen Eintrag für die alte und die neue Darstellung. Unsichere Zuordnungen erscheinen grau in der Liste und bleiben im PDF ohne farbige Markierung. |
 | Farben und Typografie | Die Bedienelemente verwenden die Rot-, Anthrazit- und Grauabstufungen der Vorlagen. Änderungsmarkierungen verwenden die Engine-Vorgaben `#D32F2F` und `#FFC000`. Die Oberfläche bevorzugt Segoe UI. Die Linux-Aufnahmen verwenden die vor Ort verfügbare Ersatzschrift. |
 | Dialoge und Skalierung | Die Referenzen enthalten keinen geöffneten Dialog. Der Einstellungsdialog verwendet dieselbe Typografie und Farbpalette. Datei- und Farbauswahl verwenden Qt-Dialoge mit plattformabhängiger Darstellung. Bei geringer Fensterbreite werden Fußleistenbeschriftungen gekürzt oder ausgeblendet. Blattnavigation erscheint bei mehrseitigen PDFs. |
@@ -48,13 +48,17 @@ Die Einstellungen trennen den Vergleich von der Ausgabe. Ein vom
 Vergleich ausgeschlossener Typ bleibt in der Ergebnis-PDF, solange er in
 der Ausgabe behalten wird. Die Elementfilter stehen in den Einstellungen.
 
-Das **Auge** schaltet eine Ebene in der jeweiligen Planvorschau ein oder aus.
+Gleichnamige Ebenen erscheinen in einer gemeinsamen Zeile. Das **Auge** schaltet ihre Sichtbarkeit in beiden Planvorschauen. Bei gemischter Sichtbarkeit zeigt es nur den Umriss und blendet beim Klick alle zugehörigen Ebenen ein.
+Sichtbare Inhalte ohne PDF-Ebenenzuordnung erscheinen gesammelt in der
+zusätzlichen Zeile **Ohne Ebenenzuordnung**. Auge, Kästchen und Papierkorb
+wirken auch auf diese Gruppe.
+Ein Klick auf den Namen markiert die Layerzeile sowie die sichtbaren zugehörigen
+Zeichenobjekte in beiden Vorschauen rot. Ein zweiter Klick hebt die Markierung auf.
+Die Hervorhebung gilt nur für die Vorschau. PDF-Anmerkungen und direkt gemalte
+PDF-Verläufe können ihre Originalfarbe behalten.
 Das **Kästchen** steuert den Vergleich für gleichnamige Ebenen beider Pläne.
 Eine vom Vergleich ausgeschlossene Ebene bleibt im neuen Plan der Ergebnis-PDF.
-Der **Papierkorb** nimmt die gewählte Ebene aus der Ergebnis-PDF und
-gleichnamige Ebenen aus dem Vergleich. Erneutes Klicken nimmt die Auswahl
-zurück. Bei Plan A verhindert der Papierkorb die Übernahme alter Markierungen
-aus der Ebene. Der Papierkorb verändert keine Eingabedatei.
+Der **Papierkorb** schließt die zugehörigen Ebenen beider Pläne vom Vergleich und von der Ergebnis-PDF aus. Erneutes Klicken nimmt die Auswahl zurück. Der Papierkorb verändert keine Eingabedatei.
 Zusammengesetzte Ebenenregeln (OCMD) und Textblöcke, die eine ausgewählte
 Ebenengrenze überschreiten, können einen gefilterten Export verhindern.
 

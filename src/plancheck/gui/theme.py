@@ -1,4 +1,4 @@
-"""Zentrale Gestaltung für beide Ansichten von PlanCheck 0.2."""
+"""Zentrale Gestaltung für beide Ansichten von PlanCheck 0.3."""
 
 from math import cos, pi, sin
 from pathlib import Path
@@ -12,8 +12,12 @@ WHITE = "#ffffff"
 RED = "#f20000"
 FONT = "Segoe UI"
 TITLE_HEIGHT = 50
-FOOTER_HEIGHT = 64
+FOOTER_HEIGHT = 70
+START_BUTTON_SIZE = 64
+START_BUTTON_HOVER_OPACITY = 0.6
+START_BUTTON_HOVER_DURATION_MS = 500
 FOOTER_TOOL_SIZE = 48
+LAYER_MASTER_RED = "#e60000"
 
 DARK = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #505a65,stop:.25 #303943,stop:1 #111820)"
 LIGHT = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #ffffff,stop:.6 #fcfcfd,stop:1 #dce1e7)"
@@ -23,6 +27,7 @@ QWidget {{ color:{INK}; font-family:"{FONT}","Arial"; font-size:14px; }}
 QWidget#shell {{ background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #dbe1e8,stop:.47 #fbfcfd,stop:1 #c5cdd6); }}
 QWidget#filebar {{ background:qlineargradient(x1:0,y1:0,x2:.8,y2:1,stop:0 #f6f8fb,stop:.6 #e6eaf0,stop:1 #cbd2dc); border-bottom:2px solid white; }}
 QFrame#card {{ background:white; border:1px solid #a9b3bf; border-radius:13px; }}
+QFrame#titleBar {{ background:{DARK}; border-bottom:1px solid #cbd3dc; }}
 QFrame#cardHeader {{ background:{DARK}; border-top-left-radius:12px; border-top-right-radius:12px; }}
 QFrame#resultHeader {{ background:{ACCENT}; border-top-left-radius:12px; border-top-right-radius:12px; }}
 QLabel[heading="true"] {{ color:white; font-size:23px; font-weight:700; }}
@@ -48,9 +53,23 @@ QToolButton[role="pill"] {{ border-radius:14px; background:{LIGHT}; padding:1px;
 QLabel#zoom {{ font-size:20px; font-weight:750; }}
 QComboBox {{ background:{LIGHT}; border:1px solid #bcc5cf; border-radius:8px; min-height:30px; padding:2px 10px; font-weight:700; }}
 QComboBox::drop-down {{ border:0; width:25px; }}
+QComboBoxPrivateContainer {{ background:{WHITE}; }}
+QComboBox QAbstractItemView {{
+    background:{WHITE}; color:{INK}; border:1px solid #bcc5cf;
+    selection-background-color:#dce4ee; selection-color:{INK};
+}}
+QComboBox QAbstractItemView::item {{ min-height:26px; padding:2px 8px; }}
+QComboBox QAbstractItemView::item:selected {{ background:#dce4ee; color:{INK}; }}
 QScrollArea, QWidget#rows {{ background:transparent; border:0; }}
+QScrollBar#sidebarScrollBar:vertical {{ width:12px; margin:0; border:0; background:#edf0f3; }}
+QScrollBar#sidebarScrollBar::handle:vertical {{ min-height:24px; background:#69747f; }}
+QScrollBar#sidebarScrollBar::handle:vertical:hover {{ background:#4e5b68; }}
+QScrollBar#sidebarScrollBar::add-line:vertical, QScrollBar#sidebarScrollBar::sub-line:vertical {{ height:0; border:0; background:transparent; }}
+QScrollBar#sidebarScrollBar::add-page:vertical, QScrollBar#sidebarScrollBar::sub-page:vertical {{ background:transparent; }}
 QFrame[row="true"] {{ border:0; border-bottom:1px solid #edf0f3; background:rgba(255,255,255,130); }}
 QFrame[row="true"]:hover {{ background:#e7ebf0; }}
+QFrame[row="true"][layerHighlighted="true"] {{ background:#fff0f0; }}
+QToolButton[role="mode"][highlighted="true"]:checked {{ background:#fff0f0; border-color:#e60000; }}
 QFrame[row="true"][selected="true"] {{ background:#ebeff2; border-radius:8px; }}
 QLabel[strong="true"] {{ font-size:18px; font-weight:700; }}
 QCheckBox {{ spacing:6px; }}
@@ -131,12 +150,13 @@ def icon(name, color=INK, size=23):
         for a, b, c in [((3, 8), (3, 3), (8, 3)), ((16, 3), (21, 3), (21, 8)),
                         ((3, 16), (3, 21), (8, 21)), ((16, 21), (21, 21), (21, 16))]:
             line(a, b, c)
-    elif name in {"eye", "eye-off"}:
+    elif name in {"eye", "eye-off", "eye-mixed"}:
         path = QPainterPath(QPointF(2, 12))
         path.quadTo(12, 0, 22, 12)
         path.quadTo(12, 24, 2, 12)
         painter.drawPath(path)
-        painter.drawEllipse(QPointF(12, 12), 3, 3)
+        if name != "eye-mixed":
+            painter.drawEllipse(QPointF(12, 12), 3, 3)
         if name == "eye-off":
             line((4, 3), (20, 21))
     elif name == "trash":
@@ -197,31 +217,16 @@ def button(symbol, label="", *, role="", color=INK, size=22, tip=""):
     return result
 
 
-class Chrome(QFrame):
-    def __init__(self, footer=False):
-        super().__init__()
-        self.footer = footer
-        self.title_background = None if footer else QPixmap(
-            str(Path(__file__).with_name("assets") / "title-background.png")
-        )
-
+class FooterBar(QFrame):
     def paintEvent(self, event):
-        p = QPainter(self)
-        if self.title_background:
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            p.drawPixmap(self.rect(), self.title_background)
-        else:
-            g = QLinearGradient(0, 0, 0, self.height())
-            colors = ((0, "#747e89"), (.28, "#39434e"), (1, "#10171f")) if self.footer else (
-                (0, "#333f4a"), (.55, "#212b36"), (1, "#141c25"),
-            )
-            for offset, color in colors:
-                g.setColorAt(offset, tint(color))
-            p.fillRect(self.rect(), g)
-        p.setPen(tint("#cbd3dc"))
-        y = 0 if self.footer else self.height() - 1
-        p.drawLine(0, y, self.width(), y)
-        p.end()
+        painter = QPainter(self)
+        gradient = QLinearGradient(0, 0, 0, self.height())
+        for offset, color in ((0, "#747e89"), (.28, "#39434e"), (1, "#10171f")):
+            gradient.setColorAt(offset, tint(color))
+        painter.fillRect(self.rect(), gradient)
+        painter.setPen(tint("#cbd3dc"))
+        painter.drawLine(0, 0, self.width(), 0)
+        painter.end()
 
 
 class Ribbon(QFrame):
@@ -259,7 +264,7 @@ QFrame#markFilters { background:#f8fafb; border:1px solid #c3ccd6; border-radius
 
 STYLESHEET += f"""
 QToolButton#footerLogo {{ padding:0; border:0; border-radius:0; background:transparent; }}
-QToolButton#footerLogo:hover {{ background:#414c57; }}
+QToolButton#footerLogo:hover {{ background:transparent; }}
 QToolButton#footerLogo:pressed {{ background:#252d36; }}
 QToolButton#footerLogo:focus {{ border:1px solid #a4bfdc; }}
 QMenu#startMenu {{ background:#f7f9fb; border:1px solid #aeb9c5; padding:5px; }}

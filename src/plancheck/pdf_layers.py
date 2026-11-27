@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import pikepdf
 
 LayerId = tuple[int, int]
+UNASSIGNED_LAYER: LayerId = (-1, 0)
 _PATH = {"m", "l", "c", "v", "y", "h", "re"}
 _PAINT = {"S", "s", "f", "F", "f*", "B", "B*", "b", "b*"}
 _TEXT = {"Tj", "TJ", "'", '"'}
@@ -15,6 +16,10 @@ class PdfLayer:
     key: LayerId
     name: str
     visible: bool
+
+    @property
+    def filter_key(self):
+        return None if self.key == UNASSIGNED_LAYER else self.name
 
 
 def _groups(pdf):
@@ -27,39 +32,107 @@ def _groups(pdf):
     ) if isinstance(groups, pikepdf.Array) else ()
 
 
-def read_layers(pdf):
+def read_layers(pdf, *, include_unassigned=False):
     groups = _groups(pdf)
-    if not groups:
-        return ()
-    defaults = pdf.Root.OCProperties.get("/D", pikepdf.Dictionary())
-    enabled = {group.objgen for group in defaults.get("/ON", ())}
-    disabled = {group.objgen for group in defaults.get("/OFF", ())}
-    base_on = defaults.get("/BaseState") != pikepdf.Name.OFF
-    return tuple(
-        PdfLayer(group.objgen, str(group.Name),
-                 group.objgen not in disabled and (base_on or group.objgen in enabled))
-        for group in groups if isinstance(group.get("/Name"), pikepdf.String)
-    )
+    layers = ()
+    if groups:
+        defaults = pdf.Root.OCProperties.get("/D", pikepdf.Dictionary())
+        enabled = {group.objgen for group in defaults.get("/ON", ())}
+        disabled = {group.objgen for group in defaults.get("/OFF", ())}
+        base_on = defaults.get("/BaseState") != pikepdf.Name.OFF
+        layers = tuple(
+            PdfLayer(group.objgen, str(group.Name),
+                     group.objgen not in disabled and (base_on or group.objgen in enabled))
+            for group in groups if isinstance(group.get("/Name"), pikepdf.String)
+        )
+    if include_unassigned and _has_unassigned_content(pdf):
+        layers += (PdfLayer(UNASSIGNED_LAYER, "Ohne Ebenenzuordnung", True),)
+    return layers
 
 
-def write_layer_preview(source, destination, visibility):
-    """Set the default visibility on a preview copy."""
+def _marked_instructions(owner, resources):
+    properties = resources.get("/Properties", {})
+    active = 0
+    stack = []
+    for item in pikepdf.parse_content_stream(owner):
+        op = str(item.operator)
+        layer = None
+        if op in ("BDC", "BMC"):
+            optional = op == "BDC" and item.operands[0] == pikepdf.Name.OC
+            if optional:
+                layer = item.operands[1]
+                if isinstance(layer, pikepdf.Name):
+                    layer = properties.get(str(layer))
+            stack.append((optional, layer))
+            active += optional
+        elif op == "EMC":
+            if not stack:
+                raise ValueError("Nicht ausgeglichene PDF-Markierung (EMC).")
+            optional, layer = stack.pop()
+            active -= optional
+        yield item, op, layer, bool(active)
+    if stack:
+        raise ValueError("Nicht abgeschlossene PDF-Ebenenmarkierung.")
+
+
+def _has_unassigned_content(pdf):
+    visited = set()
+
+    def visit(owner, resources):
+        objects = resources.get("/XObject", {})
+        for item, op, _, assigned in _marked_instructions(owner, resources):
+            if assigned:
+                continue
+            if op in _PAINT or op in _TEXT or op in ("INLINE IMAGE", "sh"):
+                return True
+            if op != "Do":
+                continue
+            node = objects.get(str(item.operands[0]))
+            if node is None or "/OC" in node:
+                continue
+            if node.get("/Subtype") != pikepdf.Name.Form:
+                return True
+            if node.objgen not in visited:
+                visited.add(node.objgen)
+                if visit(node, node.get("/Resources", resources)):
+                    return True
+        return False
+
+    for page in pdf.pages:
+        for annotation in page.get("/Annots", ()):
+            if "/OC" not in annotation and not int(annotation.get("/F", 0)) & (1 | 2 | 32):
+                return True
+        if "/Contents" in page.obj and visit(page, page.resources):
+            return True
+    return False
+
+
+def write_layer_preview(source, destination, visibility, highlighted=frozenset()):
+    """Set optional-content visibility and highlight on a preview copy."""
     with pikepdf.open(source) as pdf:
-        groups = {group.objgen: group for group in _groups(pdf)}
-        properties = pdf.Root.OCProperties
-        defaults = properties.get("/D", pikepdf.Dictionary())
-        for key, state in (("/ON", True), ("/OFF", False)):
-            values = [group for group in defaults.get(key, ()) if group.objgen not in visibility]
-            values.extend(groups[key] for key, active in visibility.items() if active == state)
-            defaults[key] = pikepdf.Array(values)
-        for entry in defaults.get("/AS", ()):
-            if "/OCGs" in entry:
-                entry.OCGs = pikepdf.Array(
-                    group for group in entry.OCGs if group.objgen not in visibility
-                )
-            else:
-                entry.OCGs = pikepdf.Array(group for key, group in groups.items() if key not in visibility)
-        properties.D = defaults
+        if visibility.get(UNASSIGNED_LAYER) is False:
+            _LayerPruner(pdf, {UNASSIGNED_LAYER}).run()
+        visibility = {key: active for key, active in visibility.items() if key != UNASSIGNED_LAYER}
+        if visibility:
+            groups = {group.objgen: group for group in _groups(pdf)}
+            properties = pdf.Root.OCProperties
+            defaults = properties.get("/D", pikepdf.Dictionary())
+            for key, state in (("/ON", True), ("/OFF", False)):
+                values = [group for group in defaults.get(key, ()) if group.objgen not in visibility]
+                values.extend(groups[key] for key, active in visibility.items() if active == state)
+                defaults[key] = pikepdf.Array(values)
+            for entry in defaults.get("/AS", ()):
+                if "/OCGs" in entry:
+                    entry.OCGs = pikepdf.Array(
+                        group for group in entry.OCGs if group.objgen not in visibility
+                    )
+                else:
+                    entry.OCGs = pikepdf.Array(group for key, group in groups.items() if key not in visibility)
+            properties.D = defaults
+        if highlighted:
+            from .pdf_layer_highlight import LayerHighlighter
+
+            LayerHighlighter(pdf, highlighted).run()
         pdf.save(destination)
     return destination
 
@@ -67,8 +140,10 @@ def write_layer_preview(source, destination, visibility):
 class _LayerPruner:
     def __init__(self, pdf, removed):
         self.pdf = pdf
-        self.removed = removed
-        self.forms = set()
+        self.removed = removed - {UNASSIGNED_LAYER}
+        self.drop_unassigned = UNASSIGNED_LAYER in removed
+        self.active_forms = set()
+        self.forms = {}
 
     def selected(self, node):
         if not isinstance(node, pikepdf.Dictionary):
@@ -95,50 +170,69 @@ class _LayerPruner:
             })
         return result
 
-    def rewrite(self, owner, resources):
-        properties = resources.get("/Properties", {})
+    def form_variant(self, node, resources, assigned):
+        own_resources = node.get("/Resources")
+        child_resources = resources if own_resources is None else own_resources
+        key = (node.objgen, assigned)
+        if own_resources is not None and key in self.forms:
+            return self.forms[key]
+        if node.objgen in self.active_forms:
+            raise ValueError("Zyklisches Form XObject bei der Ebenenfilterung.")
+        self.active_forms.add(node.objgen)
+        try:
+            stream, updated_resources = self.rewrite(node, child_resources, assigned)
+            clone = self.pdf.make_stream(pikepdf.unparse_content_stream(stream))
+            for name, value in node.items():
+                if name not in ("/Length", "/Filter", "/DecodeParms", "/Resources"):
+                    clone[name] = value
+            clone.Resources = updated_resources
+        finally:
+            self.active_forms.remove(node.objgen)
+        if own_resources is not None:
+            self.forms[key] = clone
+        return clone
+
+    def rewrite(self, owner, resources, inherited_assignment=False):
         objects = resources.get("/XObject", {})
-        scopes = []
+        replacements = pikepdf.Dictionary(objects) if objects else pikepdf.Dictionary()
+        aliases = {}
         hidden_depth = 0
         output = []
         path_start = []
         clipping = False
         glyph_visibility = None
 
-        for item in pikepdf.parse_content_stream(owner):
-            op = str(item.operator)
-            args = item.operands
-            if op in ("BDC", "BMC"):
-                layer = args[1] if op == "BDC" and args[0] == pikepdf.Name.OC else None
-                if isinstance(layer, pikepdf.Name):
-                    layer = properties.get(str(layer))
-                remove_scope = self.selected(layer)
-                scopes.append(remove_scope)
-                hidden_depth += remove_scope
-                if remove_scope:
-                    continue
-            elif op == "EMC":
-                if not scopes:
-                    raise ValueError("Nicht ausgeglichene PDF-Markierung (EMC).")
-                remove_scope = scopes.pop()
-                hidden_depth -= remove_scope
-                if remove_scope:
-                    continue
+        for item, op, layer, assigned in _marked_instructions(owner, resources):
+            if op == "BDC" and self.selected(layer):
+                hidden_depth += 1
+                continue
+            if op == "EMC" and self.selected(layer):
+                hidden_depth -= 1
+                continue
 
+            in_layer = assigned or inherited_assignment
+            hidden = hidden_depth or (self.drop_unassigned and not in_layer)
             if op == "Do":
-                node = objects.get(str(args[0]))
+                name = str(item.operands[0])
+                node = objects.get(name)
                 if hidden_depth or (node is not None and self.selected(node.get("/OC"))):
                     continue
+                assigned_object = in_layer or (node is not None and "/OC" in node)
                 if node is not None and node.get("/Subtype") == pikepdf.Name.Form:
-                    if node.objgen not in self.forms:
-                        child_resources = node.get("/Resources")
-                        if child_resources is None:
-                            child_resources = resources
-                        self.forms.add(node.objgen)
-                        node.write(pikepdf.unparse_content_stream(self.rewrite(node, child_resources)))
-                        node.Resources = self.filter_resources(child_resources)
+                    key = (name, assigned_object)
+                    if key not in aliases:
+                        clone = self.form_variant(node, resources, assigned_object)
+                        index = len(replacements)
+                        while f"/PCLayer{index}" in replacements:
+                            index += 1
+                        alias = pikepdf.Name(f"/PCLayer{index}")
+                        replacements[str(alias)] = clone
+                        aliases[key] = alias
+                    item = pikepdf.ContentStreamInstruction([aliases[key]], pikepdf.Operator("Do"))
+                elif self.drop_unassigned and not assigned_object:
+                    continue
             elif op in _TEXT:
-                visible = not hidden_depth
+                visible = not hidden
                 if glyph_visibility is not None and glyph_visibility != visible:
                     raise ValueError("Ein Textblock läuft über die Grenze einer ausgewählten PDF-Ebene.")
                 glyph_visibility = visible
@@ -146,14 +240,14 @@ class _LayerPruner:
                     continue
             elif op in ("BT", "ET"):
                 glyph_visibility = None
-            elif op in ("INLINE IMAGE", "sh") and hidden_depth:
+            elif op in ("INLINE IMAGE", "sh") and hidden:
                 continue
             elif op in _PATH:
                 path_start.append(len(output))
             elif op in ("W", "W*"):
                 clipping = True
             elif op in _PAINT or op == "n":
-                if hidden_depth and op in _PAINT:
+                if hidden and op in _PAINT:
                     if clipping:
                         item = pikepdf.ContentStreamInstruction([], pikepdf.Operator("n"))
                     else:
@@ -164,9 +258,11 @@ class _LayerPruner:
                 path_start.clear()
                 clipping = False
             output.append(item)
-        if scopes:
-            raise ValueError("Nicht abgeschlossene PDF-Ebenenmarkierung.")
-        return [item for item in output if item is not None]
+        updated_resources = self.filter_resources(resources)
+        if replacements:
+            updated_resources.XObject = replacements
+        return [item for item in output if item is not None], updated_resources
+
 
     def clean_array(self, values):
         return pikepdf.Array(
@@ -179,15 +275,18 @@ class _LayerPruner:
         for page in self.pdf.pages:
             resources = page.resources
             if "/Contents" in page.obj:
-                page.Contents = self.pdf.make_stream(
-                    pikepdf.unparse_content_stream(self.rewrite(page, resources))
-                )
-            page.Resources = self.filter_resources(resources)
+                stream, resources = self.rewrite(page, resources)
+                page.Contents = self.pdf.make_stream(pikepdf.unparse_content_stream(stream))
+            page.Resources = resources
             if "/Annots" in page.obj:
                 page.Annots = pikepdf.Array(
-                    annot for annot in page.Annots if not self.selected(annot.get("/OC"))
+                    annot for annot in page.Annots
+                    if not self.selected(annot.get("/OC"))
+                    and (not self.drop_unassigned or "/OC" in annot)
                 )
         self.pdf.remove_unreferenced_resources()
+        if not self.removed:
+            return
         properties = self.pdf.Root.OCProperties
         properties.OCGs = self.clean_array(properties.OCGs)
         configurations = [properties.get("/D", pikepdf.Dictionary()), *properties.get("/Configs", ())]
@@ -205,7 +304,7 @@ def write_without_layers(source, destination, removed):
     if not removed:
         return source
     with pikepdf.open(source) as pdf:
-        if not removed <= {group.objgen for group in _groups(pdf)}:
+        if not removed <= ({group.objgen for group in _groups(pdf)} | {UNASSIGNED_LAYER}):
             raise ValueError("Die ausgewählten PDF-Ebenen haben sich seit dem Laden geändert.")
         _LayerPruner(pdf, removed).run()
         pdf.save(destination)

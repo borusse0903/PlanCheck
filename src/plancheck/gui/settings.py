@@ -22,12 +22,20 @@ def load_preferences(settings: QSettings):
     def types(key):
         return frozenset(str(settings.value(key, "")).split(",")) & frozenset(KINDS)
 
+    old_color = str(settings.value("colors/old", DEFAULT_OLD_COLOR))
+    if not settings.value("colors/migratedYellowDefault", False, type=bool):
+        if old_color.upper() == "#B69200":
+            old_color = DEFAULT_OLD_COLOR
+            settings.setValue("colors/old", old_color)
+        settings.setValue("colors/migratedYellowDefault", True)
+        settings.sync()
+
     excluded = types("filter/excluded")
     prefs = Preferences(
         excluded=excluded, hidden=types("filter/hidden") & excluded,
         plan_mode=str(settings.value("colors/mode", "original")),
         new_color=str(settings.value("colors/new", DEFAULT_NEW_COLOR)),
-        old_color=str(settings.value("colors/old", DEFAULT_OLD_COLOR)),
+        old_color=old_color,
     )
     try:
         prefs.export()
@@ -49,7 +57,7 @@ class SettingsDialog(QDialog):
     def __init__(self, prefs, parent):
         super().__init__(parent)
         self.setObjectName("settingsDialog")
-        self.setWindowTitle("PlanCheck 0.2 – Einstellungen")
+        self.setWindowTitle("PlanCheck 0.3 – Einstellungen")
         self.setMinimumWidth(470)
         self.colors = {"new_color": prefs.new_color, "old_color": prefs.old_color}
         self.types = {}

@@ -16,7 +16,7 @@ from ..extract import _pdfium_lock
 from ..pdf_export import (
     DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR, PdfExportOptions, export_pdf_result, protect_pdf_inputs,
 )
-from ..pdf_layers import LayerId, PdfLayer, read_layers, write_without_layers
+from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
 
 PREVIEW_PIXEL_BUDGET = 3_200_000
 
@@ -37,7 +37,7 @@ class PlanInfo:
 def inspect_plan(path):
     with pikepdf.open(path) as document:
         scales = tuple(float(page.obj.get("/UserUnit", 1)) for page in document.pages)
-        layers = read_layers(document)
+        layers = read_layers(document, include_unassigned=True)
     return PlanInfo(page_sizes(path, scales), layers)
 
 
@@ -92,7 +92,7 @@ class Preferences:
 
 @dataclass(frozen=True)
 class LayerSelection:
-    excluded: frozenset[str] = frozenset()
+    excluded: frozenset[str | None] = frozenset()
     removed_before: frozenset[LayerId] = frozenset()
     removed_after: frozenset[LayerId] = frozenset()
 
@@ -121,7 +121,9 @@ def build_result(before, after, destination, prefs, *, show_new=True, show_old=T
             if not layers.excluded:
                 return copy_without(source, removed)
             with pikepdf.open(source) as pdf:
-                excluded = {layer.key for layer in read_layers(pdf) if layer.name in layers.excluded}
+                excluded = {layer.key for layer in read_layers(pdf) if layer.filter_key in layers.excluded}
+            if None in layers.excluded:
+                excluded.add(UNASSIGNED_LAYER)
             return copy_without(source, removed | excluded)
 
         base = copy_without(after, layers.removed_after)

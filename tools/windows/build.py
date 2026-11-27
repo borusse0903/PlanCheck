@@ -1,4 +1,4 @@
-"""Build the portable, offline PlanCheck 0.2 release for Windows x64."""
+"""Build the portable, offline PlanCheck 0.3 release for Windows x64."""
 
 import argparse
 from base64 import b64decode
@@ -15,7 +15,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = "0.2"
+VERSION = "0.3"
 PYTHON = "3.13.17"
 PYTHON_DIGEST = "DmZ5KLtPGVc8bNiPZRM7LgeyQ6XHFvM1tWqma7nsb4IyglbSLDop4joCdqxcam14YhH+q1JIkK0eVmKRlsaynA=="
 PYTHON_URL = f"https://api.nuget.org/v3-flatcontainer/python/{PYTHON}/python.{PYTHON}.nupkg"
@@ -62,11 +62,12 @@ def install_packages(target, work, wheelhouse):
         "-r", str(HERE / "requirements-win-x64.txt"))
     wheel_dist = work / "plancheck-wheel"
     pip("wheel", "--no-deps", "-w", str(wheel_dist), str(ROOT))
-    wheel, = wheel_dist.glob("plancheck-0.2.0-*.whl")
+    wheel, = wheel_dist.glob("plancheck-0.3.0-*.whl")
     with ZipFile(wheel) as package:
         package.extractall(target)
-    for name in ("bin", "Scripts"):
-        path = target / name
+    # PlanCheck uses Qt Widgets. QML resources include deep development paths
+    # that leave too little room for the extraction directory in Explorer.
+    for path in (target / "bin", target / "Scripts", target / "PySide6/qml"):
         if path.is_dir():
             shutil.rmtree(path)
 
@@ -102,6 +103,10 @@ def pe_fields(path):
 
 
 def verify(directory):
+    for path in directory.rglob("*"):
+        entry = str(path.relative_to(directory.parent))
+        if len(entry.encode("utf-16-le")) // 2 > 160:
+            raise ValueError(f"Pfad im Windows-Paket ist länger als 160 Zeichen: {entry}")
     launcher = directory / "PlanCheck.exe"
     if pe_fields(launcher) != (0x8664, 2):
         raise ValueError("Der PlanCheck-Launcher ist keine Windows-x64-GUI-Anwendung")

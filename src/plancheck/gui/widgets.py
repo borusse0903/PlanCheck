@@ -1,10 +1,11 @@
 """Bausteine der PlanCheck-Fensteransichten."""
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit,
-    QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
+    QHBoxLayout, QLabel, QLineEdit,
+    QScrollArea, QSizePolicy, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import theme
@@ -25,16 +26,41 @@ def shadow(widget):
     return widget
 
 
-class TitleBar(theme.Chrome):
+class StartButton(QToolButton):
+    def __init__(self):
+        super().__init__(objectName="footerLogo")
+        self.opacity_effect = QGraphicsOpacityEffect(self)
+        self.opacity_effect.setOpacity(1.0)
+        self.setGraphicsEffect(self.opacity_effect)
+        self.fade = QPropertyAnimation(self.opacity_effect, b"opacity", self)
+        self.fade.setDuration(theme.START_BUTTON_HOVER_DURATION_MS)
+        self.fade.setEasingCurve(QEasingCurve.Type.InOutSine)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._fade_to(theme.START_BUTTON_HOVER_OPACITY)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._fade_to(1.0)
+
+    def _fade_to(self, opacity):
+        self.fade.stop()
+        self.fade.setStartValue(self.opacity_effect.opacity())
+        self.fade.setEndValue(opacity)
+        self.fade.start()
+
+
+class TitleBar(QFrame):
     def __init__(self, window):
-        super().__init__()
+        super().__init__(objectName="titleBar")
         self.window = window
         self.drag_origin = None
         self.setFixedHeight(theme.TITLE_HEIGHT)
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.2</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.3</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -107,8 +133,19 @@ class FileField(QWidget):
         self.text.setToolTip(str(path) if path else "")
 
 
+class SidebarRow(QFrame):
+    activated = Signal()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.cursor().shape() == Qt.CursorShape.PointingHandCursor:
+            self.activated.emit()
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+
 class Sidebar(QFrame):
-    def __init__(self, title, symbol, result=False):
+    def __init__(self, title, symbol, result=False, *, footer_control=None):
         super().__init__(objectName="card")
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         column = QVBoxLayout(self)
@@ -130,6 +167,7 @@ class Sidebar(QFrame):
             line.setFixedHeight(5)
             column.addWidget(line)
         scroll = QScrollArea()
+        scroll.verticalScrollBar().setObjectName("sidebarScrollBar")
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.body = QWidget(objectName="rows")
@@ -139,7 +177,13 @@ class Sidebar(QFrame):
         self.rows.addStretch()
         scroll.setWidget(self.body)
         column.addWidget(scroll, 1)
-        column.addWidget(theme.Ribbon())
+        ribbon = theme.Ribbon()
+        if footer_control is not None:
+            footer = QHBoxLayout(ribbon)
+            footer.setContentsMargins(10, 0, 0, 0)
+            footer.addWidget(footer_control, 0, Qt.AlignmentFlag.AlignVCenter)
+            footer.addStretch()
+        column.addWidget(ribbon)
 
     def clear(self):
         while self.rows.count() > 1:
@@ -148,8 +192,11 @@ class Sidebar(QFrame):
             widget.setParent(None)
             widget.deleteLater()
 
-    def add(self, *, height=42):
-        frame = QFrame()
+    def add(self, *, height=42, action=None):
+        frame = SidebarRow()
+        if action is not None:
+            frame.setCursor(Qt.CursorShape.PointingHandCursor)
+            frame.activated.connect(action)
         frame.setProperty("row", True)
         frame.setFixedHeight(height)
         row = QHBoxLayout(frame)
@@ -198,6 +245,10 @@ def swatch(color, size=22):
 
 
 class Dropdown(QComboBox):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.setItemDelegate(QStyledItemDelegate(self))
+
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
@@ -217,8 +268,10 @@ class Check(QCheckBox):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         enabled = self.isEnabled()
-        p.setPen(QPen(QColor("#26323e" if enabled else "#aeb9c4"), 2))
-        p.setBrush(QColor("#26323e" if self.isChecked() and enabled else "#fafbfc"))
+        accent = self.property("accent")
+        foreground = accent or ("#26323e" if enabled else "#aeb9c4")
+        p.setPen(QPen(QColor(foreground), 2))
+        p.setBrush(QColor(foreground if self.isChecked() and enabled else "#fafbfc"))
         p.drawRoundedRect(QRectF(3, 3, 17, 17), 2.5, 2.5)
         if self.isChecked():
             p.setPen(QPen(QColor("#ffffff" if enabled else "#8c9ba9"), 2,

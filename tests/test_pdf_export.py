@@ -321,3 +321,39 @@ def test_inline_image_is_recolored_or_removed(tmp_path):
     export_pdf_result(source, source, hidden, options, PdfExportOptions(hide_excluded={"image"}))
     assert neighborhood(render(hidden), 40, 40, WHITE)
     assert analyze_pdf(hidden).pages[0].elements == ()
+
+
+def test_unassigned_filter_handles_form_reused_inside_and_outside_layer(tmp_path):
+    from plancheck.pdf_layers import UNASSIGNED_LAYER, read_layers, write_layer_preview
+
+    source, preview, blank = (tmp_path / name for name in ("source.pdf", "preview.pdf", "blank.pdf"))
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 160))
+        layer = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String("Wände")))
+        pdf.Root.OCProperties = pikepdf.Dictionary(
+            OCGs=pikepdf.Array([layer]), D=pikepdf.Dictionary(),
+        )
+        form = pdf.make_stream(b"0 0 24 24 re f")
+        form.Type = pikepdf.Name.XObject
+        form.Subtype = pikepdf.Name.Form
+        form.BBox = pikepdf.Array([0, 0, 24, 24])
+        form.Resources = pikepdf.Dictionary()
+        page.Resources = pikepdf.Dictionary(
+            Properties=pikepdf.Dictionary(W=layer), XObject=pikepdf.Dictionary(F=form),
+        )
+        page.Contents = pdf.make_stream(
+            b"q 1 0 0 1 30 40 cm /F Do Q "
+            b"/OC /W BDC q 1 0 0 1 100 40 cm /F Do Q EMC"
+        )
+        pdf.save(source)
+    with pikepdf.open(source) as pdf:
+        named, unassigned = read_layers(pdf, include_unassigned=True)
+    assert unassigned.key == UNASSIGNED_LAYER
+
+    write_layer_preview(source, preview, {unassigned.key: False})
+    image = render(preview, scale=1)
+    assert image.getpixel((40, 100)) == (255, 255, 255)
+    assert image.getpixel((110, 100)) == (0, 0, 0)
+
+    write_layer_preview(source, blank, {unassigned.key: False, named.key: False})
+    assert render(blank, scale=1).getextrema() == ((255, 255),) * 3

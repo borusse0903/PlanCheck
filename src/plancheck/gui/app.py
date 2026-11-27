@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QCollator, QLocale, QPoint, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFileDialog,
@@ -15,11 +15,12 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .backend import LayerSelection, build_result, inspect_plan, save_result
+from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..pdf_layers import write_layer_preview
 from .jobs import Jobs
 from .preview import Preview
 from .settings import SettingsDialog, load_preferences, store_preferences
-from .widgets import Check, Dropdown, FileField, Sidebar, Switch, TitleBar, divider, shadow, swatch, tag
+from .widgets import Check, Dropdown, FileField, Sidebar, StartButton, Switch, TitleBar, divider, shadow, swatch, tag
 
 TITLES = ("Plan A (Referenz)", "Plan B (Vergleich)")
 CHANGE_LABELS = {
@@ -32,7 +33,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.2")
+        self.setWindowTitle("PlanCheck 0.3")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -45,6 +46,7 @@ class Window(QMainWindow):
         self.layer_visibility = [{}, {}]
         self.layer_removed = [set(), set()]
         self.layer_excluded = set()
+        self.highlighted_layers = set()
         self.layer_preview_revision = [0, 0]
         self.layer_preview_sequence = 0
         self.path_revisions = [0, 0]
@@ -134,7 +136,11 @@ class Window(QMainWindow):
             preview.canvas.changed.connect(partial(self._sync_view, index))
             preview.canvas.failed.connect(self._preview_error)
             body.addWidget(preview, 5)
-        self.layers = shadow(Sidebar("Layer", "layers"))
+        self.layer_master_eye = theme.button("eye-off", role="plain", color=theme.LAYER_MASTER_RED)
+        self.layer_master_eye.setObjectName("layerMasterEye")
+        self.layer_master_eye.setFixedSize(28, 28)
+        self.layer_master_eye.clicked.connect(self._toggle_all_layer_previews)
+        self.layers = shadow(Sidebar("Layer", "layers", footer_control=self.layer_master_eye))
         self.layers.setMinimumWidth(211)
         body.addWidget(self.layers, 3)
         column.addLayout(body, 1)
@@ -155,13 +161,12 @@ class Window(QMainWindow):
         return page
 
     def _start_button(self):
-        button = QToolButton(objectName="footerLogo")
-        size = QSize(theme.FOOTER_HEIGHT, theme.FOOTER_HEIGHT)
+        button = StartButton()
+        size = QSize(theme.START_BUTTON_SIZE, theme.START_BUTTON_SIZE)
         button.setFixedSize(size)
         button.setIconSize(size)
         button.setIcon(theme.application_icon())
         button.setAccessibleName("PlanCheck-Startmenü")
-        button.setToolTip(button.accessibleName())
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         menu = QMenu(button, objectName="startMenu")
         new = menu.addAction("Neuer Vergleich", self._new_comparison)
@@ -188,15 +193,15 @@ class Window(QMainWindow):
             self.choose_file(0)
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.2\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.3\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
-        bar = theme.Chrome(footer=True)
+        bar = theme.FooterBar()
         bar.setFixedHeight(theme.FOOTER_HEIGHT)
         row = QHBoxLayout(bar)
         row.setContentsMargins(0, 0, 9, 0)
         row.setSpacing(10)
-        row.addWidget(self._start_button())
+        row.addWidget(self._start_button(), 0, Qt.AlignmentFlag.AlignVCenter)
         self.footer_row = row
         self.section_gaps = []
         self._add_section_gap(row)
@@ -314,7 +319,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.2", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.3", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -370,6 +375,8 @@ class Window(QMainWindow):
                 self.plans[index] = info
                 canvas = self.previews[index].canvas
                 canvas.set_document(path, info.sizes)
+                if any(layer.filter_key in self.highlighted_layers for layer in info.layers):
+                    self._refresh_layer_preview(index)
                 if self.sync.isChecked() and self.plans[1 - index] is not None:
                     self._sync_view(1 - index)
                 self._set_status("")
@@ -408,73 +415,144 @@ class Window(QMainWindow):
         self._update_layer_rows()
 
     def _update_layer_rows(self):
+        self._update_layer_master_eye()
         self.layers.clear()
         if not any(self.plans):
             row = self.layers.add()
             row.addWidget(QLabel("PDF-Pläne auswählen"))
             return
-        removed_names = self._removed_layer_names()
+        groups = {}
+        for index, plan in enumerate(self.plans):
+            if plan is not None:
+                for layer in plan.layers:
+                    groups.setdefault(layer.filter_key, []).append((index, layer))
+        if not groups:
+            row = self.layers.add()
+            row.addWidget(QLabel("Keine PDF-Ebenen vorhanden"), 1)
+            return
+
+        collator = QCollator(QLocale(QLocale.Language.German))
+        collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        keys = sorted(groups, key=lambda key: (key is None, collator.sortKey(key or "")))
+        for number, key in enumerate(keys):
+            members = groups[key]
+            name = members[0][1].name
+            selected = key in self.highlighted_layers
+            row = self.layers.add(height=54, action=lambda key=key: self._toggle_layer_highlight(key))
+            row.parentWidget().setObjectName(f"layerRow_{number}")
+            if selected:
+                row.parentWidget().setProperty("layerHighlighted", True)
+            values = [self.layer_visibility[index].get(layer.key, layer.visible) for index, layer in members]
+            visible = all(values)
+            icon = "eye" if visible else "eye-mixed" if any(values) else "eye-off"
+            eye = theme.button(
+                icon, role="plain", color=HIGHLIGHT_RED if selected else theme.INK,
+                tip=f"{name} in der Vorschau {'ausblenden' if visible else 'einblenden'}",
+            )
+            eye.setObjectName(f"layerEye_{number}")
+            eye.clicked.connect(
+                lambda checked=False, items=members, show=not visible: self._set_layer_previews(items, show)
+            )
+            row.addWidget(eye)
+            label = tag(name, "strong")
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setToolTip(name)
+            label.setWordWrap(True)
+            if selected:
+                label.setStyleSheet(f"color:{HIGHLIGHT_RED}")
+            row.addWidget(label, 1)
+
+            removed = any(layer.key in self.layer_removed[index] for index, layer in members)
+            include = Check(
+                objectName=f"layerCompare_{number}",
+                checked=key not in self.layer_excluded and not removed,
+            )
+            if selected:
+                include.setProperty("accent", HIGHLIGHT_RED)
+            include.setEnabled(not removed)
+            include.setAccessibleName(f"{name} in den Vergleich einbeziehen")
+            include.setToolTip("Gleichnamige Ebenen in beiden Plänen in den Vergleich einbeziehen")
+            include.clicked.connect(lambda checked, group=key: self._toggle_layer_compare(group, checked))
+            row.addWidget(include)
+
+            delete = theme.button(
+                "trash", role="mode", color=HIGHLIGHT_RED if selected else theme.INK,
+                tip=(f"{name} wieder in die Ergebnis-PDF aufnehmen" if removed else
+                     f"{name} aus der Ergebnis-PDF weglassen"),
+            )
+            delete.setObjectName(f"layerDelete_{number}")
+            delete.setCheckable(True)
+            delete.setChecked(removed)
+            if selected:
+                delete.setProperty("highlighted", True)
+            elif removed:
+                delete.setIcon(theme.icon("trash", theme.WHITE))
+            delete.clicked.connect(
+                lambda checked, items=members: self._toggle_layer_removal(items, checked)
+            )
+            row.addWidget(delete)
+
+    def _toggle_layer_highlight(self, key):
+        previous = self.highlighted_layers
+        self.highlighted_layers = set() if key in previous else {key}
+        affected = previous | self.highlighted_layers
+        self._update_layer_rows()
+        for index, plan in enumerate(self.plans):
+            if plan is not None and any(layer.filter_key in affected for layer in plan.layers):
+                self._refresh_layer_preview(index)
+
+    def _layer_eye_values(self):
+        return [
+            self.layer_visibility[index].get(layer.key, layer.visible)
+            for index, plan in enumerate(self.plans) if plan is not None
+            for layer in plan.layers
+        ]
+
+    def _update_layer_master_eye(self):
+        values = self._layer_eye_values()
+        if values and all(values):
+            icon, description = "eye", "Alle Layer ausblenden"
+        elif any(values):
+            icon, description = "eye-mixed", "Einige Layer sichtbar. Alle einblenden"
+        else:
+            icon, description = "eye-off", "Alle Layer einblenden"
+        button = self.layer_master_eye
+        button.setEnabled(bool(values))
+        button.setIcon(theme.icon(icon, theme.LAYER_MASTER_RED))
+        button.setToolTip(description)
+        button.setAccessibleName(description)
+
+    def _toggle_all_layer_previews(self):
+        values = self._layer_eye_values()
+        if not values:
+            return
+        visible = not all(values)
+        changed = []
         for index, plan in enumerate(self.plans):
             if plan is None:
                 continue
-            source = "Plan A" if index == 0 else "Plan B"
-            if not plan.layers:
-                row = self.layers.add()
-                row.addWidget(QLabel("Keine PDF-Ebenen vorhanden"), 1)
-                row.addWidget(QLabel(source))
-                continue
-            for number, layer in enumerate(plan.layers):
-                row = self.layers.add(height=54)
-                identifier = f"{index}_{number}"
-                visible = self.layer_visibility[index].get(layer.key, layer.visible)
-                eye = theme.button(
-                    "eye" if visible else "eye-off", role="plain",
-                    tip=f"{layer.name} in der Vorschau {'ausblenden' if visible else 'einblenden'}",
-                )
-                eye.setObjectName(f"layerEye_{identifier}")
-                eye.clicked.connect(lambda checked=False, i=index, item=layer: self._toggle_layer_preview(i, item))
-                row.addWidget(eye)
-                label = tag(layer.name, "strong")
-                label.setTextFormat(Qt.TextFormat.PlainText)
-                label.setToolTip(layer.name)
-                label.setWordWrap(True)
-                row.addWidget(label, 1)
-                row.addWidget(QLabel(source))
-
-                removed = layer.key in self.layer_removed[index]
-                include = Check(
-                    objectName=f"layerCompare_{identifier}",
-                    checked=layer.name not in (self.layer_excluded | removed_names),
-                )
-                include.setEnabled(layer.name not in removed_names)
-                include.setAccessibleName(f"{layer.name} in den Vergleich einbeziehen")
-                include.setToolTip("Gleichnamige Ebenen in beiden Plänen in den Vergleich einbeziehen")
-                include.clicked.connect(lambda checked, name=layer.name: self._toggle_layer_compare(name, checked))
-                row.addWidget(include)
-
-                delete = theme.button(
-                    "trash", role="mode",
-                    tip=(f"{layer.name} wieder in die Ergebnis-PDF aufnehmen" if removed else
-                         f"{layer.name} aus der Ergebnis-PDF weglassen"),
-                )
-                delete.setObjectName(f"layerDelete_{identifier}")
-                delete.setCheckable(True)
-                delete.setChecked(removed)
-                if removed:
-                    delete.setIcon(theme.icon("trash", theme.WHITE))
-                delete.clicked.connect(
-                    lambda checked, i=index, key=layer.key: self._toggle_layer_removal(i, key, checked)
-                )
-                row.addWidget(delete)
-
-    def _toggle_layer_preview(self, index, layer):
-        state = self.layer_visibility[index]
-        if layer.key in state:
-            del state[layer.key]
-        else:
-            state[layer.key] = not layer.visible
+            overrides = {layer.key: visible for layer in plan.layers if layer.visible != visible}
+            if overrides != self.layer_visibility[index]:
+                self.layer_visibility[index] = overrides
+                changed.append(index)
         self._update_layer_rows()
-        self._refresh_layer_preview(index)
+        for index in changed:
+            self._refresh_layer_preview(index)
+
+    def _set_layer_previews(self, members, visible):
+        changed = set()
+        for index, layer in members:
+            state = self.layer_visibility[index]
+            if state.get(layer.key, layer.visible) == visible:
+                continue
+            if layer.visible == visible:
+                state.pop(layer.key, None)
+            else:
+                state[layer.key] = visible
+            changed.add(index)
+        self._update_layer_rows()
+        for index in sorted(changed):
+            self._refresh_layer_preview(index)
 
     def _refresh_layer_preview(self, index):
         self.layer_preview_revision[index] += 1
@@ -482,7 +560,8 @@ class Window(QMainWindow):
         source, info = self.paths[index], self.plans[index]
         canvas = self.previews[index].canvas
         visibility = dict(self.layer_visibility[index])
-        if not visibility:
+        highlighted = frozenset(layer.key for layer in info.layers if layer.filter_key in self.highlighted_layers)
+        if not visibility and not highlighted:
             canvas.set_document(source, info.sizes, preserve=True)
             return
         self.layer_preview_sequence += 1
@@ -492,28 +571,33 @@ class Window(QMainWindow):
             if revision != self.layer_preview_revision[index]:
                 return
             if error is not None:
-                self.layer_visibility[index].clear()
-                canvas.set_document(source, info.sizes, preserve=True)
-                self._update_layer_rows()
+                if highlighted:
+                    key = next(iter(self.highlighted_layers))
+                    self._toggle_layer_highlight(key)
+                else:
+                    self.layer_visibility[index].clear()
+                    canvas.set_document(source, info.sizes, preserve=True)
+                    self._update_layer_rows()
                 self._error("Ebenensichtbarkeit konnte nicht geändert werden.", error)
                 return
             canvas.set_document(path, info.sizes, preserve=True)
 
-        self.jobs.start(partial(write_layer_preview, source, destination, visibility), ready, priority=1)
+        self.jobs.start(partial(write_layer_preview, source, destination, visibility, highlighted), ready, priority=1)
 
-    def _toggle_layer_compare(self, name, checked):
-        (self.layer_excluded.discard if checked else self.layer_excluded.add)(name)
+    def _toggle_layer_compare(self, key, checked):
+        (self.layer_excluded.discard if checked else self.layer_excluded.add)(key)
         self._update_layer_rows()
 
-    def _removed_layer_names(self):
+    def _removed_layer_filters(self):
         return {
-            layer.name for index, plan in enumerate(self.plans) if plan is not None
+            layer.filter_key for index, plan in enumerate(self.plans) if plan is not None
             for layer in plan.layers if layer.key in self.layer_removed[index]
         }
 
-    def _toggle_layer_removal(self, index, key, checked):
-        removed = self.layer_removed[index]
-        (removed.add if checked else removed.discard)(key)
+    def _toggle_layer_removal(self, members, checked):
+        for index, layer in members:
+            removed = self.layer_removed[index]
+            (removed.add if checked else removed.discard)(layer.key)
         self._update_layer_rows()
 
     def configure(self):
@@ -569,7 +653,7 @@ class Window(QMainWindow):
         self.result_inputs = tuple(self.paths)
         self.result_prefs = self.prefs
         self.result_layers = LayerSelection(
-            frozenset(self.layer_excluded | self._removed_layer_names()),
+            frozenset(self.layer_excluded | self._removed_layer_filters()),
             frozenset(self.layer_removed[0]), frozenset(self.layer_removed[1]),
         )
 
@@ -800,7 +884,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.2")
+    app.setApplicationVersion("0.3")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()
