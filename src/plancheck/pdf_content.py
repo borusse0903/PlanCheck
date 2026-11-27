@@ -5,12 +5,14 @@ from dataclasses import dataclass, replace
 import pikepdf
 
 from .model import Affine
+from .pdf_patterns import tiling_pattern
 
 _PATH = {"m", "l", "c", "v", "y", "h", "re"}
 _STROKE = {"S", "s", "B", "B*", "b", "b*"}
 _FILL = {"f", "F", "f*", "B", "B*", "b", "b*"}
 _PAINT = _STROKE | _FILL | {"n"}
 _TEXT_SHOW = {"Tj", "TJ", "'", '"'}
+PLAN_GRAY = (187 / 255, 187 / 255, 190 / 255)
 _DEVICE_SPACE = {"/DeviceGray", "/DeviceRGB", "/DeviceCMYK"}
 
 
@@ -34,11 +36,25 @@ def _gray(space, operands):
 
 
 
+def _paper_white(space, operands):
+    """Recognize white knockout paint, including CAD white rounded to 254/255."""
+    values = tuple(float(value) for value in operands)
+    threshold = 254 / 255 - 1e-6
+    if space in ("/DeviceGray", "/DeviceRGB"):
+        return min(values) >= threshold
+    if space == "/DeviceCMYK":
+        c, m, y, k = values
+        return max(c, m, y) + k <= 1 - threshold
+    return False
+
+
 @dataclass(frozen=True)
 class _State:
     matrix: Affine = Affine()
     stroke_space: str = "/DeviceGray"
     fill_space: str = "/DeviceGray"
+    patterned_fill: bool = False
+    text_render_mode: int = 0
 
 
 def _path_parts(commands):
@@ -120,13 +136,15 @@ class ContentEditor:
         self._active = set()
         self._inline_count = 0
 
-    def rewrite_page(self, page):
+    def rewrite_page(self, page, dimension_paints=frozenset()):
         if self.mode == "original" and not self.hidden:
             return
         resources = pikepdf.Dictionary(page.resources)
         page.Resources = resources
         try:
-            commands = self._rewrite(page, resources, _State())
+            commands = self._rewrite(page, resources, _State(), dimension_paints)
+            if self.mode == "gray":
+                commands[:0] = [instruction("rg", *PLAN_GRAY), instruction("RG", *PLAN_GRAY)]
             page.Contents = self.pdf.make_stream(pikepdf.unparse_content_stream(commands))
         except (IndexError, UnboundLocalError) as error:
             raise ValueError("Unvollständiger Pfad im PDF-Stream") from error
@@ -136,7 +154,10 @@ class ContentEditor:
         if name in _DEVICE_SPACE:
             return name
         spaces = resources.get("/ColorSpace", pikepdf.Dictionary())
-        return str(spaces.get(name, resource))
+        resolved = spaces.get(name, resource)
+        if isinstance(resolved, pikepdf.Array) and resolved and resolved[0] == pikepdf.Name.Pattern:
+            return "/Pattern"
+        return str(resolved)
 
     def _color(self, op, args, state, resources):
         named = {"g": "/DeviceGray", "rg": "/DeviceRGB", "k": "/DeviceCMYK"}
@@ -144,20 +165,38 @@ class ContentEditor:
         if op.lower() in named:
             space = named[op.lower()]
             new_state = replace(state, **{field: space})
+            if field == "fill_space":
+                new_state = replace(new_state, patterned_fill=False)
         elif op in {"cs", "CS"}:
             space = self._space(args[0], resources)
-            return None, replace(state, **{field: space})
+            updated = replace(state, **{field: space})
+            if field == "fill_space":
+                updated = replace(updated, patterned_fill=False)
+            color = instruction("RG" if op.isupper() else "rg", *PLAN_GRAY) if (
+                self.mode == "gray" and space != "/Pattern"
+            ) else None
+            return color, updated
         elif op in {"sc", "SC", "scn", "SCN"}:
             space = getattr(state, field)
             new_state = state
+            if not op.isupper():
+                new_state = replace(state, patterned_fill=op == "scn" and tiling_pattern(resources, args) is not None)
         else:
             return None, state
-        if self.mode == "original":
+        if self.mode == "original" or space == "/Pattern":
             return None, new_state
+        paper_white = (
+            space in _DEVICE_SPACE
+            and self.mode in {"black", "gray"}
+            and _paper_white(space, args)
+        )
+        if self.mode == "gray":
+            color = (1, 1, 1) if paper_white and not op.isupper() else PLAN_GRAY
+            return instruction("RG" if op.isupper() else "rg", *color), new_state
         if space not in _DEVICE_SPACE:
             self.warnings.add(f"Farbmodus für Farbraum {space[:100]} nicht angewendet")
             return None, new_state
-        gray = 0 if self.mode == "black" else _gray(space, args)
+        gray = float(paper_white) if self.mode == "black" else _gray(space, args)
         return instruction("G" if op.isupper() else "g", min(1, max(0, gray))), new_state
 
     def _gray_image(self, image, original=None):
@@ -220,7 +259,7 @@ class ContentEditor:
         inherited = source_resources is None
         if inherited:
             source_resources = resources
-        key = (obj.objgen, state.stroke_space, state.fill_space)
+        key = (obj.objgen, state.stroke_space, state.fill_space, state.patterned_fill)
         if not inherited and key in self._forms:
             return self._forms[key]
         self._active.add(obj.objgen)
@@ -238,9 +277,10 @@ class ContentEditor:
             self._forms[key] = clone
         return clone
 
-    def _paint(self, block, commands, op, clipped, matrix):
+    def _paint(self, block, commands, op, clipped, state):
+        matrix = state.matrix
         stroke = op in _STROKE
-        fill = op in _FILL and "area" not in self.hidden
+        fill = op in _FILL and ("hatch" if state.patterned_fill else "area") not in self.hidden
         visible = {"line", "curve"} - self.hidden
         if not ({"line", "curve"} & self.hidden) or not stroke:
             kinds = set()
@@ -280,7 +320,7 @@ class ContentEditor:
             return [item for item in block if str(item.operator) not in _PATH]
         return [*block, instruction(operator)]
 
-    def _rewrite(self, stream, resources, state):
+    def _rewrite(self, stream, resources, state, dimension_paints=frozenset()):
         output = []
         path = []
         commands = []
@@ -290,7 +330,7 @@ class ContentEditor:
         objects = pikepdf.Dictionary(original_objects)
         # Install the dictionary only after traversal, so inherited resources are stable.
         names = {}
-        for item in pikepdf.parse_content_stream(stream):
+        for number, item in enumerate(pikepdf.parse_content_stream(stream)):
             op = str(item.operator)
             args = list(item.operands)
             target = path if commands else output
@@ -299,7 +339,11 @@ class ContentEditor:
                 path.append(item)
                 continue
             if op in _PAINT and commands:
-                output.extend(self._paint(path, commands, op, clipped, state.matrix))
+                if number in dimension_paints:
+                    output.extend(path)
+                    output.append(instruction("n") if "dimension" in self.hidden else item)
+                else:
+                    output.extend(self._paint(path, commands, op, clipped, state))
                 path, commands, clipped = [], [], False
                 continue
             if op in {"W", "W*"} and commands:
@@ -311,8 +355,15 @@ class ContentEditor:
                     state = stack.pop()
             elif op == "cm":
                 state = replace(state, matrix=state.matrix.compose(Affine(*map(float, args))))
-            if op in _TEXT_SHOW and "text" in self.hidden:
-                continue
+            if op == "Tr":
+                state = replace(state, text_render_mode=int(args[0]))
+            if op in _TEXT_SHOW:
+                if number in dimension_paints:
+                    if "dimension" in self.hidden:
+                        target.extend((instruction("Tr", 3), item, instruction("Tr", state.text_render_mode)))
+                        continue
+                elif "text" in self.hidden:
+                    continue
             if op == "Do":
                 name = str(args[0])
                 obj = original_objects.get(name)

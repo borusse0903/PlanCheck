@@ -24,14 +24,16 @@ def main() -> int:
         parser.add_argument("before", type=Path, help="PDF des früheren Stands")
         parser.add_argument("after", type=Path, help="PDF des neuen Stands")
         parser.add_argument("destination", type=Path, help="Ergebnis-PDF" if exporting else "JSON-Ausgabedatei")
-        parser.add_argument("--tolerance-mm", type=float, default=0.1, help="Geometrietoleranz auf dem Blatt")
+        parser.add_argument("--tolerance-mm", type=float, default=ComparisonOptions().tolerance_mm, help="Geometrietoleranz auf dem Blatt")
         parser.add_argument("--max-move-mm", type=float, default=10.0, help="Suchradius für Verschiebungen auf dem Blatt")
         parser.add_argument("--exclude", choices=KINDS, action="append", default=[], help="Typ vom Vergleich ausschließen, wiederholbar")
+        parser.add_argument("--compare-hatches", action="store_true", help="Schraffuren vergleichen")
+        parser.add_argument("--compare-dimensions", action="store_true", help="Bemaßungen vergleichen")
         if exporting:
             parser.add_argument("--new-color", default=DEFAULT_NEW_COLOR, help="Farbe der neuen Darstellung als #RRGGBB")
             parser.add_argument("--old-color", default=DEFAULT_OLD_COLOR, help="Farbe der alten Darstellung als #RRGGBB")
             parser.add_argument(
-                "--plan-colors", choices=("original", "black", "grayscale"), default="original",
+                "--plan-colors", choices=("original", "black", "gray", "grayscale"), default="original",
                 help="Farbmodus für den zugrunde liegenden Plan",
             )
             parser.add_argument(
@@ -41,7 +43,12 @@ def main() -> int:
         args = parser.parse_args(sys.argv[2:])
         try:
             protect_pdf_inputs(args.destination, args.before, args.after)
-            options = ComparisonOptions(args.tolerance_mm, args.max_move_mm, frozenset(args.exclude))
+            excluded = frozenset(args.exclude)
+            if not args.compare_hatches:
+                excluded |= {"hatch"}
+            if not args.compare_dimensions:
+                excluded |= {"dimension"}
+            options = ComparisonOptions(args.tolerance_mm, args.max_move_mm, excluded)
             if exporting:
                 export_options = PdfExportOptions(
                     args.new_color, args.old_color, args.plan_colors, frozenset(args.hide_excluded),

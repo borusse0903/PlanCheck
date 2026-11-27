@@ -98,16 +98,83 @@ def test_ambiguous_moves_are_unassigned(tmp_path, reverse):
         assert len(change.candidate_after_ids) == (1 if reverse else 2)
 
 
-def test_duplicate_geometry_does_not_get_forced_assignment(tmp_path):
+def test_move_prefers_precise_shape_over_approximate_candidate(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"100 100 m 120 100 l S")
+    after = _pdf(tmp_path / "after.pdf", b"100 106 m 120 106 l S 100 94 m 122 94 l S")
+    page, = compare_pdfs(before, after).pages
+    moved, = [change for change in page.changes if change.category == "moved"]
+    assert moved.displacement_mm == pytest.approx((0, 6 * 25.4 / 72))
+    assert {change.category for change in page.changes} == {"moved", "added"}
+
+
+def test_connected_triangle_resolves_ambiguous_edge_move(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"100 100 m 114 100 l 107 93 l h S")
+    after = _pdf(tmp_path / "after.pdf",
+                 b"117 100 m 131 100 l 124 93 l h S 81 95 m 88 88 l S")
+    page, = compare_pdfs(before, after).pages
+    moved = [change for change in page.changes if change.category == "moved"]
+    assert len(moved) == 3
+    assert all(change.displacement_mm == pytest.approx((17 * 25.4 / 72, 0)) for change in moved)
+    assert [change.category for change in page.changes if change not in moved] == ["added"]
+
+
+def test_complete_contour_resolves_when_no_edge_is_unique(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"100 100 m 114 100 l 107 93 l h S")
+    after = _pdf(tmp_path / "after.pdf", b"""
+        117 100 m 131 100 l 124 93 l h S
+        85 110 m 99 110 l S 90 88 m 97 81 l S 102 114 m 109 121 l S
+    """)
+    page, = compare_pdfs(before, after).pages
+    moves = [change for change in page.changes if change.category == "moved"]
+    assert len(moves) == 3
+    assert all(change.displacement_mm == pytest.approx((17 * 25.4 / 72, 0)) for change in moves)
+    assert sum(change.category == "added" for change in page.changes) == 3
+
+
+def test_move_prefers_mutual_same_layer_match(tmp_path):
+    def create(name, content):
+        path = tmp_path / name
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page()
+            layers = [
+                pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String(label)))
+                for label in ("Walls", "Fixtures")
+            ]
+            pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array(layers), D=pikepdf.Dictionary())
+            page.Resources = pikepdf.Dictionary(Properties=pikepdf.Dictionary(W=layers[0], F=layers[1]))
+            page.Contents = pdf.make_stream(content)
+            pdf.save(path)
+        return path
+
+    before = create("before.pdf", b"/OC /W BDC 100 100 m 120 100 l S EMC")
+    after = create("after.pdf", b"""
+        /OC /F BDC 100 94 m 120 94 l S EMC
+        /OC /W BDC 100 106 m 120 106 l S EMC
+    """)
+    page, = compare_pdfs(before, after).pages
+    moved, = [c for c in page.changes if c.category == "moved"]
+    assert moved.displacement_mm == pytest.approx((0, 6 * 25.4 / 72))
+    assert [c.category for c in page.changes if c != moved] == ["added"]
+
+
+def test_duplicate_geometry_at_same_position_is_unchanged(tmp_path):
     content = b"1 1 m 20 1 l S 1 1 m 20 1 l S"
     source = _pdf(tmp_path / "dup.pdf", content)
     target = _pdf(tmp_path / "dup-after.pdf", content + b"\n% anderer Export")
     page, = compare_pdfs(source, target).pages
     assert len(page.changes) == 2
-    assert all(
-        change.reason == "ambiguous_unchanged" and change.candidate_after_ids == (0, 1)
-        for change in page.changes
-    )
+    assert {change.category for change in page.changes} == {"unchanged"}
+    assert {change.after_id for change in page.changes} == {0, 1}
+
+
+@pytest.mark.parametrize(("shift_points", "category"), [(2.8, "unchanged"), (72 / 25.4, "unchanged"), (2.84, "moved")])
+def test_one_millimeter_default(tmp_path, shift_points, category):
+    before = _pdf(tmp_path / "before.pdf", b"10 10 m 70 10 l S")
+    y = 10 + shift_points
+    after = _pdf(tmp_path / "after.pdf", f"10 {y} m 70 {y} l S".encode())
+    result = compare_pdfs(before, after)
+    assert result.tolerance_mm == 1
+    assert [change.category for change in result.pages[0].changes] == [category]
 
 
 @pytest.mark.parametrize("excluded", ["text", "line", "curve", "area", "image"])
@@ -172,7 +239,7 @@ def test_compare_cli_json(tmp_path):
     subprocess.run([*command, str(out), "--exclude", "image", "--exclude", "text"], check=True)
     result = json.loads(out.read_text(encoding="utf-8"))
     assert result["schema_version"] == 1
-    assert result["excluded_kinds"] == ["image", "text"]
+    assert result["excluded_kinds"] == ["dimension", "hatch", "image", "text"]
     assert result["pages"][0]["changes"][0]["category"] == "unchanged"
     original = after.read_bytes()
     result = subprocess.run([*command, str(after)], check=False, capture_output=True)

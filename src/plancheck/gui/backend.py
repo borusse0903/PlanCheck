@@ -9,7 +9,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import pikepdf
 import pypdfium2
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 
 from ..compare import ComparisonOptions
 from ..extract import _pdfium_lock
@@ -17,6 +18,8 @@ from ..pdf_export import (
     DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR, PdfExportOptions, export_pdf_result, protect_pdf_inputs,
 )
 from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
+
+from .picking import highlight_object
 
 PREVIEW_PIXEL_BUDGET = 3_200_000
 
@@ -55,7 +58,7 @@ def page_sizes(path, scales=None):
         return tuple(PageSize(*document.get_page_size(index), scale) for index, scale in enumerate(scales))
 
 
-def render_region(path, index, size, region, scale):
+def render_region(path, index, size, region, scale, *, grayscale=False, selected=None):
     x, y, width, height = region
     scale = min(scale, sqrt(PREVIEW_PIXEL_BUDGET / (width * height)), 16)
     crop = (x, size.height - y - height, size.width - x - width, y)
@@ -63,13 +66,28 @@ def render_region(path, index, size, region, scale):
     with _pdfium_lock, pypdfium2.PdfDocument(path) as document:
         page = document[index]
         try:
+            quad = highlight_object(page, selected) if selected else None
             bitmap = page.render(scale=scale, crop=crop)
             try:
-                pixels = bitmap.to_pil().convert("RGB")
-                return QImage(
+                pixels = bitmap.to_pil()
+                if grayscale and not selected:
+                    pixels = pixels.convert("L")
+                    return QImage(pixels.tobytes(), pixels.width, pixels.height, pixels.width,
+                                  QImage.Format.Format_Grayscale8).copy()
+                pixels = pixels.convert("RGB")
+                image = QImage(
                     pixels.tobytes(), pixels.width, pixels.height, pixels.width * 3,
                     QImage.Format.Format_RGB888,
                 ).copy()
+                if quad:
+                    position = bitmap.get_posconv(page)
+                    polygon = QPolygonF([QPointF(*position.to_bitmap(*point)) for point in quad])
+                    painter = QPainter(image)
+                    painter.setPen(QPen(QColor("#e60000"), 2))
+                    painter.setBrush(QColor(230, 0, 0, 55))
+                    painter.drawPolygon(polygon)
+                    painter.end()
+                return image
             finally:
                 bitmap.close()
         finally:
@@ -78,7 +96,7 @@ def render_region(path, index, size, region, scale):
 
 @dataclass(frozen=True)
 class Preferences:
-    excluded: frozenset[str] = frozenset()
+    excluded: frozenset[str] = ComparisonOptions().exclude | {"image", "area", "text"}
     hidden: frozenset[str] = frozenset()
     plan_mode: str = "original"
     new_color: str = DEFAULT_NEW_COLOR

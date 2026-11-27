@@ -12,6 +12,8 @@ from typing import Literal
 import pikepdf
 
 from .compare import ComparisonOptions, PageComparison, _analyze_pair, _compare_page
+from .dimensions import dimension_paints
+from .extract import analyze_pdf
 from .normalize import KINDS, Kind, _sheet_transform
 from .pdf_assets import read_assets
 from .pdf_content import ContentEditor
@@ -22,14 +24,14 @@ DEFAULT_OLD_COLOR = "#FFC000"
 _HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
 _OLD = {"removed", "moved", "geometry_changed", "properties_changed"}
 _NEW = {"added", "moved", "geometry_changed", "properties_changed"}
-_PLAN_MODES = ("original", "black", "grayscale")
+_PLAN_MODES = ("original", "black", "gray", "grayscale")
 
 
 @dataclass(frozen=True)
 class PdfExportOptions:
     new_color: str = DEFAULT_NEW_COLOR
     old_color: str = DEFAULT_OLD_COLOR
-    plan_mode: Literal["original", "black", "grayscale"] = "original"
+    plan_mode: Literal["original", "black", "gray", "grayscale"] = "original"
     hide_excluded: frozenset[Kind] = frozenset()
     show_new_marks: bool = True
     show_old_marks: bool = True
@@ -220,7 +222,7 @@ def _append_overlay(pdf, page, page_model, index, marks, old_assets, new_assets,
 
     # Paint filled highlights first and every outline later, including old outlines.
     for old, item, _, _, clip in prepared:
-        if item.kind == "area":
+        if item.kind in {"area", "hatch"}:
             color = old_color if old else new_color
             content += ["q", *clip, _command("rg", *color), "/PCTint gs", *_vector(item),
                         "f*" if item.fill_rule == "evenodd" else "f", "Q"]
@@ -317,13 +319,17 @@ def export_pdf_result(
     new_assets = read_assets(after, new_document, new_requests, {}, warnings)
     with pikepdf.open(base) as output, pikepdf.open(before) as old_pdf:
         editor = ContentEditor(output, options.plan_mode, options.hide_excluded)
+        paints = {}
+        if {"dimension", "line", "text"} & options.hide_excluded:
+            output_document = new_document if base == after else analyze_pdf(base)
+            paints = dimension_paints(output, output_document)
         new_count = len(output.pages)
         if new_count != len(new_document.pages):
             raise ValueError("Die Ausgabegrundlage hat eine andere Seitenanzahl als Plan B.")
         for index, (model, marks) in enumerate(jobs):
             if index < new_count:
                 page = output.pages[index]
-                editor.rewrite_page(page)
+                editor.rewrite_page(page, paints.get(index, frozenset()))
             else:
                 page = _blank_from_old(output, old_pdf.pages[index])
             _append_overlay(output, page, model, index, marks, old_assets, new_assets, options, warnings)

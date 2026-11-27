@@ -48,9 +48,8 @@ def test_dense_duplicates_share_candidate_search(monkeypatch, tmp_path):
     page, = compare_pdfs(path, target).pages
     assert calls == ["unchanged"]
     assert len(page.changes) == 512
-    assert all(change.category == "uncertain" for change in page.changes)
-    assert all(change.candidate_after_ids is page.changes[0].candidate_after_ids for change in page.changes)
-    assert len(page.changes[0].candidate_after_ids) == 512
+    assert all(change.category == "unchanged" for change in page.changes)
+    assert {change.after_id for change in page.changes} == set(range(512))
 
 
 def test_clipping_gap_is_detected_even_with_identical_endpoints(tmp_path):

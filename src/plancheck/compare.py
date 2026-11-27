@@ -1,6 +1,6 @@
 """Räumlich indizierter, konservativer Vergleich normalisierter Blattelemente."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from itertools import zip_longest
 from math import dist, hypot, isclose, isfinite
@@ -17,9 +17,9 @@ from .normalize import KINDS, Kind, ObjectPaths, Primitive, normalize_page
 
 @dataclass(frozen=True)
 class ComparisonOptions:
-    tolerance_mm: float = 0.1
+    tolerance_mm: float = 1.0
     max_move_mm: float = 10.0
-    exclude: frozenset[Kind] = frozenset()
+    exclude: frozenset[Kind] = frozenset({"hatch", "dimension"})
 
     def __post_init__(self):
         if not isfinite(self.tolerance_mm) or self.tolerance_mm <= 0:
@@ -113,7 +113,7 @@ def _same_geometry(left, right, tolerance, offset=(0.0, 0.0)):
         a, b = (a[0] + dx, a[1] + dy), (b[0] + dx, b[1] + dy)
         return min(max(dist(a, c), dist(b, d)), max(dist(a, d), dist(b, c))) <= tolerance
     a, b = old.comparison_geometry, new.comparison_geometry
-    if old.kind == "area" and _topology(a) != _topology(b):
+    if old.kind in {"area", "hatch"} and _topology(a) != _topology(b):
         return False
     if old.kind in {"line", "curve"} and (old.visible is not None or new.visible is not None):
         a_parts = len(a.geoms) if a.geom_type == "MultiLineString" else 1
@@ -159,6 +159,15 @@ def _match_change(category, i, j, old, new, offset, tolerance):
     left = old.primitive.properties
     right = new.primitive.properties
     properties = _changed_properties(left, right)
+    if old.primitive.kind == "dimension":
+        old_stations = left["station_offsets_mm"]
+        new_stations = right["station_offsets_mm"]
+        properties = tuple(key for key in properties if key != "station_offsets_mm")
+        if category == "unchanged" and (
+            len(old_stations) != len(new_stations)
+            or any(dist(a, b) > tolerance + 1e-6 for a, b in zip(old_stations, new_stations))
+        ):
+            category = "geometry_changed"
     if old.primitive.kind == "image" and (
         left["pixel_digest"] is None or right["pixel_digest"] is None
     ):
@@ -181,7 +190,7 @@ def _geometry_candidate(old, new, offset, tolerance):
         return False
     if hypot(*offset) > tolerance * 3 + min(old.size, new.size) * 0.15:
         return False
-    if _same_geometry(old, new, tolerance, offset):
+    if old.primitive.kind != "dimension" and hypot(*offset) > tolerance and _same_geometry(old, new, tolerance, offset):
         return False
     distance = old.primitive.comparison_geometry.hausdorff_distance(new.primitive.comparison_geometry)
     return distance <= max(tolerance * 3, min(old.size, new.size) * 0.25)
@@ -209,7 +218,10 @@ class _Matcher:
         if by_kind is None:
             return []
         ids, index = by_kind
-        tolerance = self.options.tolerance_mm
+        # PDFium exposes path coordinates as floats. Allow for rounding at the boundary.
+        tolerance = self.options.tolerance_mm + 1e-6
+        # Prefer shape preservation over proximity to repeated short strokes.
+        move_shape_tolerance = min(0.1 + 1e-6, tolerance)
         if stage == "unchanged":
             radius = tolerance
         elif stage == "moved":
@@ -219,6 +231,7 @@ class _Matcher:
         x, y = old.center
         window = box(x - radius, y - radius, x + radius, y + radius)
         matches = []
+        approximate_moves = []
         for position in index.query(window):
             j = ids[position]
             if j not in self.remaining_after:
@@ -228,14 +241,19 @@ class _Matcher:
             if stage == "unchanged":
                 matched = _same_geometry(old, new, tolerance)
             elif stage == "moved":
-                matched = tolerance < hypot(*offset) <= radius and _same_geometry(
-                    old, new, tolerance, offset,
+                same_text = old.primitive.kind != "text" or (
+                    old.primitive.properties["text"] == new.primitive.properties["text"]
                 )
+                if not same_text or not tolerance < hypot(*offset) <= radius:
+                    continue
+                matched = _same_geometry(old, new, move_shape_tolerance, offset)
+                if not matched and _same_geometry(old, new, tolerance, offset):
+                    approximate_moves.append(j)
             else:
                 matched = _geometry_candidate(old, new, offset, tolerance)
             if matched:
                 matches.append(j)
-        return sorted(matches)
+        return sorted(matches or approximate_moves)
 
     def _equivalent_sources(self):
         coarse = defaultdict(list)
@@ -256,6 +274,190 @@ class _Matcher:
                 exact[item.comparison_geometry.wkb, item.quad, text_key].append(i)
             yield from exact.values()
 
+    def _match_same_position(self, candidates, pairs):
+        # Match interchangeable occurrences one-to-one before looking for moves.
+        # An augmenting path can reassign an earlier pair to avoid losing a match.
+        owners = {j: i for i, j in pairs.items()}
+        for i in sorted(candidates, key=lambda i: (len(candidates[i]), i)):
+            if i in pairs:
+                continue
+            queue = deque([i])
+            predecessors = {}
+            while queue:
+                left = queue.popleft()
+                for right in candidates[left]:
+                    if right in predecessors:
+                        continue
+                    predecessors[right] = left
+                    if right not in owners:
+                        break
+                    queue.append(owners[right])
+                else:
+                    continue
+                while right is not None:
+                    left = predecessors[right]
+                    previous = pairs.get(left)
+                    pairs[left] = right
+                    owners[right] = left
+                    right = previous
+                break
+        return pairs
+
+    @staticmethod
+    def _endpoints(located):
+        primitive = located.primitive
+        geometry = primitive.comparison_geometry
+        if primitive.kind not in ("line", "curve") or geometry.geom_type != "LineString":
+            return ()
+        return geometry.coords[0], geometry.coords[-1]
+
+    def _same_layer_moves(self, candidates, anchors):
+        """Resolve mutually unique candidates with matching PDF layer provenance."""
+        used = set(anchors.values())
+        forward = {}
+        incoming = defaultdict(int)
+        for i, matches in candidates.items():
+            name = self.before[i].primitive.layer_name
+            if not name or i in anchors:
+                continue
+            old = self.before[i]
+            preferred = []
+            for j in matches:
+                new = self.after[j]
+                if j in used or new.primitive.layer_name != name:
+                    continue
+                offset = new.center[0] - old.center[0], new.center[1] - old.center[1]
+                if _same_geometry(old, new, min(.1, self.options.tolerance_mm) + 1e-6, offset):
+                    preferred.append(j)
+                    incoming[j] += 1
+            forward[i] = preferred
+        return {i: js[0] for i, js in forward.items() if len(js) == 1 and incoming[js[0]] == 1}
+
+    def _move_components(self, located, ids):
+        """Build short connected contours using endpoint proximity and layer identity."""
+        ends = {i: self._endpoints(located[i]) for i in ids}
+        joints = [(i, end) for i, points in ends.items() for end in points]
+        if not joints:
+            return {}
+        index = STRtree([Point(end) for _, end in joints])
+        unseen = set(ends)
+        result = {}
+        while unseen:
+            queue = [unseen.pop()]
+            component = set(queue)
+            for i in queue:
+                for x, y in ends[i]:
+                    for position in index.query(box(x - .025, y - .025, x + .025, y + .025)):
+                        j, point = joints[position]
+                        if (j in unseen and located[j].primitive.layer_name == located[i].primitive.layer_name
+                                and dist((x, y), point) <= .025):
+                            unseen.remove(j)
+                            component.add(j)
+                            queue.append(j)
+            if 3 <= len(component) <= 64:
+                key = min(component)
+                result[key] = component
+        return result
+
+    def _resolve_contour_moves(self, candidates, anchors):
+        unmatched = {i: matches for i, matches in candidates.items() if i not in anchors}
+        used = set(anchors.values())
+        source_groups = self._move_components(self.before, unmatched)
+        target_groups = self._move_components(
+            self.after, {j for matches in unmatched.values() for j in matches} - used,
+        )
+        target_group = {j: key for key, group in target_groups.items() for j in group}
+        proposed = defaultdict(list)
+        incoming = defaultdict(int)
+        tolerance = min(.1, self.options.tolerance_mm) + 1e-6
+        for key, group in source_groups.items():
+            seed = min(group, key=lambda i: len(unmatched[i]))
+            old = self.before[seed]
+            for target in unmatched[seed]:
+                target_key = target_group.get(target)
+                if target_key is None or len(target_groups[target_key]) != len(group):
+                    continue
+                new = self.after[target]
+                if old.primitive.layer_name and new.primitive.layer_name != old.primitive.layer_name:
+                    continue
+                offset = new.center[0] - old.center[0], new.center[1] - old.center[1]
+                members = target_groups[target_key]
+                pairs = {}
+                for i in group:
+                    matches = [j for j in unmatched[i] if j in members
+                               and _same_geometry(self.before[i], self.after[j], tolerance, offset)]
+                    if len(matches) != 1:
+                        break
+                    pairs[i] = matches[0]
+                if len(pairs) == len(group) and len(set(pairs.values())) == len(group):
+                    if all(pairs != other for _, other in proposed[key]):
+                        proposed[key].append((target_key, pairs))
+                        incoming[target_key] += 1
+        return {i: j for matches in proposed.values() if len(matches) == 1
+                for target, pairs in matches if incoming[target] == 1 for i, j in pairs.items()}
+
+    def _resolve_connected_moves(self, candidates, incoming):
+        """Use uniquely matched neighbouring segments to resolve a common translation."""
+        anchors = {
+            i: matches[0] for i, matches in candidates.items()
+            if len(matches) == 1 and incoming[matches[0]] == 1
+        }
+        anchors.update(self._same_layer_moves(candidates, anchors))
+        anchors.update(self._resolve_contour_moves(candidates, anchors))
+        tolerance = self.options.tolerance_mm + 1e-6
+        joint_tolerance = min(0.025, tolerance / 4)
+        endpoints = {i: self._endpoints(self.before[i]) for i in candidates}
+        target_endpoints = {
+            j: self._endpoints(self.after[j]) for j in incoming
+        }
+        joints = [(i, end) for i, points in endpoints.items() for end in points]
+        if not joints or not anchors:
+            return anchors
+        index = STRtree([Point(end) for _, end in joints])
+        frontier = anchors.copy()
+        used = set(anchors.values())
+        supported = defaultdict(set)
+        while frontier:
+            for anchor, target in frontier.items():
+                old, new = self.before[anchor], self.after[target]
+                offset = new.center[0] - old.center[0], new.center[1] - old.center[1]
+                for end in endpoints[anchor]:
+                    x, y = end
+                    translated = x + offset[0], y + offset[1]
+                    target_joints = [
+                        tip for tip in target_endpoints[target] if dist(translated, tip) <= tolerance
+                    ]
+                    window = box(x - joint_tolerance, y - joint_tolerance,
+                                 x + joint_tolerance, y + joint_tolerance)
+                    for position in index.query(window):
+                        i, source_joint = joints[position]
+                        if i in anchors or dist(end, source_joint) > joint_tolerance:
+                            continue
+                        for j in candidates[i]:
+                            if j in used or not any(
+                                dist(tip, other) <= joint_tolerance
+                                for tip in target_joints for other in target_endpoints[j]
+                            ):
+                                continue
+                            if _same_geometry(self.before[i], self.after[j], tolerance, offset):
+                                supported[i].add(j)
+
+            # Keep multiple supported positions ambiguous, including competing claims.
+            claims = defaultdict(set)
+            for i, targets in supported.items():
+                if i in anchors:
+                    continue
+                targets.difference_update(used)
+                for j in targets:
+                    claims[j].add(i)
+            frontier = {
+                i: j for j, sources in claims.items() if len(sources) == 1
+                for i in sources if len(supported[i]) == 1
+            }
+            anchors.update(frontier)
+            used.update(frontier.values())
+        return anchors
+
     def _apply_stage(self, stage):
         candidates = {}
         incoming = defaultdict(int)
@@ -267,21 +469,54 @@ class _Matcher:
                 for j in matches:
                     incoming[j] += len(group)
 
+        if stage == "unchanged":
+            # Match equal properties first, then maximize positional matches.
+            equal_properties = {}
+            for i, matches in candidates.items():
+                old = self.before[i]
+                ordered = tuple(sorted(matches, key=lambda j: (dist(old.center, self.after[j].center), j)))
+                candidates[i] = ordered
+                equal_properties[i] = tuple(
+                    j for j in ordered if not _changed_properties(old.primitive.properties,
+                                                                  self.after[j].primitive.properties)
+                )
+            pairs = self._match_same_position(equal_properties, {})
+            self._match_same_position(candidates, pairs)
+            for i, j in pairs.items():
+                self.changes.append(_match_change(
+                    stage, i, j, self.before[i], self.after[j], (0., 0.), self.options.tolerance_mm,
+                ))
+            self.remaining_before.difference_update(pairs)
+            self.remaining_after.difference_update(pairs.values())
+            return
+
+        resolved = self._resolve_connected_moves(candidates, incoming) if stage == "moved" else {}
+        consumed = set(resolved.values())
+        frozen_after = set(consumed)
+        frozen_before = set()
         for i, matches in candidates.items():
-            j = matches[0]
-            if len(matches) == 1 and incoming[j] == 1:
+            j = resolved.get(i, matches[0])
+            if i in resolved or (stage != "moved" and len(matches) == 1 and incoming[j] == 1):
                 old, new = self.before[i], self.after[j]
                 displacement = new.center[0] - old.center[0], new.center[1] - old.center[1]
                 change = _match_change(stage, i, j, old, new, displacement, self.options.tolerance_mm)
             else:
+                if consumed:
+                    matches = tuple(j for j in matches if j not in consumed)
+                if not matches:
+                    # All of its former candidates have a supported match elsewhere.
+                    continue
                 change = Change(
                     "uncertain", i, reason=f"ambiguous_{stage}",
                     candidate_after_ids=matches,
                 )
+            frozen_before.add(i)
+            frozen_after.update(change.candidate_after_ids)
+            if change.after_id is not None:
+                frozen_after.add(change.after_id)
             self.changes.append(change)
-        # Freeze every endpoint of an ambiguous component as well as definite pairs.
-        self.remaining_before.difference_update(candidates)
-        self.remaining_after.difference_update(incoming)
+        self.remaining_before.difference_update(frozen_before)
+        self.remaining_after.difference_update(frozen_after)
 
     def compare(self):
         self._apply_stage("unchanged")
@@ -302,13 +537,15 @@ def _references(primitives):
 
 def _compare_page(before, after, options):
     kinds = frozenset(KINDS) - options.exclude
-    left, left_warnings = normalize_page(before, kinds, options.tolerance_mm) if before else ([], [])
+    # Keep joining/flattening precise even with a wider matching tolerance.
+    normalization_tolerance = min(options.tolerance_mm, 0.1)
+    left, left_warnings = normalize_page(before, kinds, normalization_tolerance) if before else ([], [])
     left_refs = _references(left)
     if before is not None and before is after:
         right, right_warnings, right_refs = left, left_warnings, left_refs
         changes = tuple(Change("unchanged", i, i) for i in range(len(left)))
     else:
-        right, right_warnings = normalize_page(after, kinds, options.tolerance_mm) if after else ([], [])
+        right, right_warnings = normalize_page(after, kinds, normalization_tolerance) if after else ([], [])
         right_refs = _references(right)
         changes = _Matcher(left, right, options).compare()
     report = PageComparison(

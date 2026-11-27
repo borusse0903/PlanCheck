@@ -80,6 +80,7 @@ class Element:
     transform: Affine
     bounds: Bounds
     clip_paths: tuple[tuple[Segment, ...], ...] = ()
+    layer_name: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -88,6 +89,7 @@ class PathElement(Element):
     segments: tuple[Segment, ...]
     stroked: bool
     style: Style
+    tiling_pattern: tuple | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

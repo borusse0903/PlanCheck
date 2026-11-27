@@ -14,8 +14,8 @@ from ..pdf_export import DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR
 from .backend import Preferences
 from .widgets import Check, Dropdown
 
-TYPE_NAMES = {"line": "Linien", "curve": "Kurven", "area": "Flächen", "text": "Texte", "image": "Bilder"}
-PLAN_MODES = (("Originalfarben", "original"), ("Schwarz", "black"), ("Grau", "grayscale"))
+TYPE_NAMES = {"line": "Linien", "curve": "Kurven", "area": "Flächen", "text": "Texte", "image": "Bilder", "hatch": "Schraffuren", "dimension": "Bemaßungen"}
+PLAN_MODES = (("Originalfarben", "original"), ("Schwarz", "black"), ("Grau", "gray"), ("Graustufen", "grayscale"))
 
 
 def load_preferences(settings: QSettings):
@@ -30,7 +30,11 @@ def load_preferences(settings: QSettings):
         settings.setValue("colors/migratedYellowDefault", True)
         settings.sync()
 
-    excluded = types("filter/excluded")
+    excluded = types("filter/excluded") if settings.contains("filter/excluded") else Preferences().excluded
+    if not settings.value("filter/hatchConfigured", False, type=bool):
+        excluded |= {"hatch"}
+    if not settings.value("filter/dimensionConfigured", False, type=bool):
+        excluded |= {"dimension"}
     prefs = Preferences(
         excluded=excluded, hidden=types("filter/hidden") & excluded,
         plan_mode=str(settings.value("colors/mode", "original")),
@@ -45,6 +49,8 @@ def load_preferences(settings: QSettings):
 
 
 def store_preferences(settings: QSettings, prefs):
+    settings.setValue("filter/hatchConfigured", True)
+    settings.setValue("filter/dimensionConfigured", True)
     settings.setValue("filter/excluded", ",".join(sorted(prefs.excluded)))
     settings.setValue("filter/hidden", ",".join(sorted(prefs.hidden)))
     settings.setValue("colors/mode", prefs.plan_mode)
@@ -57,7 +63,7 @@ class SettingsDialog(QDialog):
     def __init__(self, prefs, parent):
         super().__init__(parent)
         self.setObjectName("settingsDialog")
-        self.setWindowTitle("PlanCheck 0.3 – Einstellungen")
+        self.setWindowTitle("PlanCheck 0.4 – Einstellungen")
         self.setMinimumWidth(470)
         self.colors = {"new_color": prefs.new_color, "old_color": prefs.old_color}
         self.types = {}

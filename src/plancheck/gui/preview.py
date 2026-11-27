@@ -13,11 +13,14 @@ from .backend import render_region
 class Canvas(QWidget):
     changed = Signal()
     failed = Signal(str)
+    picked = Signal(object, float)
 
     def __init__(self, jobs):
         super().__init__()
         self.jobs = jobs
         self.path = None
+        self.grayscale = False
+        self.selected = None
         self.sizes = ()
         self.index = 0
         self.zoom = 1.0
@@ -34,14 +37,20 @@ class Canvas(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName("Planvorschau")
 
-    def set_document(self, path, sizes=(), preserve=False):
+    def set_document(self, path, sizes=(), preserve=False, *, grayscale=False):
         self.path = path
+        self.selected = None
+        self.grayscale = grayscale
         self.sizes = sizes
         self.index = min(self.index, len(sizes) - 1) if sizes and preserve else 0
         if not preserve:
             self.zoom, self.center = 1.0, QPointF(.5, .5)
         self.invalidate(clear=True)
         self.changed.emit()
+
+    def select_object(self, object_path):
+        self.selected = object_path
+        self.invalidate()
 
     def invalidate(self, clear=False):
         self.revision += 1
@@ -111,7 +120,8 @@ class Canvas(QWidget):
             self.update()
 
         self.jobs.start(partial(render_region, self.path, self.index, page, region,
-                                factor * self.devicePixelRatioF()), ready)
+                                factor * self.devicePixelRatioF(), grayscale=self.grayscale,
+                                selected=self.selected), ready)
 
     def resizeEvent(self, event):
         self.invalidate()
@@ -126,6 +136,8 @@ class Canvas(QWidget):
             new_index = self.index
         old = self.index
         self.index = new_index
+        if new_index != old:
+            self.selected = None
         self.zoom = max(.35, min(16, zoom))
         self.center = QPointF(max(0, min(1, center.x())), max(0, min(1, center.y())))
         self.invalidate(clear=new_index != old)
@@ -184,6 +196,14 @@ class Canvas(QWidget):
         if self.drag is not None:
             self.drag = None
             self.set_hand(self.hand)
+        elif event.button() == Qt.MouseButton.LeftButton and not self.hand and self.sizes and self.image is not None:
+            rect = self._rect()
+            position = event.position()
+            if rect.contains(position):
+                point = ((position.x() - rect.x()) / rect.width(), (position.y() - rect.y()) / rect.height())
+                self.picked.emit(point, self.sizes[self.index].width * 4 / rect.width())
+            else:
+                self.picked.emit(None, 0.0)
 
 
 class Preview(QFrame):

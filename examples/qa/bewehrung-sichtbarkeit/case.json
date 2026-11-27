@@ -32,6 +32,8 @@
       "property": "font_name"
     }
   ],
-  "comparison": {},
+  "comparison": {
+    "tolerance_mm": 0.1
+  },
   "expect_ink": true
 }

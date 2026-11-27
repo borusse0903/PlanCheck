@@ -1,4 +1,4 @@
-# PlanCheck 0.3 – Desktop-Oberfläche
+# PlanCheck 0.4 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 
@@ -16,7 +16,7 @@ und Shiboken. Die bisherige PlanCheck-Kommandozeile bleibt separat nutzbar.
 | Bereich | Umsetzung und Abweichungen |
 | --- | --- |
 | Fensterrahmen | Die Titelleiste verwendet denselben dunklen Farbverlauf wie die Kopfzeilen von Plan A, Plan B und Layer. Sie enthält die rotweiße Wortmarke und die Fensterknöpfe. Unten links öffnet das bereitgestellte PlanCheck-Originalsymbol das Startmenü. |
-| Planauswahl | Dateifelder, Tausch, roter Vergleichsknopf und Einstellungen liegen oberhalb der beiden Planvorschauen. Die Layer-Leiste zeigt die in den PDFs benannten Ebenen (OCGs) nach Namen zusammengefasst. Auge, Kästchen und Papierkorb wirken auf diese Ebenen. |
+| Planauswahl | Dateifelder, Tausch und der rote Vergleichsknopf liegen oberhalb der beiden Planvorschauen. Die Einstellungen sind im Startmenü erreichbar. Die Layer-Leiste zeigt die in den PDFs benannten Ebenen (OCGs) nach Namen zusammengefasst. Auge, Kästchen und Papierkorb wirken auf diese Ebenen. |
 | Ergebnis | Zusammengeführter Plan links, Abweichungen mit Farbfeld und Sprungziel rechts, Sichtbarkeitsschalter unten. Bei Verschiebungen und Änderungen gibt es je einen Eintrag für die alte und die neue Darstellung. Unsichere Zuordnungen erscheinen grau in der Liste und bleiben im PDF ohne farbige Markierung. |
 | Farben und Typografie | Die Bedienelemente verwenden die Rot-, Anthrazit- und Grauabstufungen der Vorlagen. Änderungsmarkierungen verwenden die Engine-Vorgaben `#D32F2F` und `#FFC000`. Die Oberfläche bevorzugt Segoe UI. Die Linux-Aufnahmen verwenden die vor Ort verfügbare Ersatzschrift. |
 | Dialoge und Skalierung | Die Referenzen enthalten keinen geöffneten Dialog. Der Einstellungsdialog verwendet dieselbe Typografie und Farbpalette. Datei- und Farbauswahl verwenden Qt-Dialoge mit plattformabhängiger Darstellung. Bei geringer Fensterbreite werden Fußleistenbeschriftungen gekürzt oder ausgeblendet. Blattnavigation erscheint bei mehrseitigen PDFs. |
@@ -56,6 +56,43 @@ Ein Klick auf den Namen markiert die Layerzeile sowie die sichtbaren zugehörige
 Zeichenobjekte in beiden Vorschauen rot. Ein zweiter Klick hebt die Markierung auf.
 Die Hervorhebung gilt nur für die Vorschau. PDF-Anmerkungen und direkt gemalte
 PDF-Verläufe können ihre Originalfarbe behalten.
+Im **Pfeilmodus** wählt ein Klick das vorderste getroffene Element in Plan A
+oder Plan B. Linien und Texte werden rot gezeichnet, Bilder erhalten eine
+rote Flächenmarkierung. Die Layerliste scrollt zur passenden Zeile und zeigt
+dort ein rotes Auge ohne Pupille. Ein Klick auf eine freie Stelle hebt die
+Auswahl auf. Die Auswahl gilt nur für die Vorschau. Text und Bilder werden
+über ihre Objektumrisse getroffen. PDF-Anmerkungen und komplexe kombinierte
+Ebenenregeln sind bei der Einzelauswahl nur eingeschränkt unterstützt.
+
+Unter **Einstellungen** gibt es den Elementtyp **Schraffuren**. Der Vergleich
+ist standardmäßig ausgeschaltet und **In Ausgabe behalten** ist aktiviert.
+Die Einstellung gilt für explizite PDF-Kachelmuster. Aus einzelnen Strichen
+aufgebaute Schraffuren bleiben bei den Linien und Kurven. Beibehaltene
+Musterzellen behalten im Vektor-Export zunächst ihre Originalfarben.
+
+Der Elementtyp **Bemaßungen** ist standardmäßig vom Vergleich ausgeschlossen
+und bleibt in der Ausgabe. Erkennt PlanCheck eine Kette mit gerader
+horizontaler oder vertikaler Maßlinie, Schrägstrichen und lesbaren Zahlen,
+gelten ihre zugeordneten Linien und Texte als Bemaßung. Maße mit anderen
+Endzeichen, mehrzeiligen Angaben oder in verschachtelten Form XObjects
+werden noch nicht zuverlässig erkannt.
+
+Bei neuen GUI-Einstellungen sind auch **Bilder**, **Flächen** und **Texte** vom
+Vergleich ausgenommen und in der Ausgabe enthalten. Bereits gespeicherte
+Vergleichsfilter werden übernommen.
+
+Die Einstellung **Planfarben** wirkt beim Übernehmen auf beide Planvorschauen
+und beim Vergleich auf den Grundplan der Ergebnis-PDF. In Schwarz werden
+reguläre Vektorobjekte und Texte schwarz. **Grau** verwendet den festen
+Farbton `#BBBBBE` für Linien und reguläre Vektorfarben. Weiße und nahezu weiße Füllungen bleiben in Schwarz und Grau weiß,
+damit hinterlegte Maßzahlen und Achsbeschriftungen lesbar bleiben.
+Bilder erscheinen in Grau in Graustufen. **Graustufen** rechnet
+die Originalfarben nach Helligkeit um. Die Vorschau in Schwarz und
+Graustufen ohne aktive Layer-Markierung wird zusätzlich monochrom gerendert, damit
+auch Sonderfarbräume und PDF-Anmerkungen keine Restfarben zeigen.
+Bei aktiver roter Layer-Markierung oder im Vektor-Export können spezielle
+PDF-Farbräume und Anmerkungen ihre Originalfarbe behalten.
+
 Das **Kästchen** steuert den Vergleich für gleichnamige Ebenen beider Pläne.
 Eine vom Vergleich ausgeschlossene Ebene bleibt im neuen Plan der Ergebnis-PDF.
 Der **Papierkorb** schließt die zugehörigen Ebenen beider Pläne vom Vergleich und von der Ergebnis-PDF aus. Erneutes Klicken nimmt die Auswahl zurück. Der Papierkorb verändert keine Eingabedatei.

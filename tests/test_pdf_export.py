@@ -139,10 +139,13 @@ def test_ambiguous_changes_never_get_marker(tmp_path):
     assert render(after).tobytes() == render(output).tobytes()
 
 
+MIXED_DRAWING_KINDS = tuple(kind for kind in KINDS if kind not in {"hatch", "dimension"})
+
+
 @pytest.mark.parametrize("hidden", [
     frozenset(group)
-    for size in range(len(KINDS) + 1)
-    for group in combinations(KINDS, size)
+    for size in range(len(MIXED_DRAWING_KINDS) + 1)
+    for group in combinations(MIXED_DRAWING_KINDS, size)
 ])
 def test_all_hide_combinations_on_nested_mixed_content(drawing, tmp_path, hidden):
     output = tmp_path / "result.pdf"
@@ -155,10 +158,10 @@ def test_all_hide_combinations_on_nested_mixed_content(drawing, tmp_path, hidden
     document = analyze_pdf(output)
     elements, warnings = normalize_page(document.pages[0], frozenset(KINDS), 0.1)
     assert warnings == []
-    assert {element.kind for element in elements} == set(KINDS) - hidden
+    assert {element.kind for element in elements} == set(MIXED_DRAWING_KINDS) - hidden
     image = render(output, scale=1)
     assert all(r == g == b for r, g, b in pixels(image))
-    if len(hidden) == len(KINDS):
+    if len(hidden) == len(MIXED_DRAWING_KINDS):
         assert image.getextrema() == ((255, 255),) * 3
 
 
@@ -294,6 +297,29 @@ def test_overlay_inherits_transformed_form_clip(tmp_path):
         assert neighborhood(rendered, 75, y, WHITE)
 
 
+@pytest.mark.parametrize(("mode", "ink"), [("black", (0, 0, 0)), ("gray", (187, 187, 190))])
+def test_plan_colors_keep_white_and_near_white_label_backgrounds(tmp_path, mode, ink):
+    source = make_pdf(tmp_path / "source.pdf", b"""
+        q .3 .4 .5 rg 5 15 120 75 re f Q
+        q .996078 1 .996078 rg 15 25 30 40 re f Q
+        q 0 0 0 0 k 55 25 30 40 re f Q
+        BT /F1 24 Tf 21 35 Td (A) Tj 40 0 Td (1) Tj ET
+    """)
+    output = tmp_path / "result.pdf"
+    export_pdf_result(source, source, output, options=PdfExportOptions(plan_mode=mode))
+    rendered = render(output)
+    assert neighborhood(rendered, 18, 58, WHITE)
+    assert neighborhood(rendered, 58, 58, WHITE)
+    assert neighborhood(rendered, 105, 45, ink)
+    for label_area in ((20, 34, 37, 55), (60, 34, 77, 55)):
+        x0, y0, x1, y1 = label_area
+        glyph = rendered.crop((4 * x0, rendered.height - 4 * y1, 4 * x1, rendered.height - 4 * y0))
+        colors = {color for _, color in glyph.getcolors(glyph.width * glyph.height)}
+        assert WHITE in colors and ink in colors
+    texts = {element.text.strip() for element in analyze_pdf(output).pages[0].elements if element.kind == "text"}
+    assert texts == {"A", "1"}
+
+
 def test_black_plan_preserves_original_graphics_state_alpha(tmp_path):
     def with_alpha(pdf, page):
         page.Resources.ExtGState = pikepdf.Dictionary(Faint=pikepdf.Dictionary(ca=0.5))
@@ -357,3 +383,76 @@ def test_unassigned_filter_handles_form_reused_inside_and_outside_layer(tmp_path
 
     write_layer_preview(source, blank, {unassigned.key: False, named.key: False})
     assert render(blank, scale=1).getextrema() == ((255, 255),) * 3
+
+
+def test_hatch_comparison_opt_in_and_output_filter(tmp_path):
+    from plancheck import compare_pdfs
+
+    def create(name, step):
+        def install_pattern(pdf, page):
+            cell = pdf.make_stream(b"0 G 1 w 2 0 m 2 8 l S")
+            cell.Type = pikepdf.Name.Pattern
+            cell.PatternType = cell.PaintType = cell.TilingType = 1
+            cell.BBox = pikepdf.Array([0, 0, 8, 8])
+            cell.XStep, cell.YStep = step, 8
+            cell.Resources = pikepdf.Dictionary()
+            form = pdf.make_stream(b"/Pattern cs /P scn 20 20 60 60 re B")
+            form.Type = pikepdf.Name.XObject
+            form.Subtype = pikepdf.Name.Form
+            form.BBox = pikepdf.Array([0, 0, 200, 160])
+            form.Resources = pikepdf.Dictionary(Pattern=pikepdf.Dictionary(P=cell))
+            page.Resources.XObject = pikepdf.Dictionary(Form=form)
+        return make_pdf(tmp_path / name, b"/Form Do 0 g 100 20 30 30 re f", book=install_pattern)
+
+    before = create("old.pdf", 8)
+    after = create("new.pdf", 12)
+    assert all(c.category == "unchanged" for c in compare_pdfs(before, after).pages[0].changes)
+    enabled = compare_pdfs(before, after, ComparisonOptions(exclude=frozenset()))
+    page, = enabled.pages
+    changed, = [c for c in page.changes if c.category != "unchanged"]
+    assert changed.category == "properties_changed"
+    assert page.after_elements[changed.after_id].kind == "hatch"
+
+    kept, hidden = tmp_path / "keep.pdf", tmp_path / "hide.pdf"
+    assert export_pdf_result(before, after, kept, options=PdfExportOptions(plan_mode="gray")).marked_changes == 0
+    assert render(kept).getpixel((4 * 26, 4 * 120)) != WHITE
+    export_pdf_result(before, after, hidden, options=PdfExportOptions(hide_excluded={"hatch"}))
+    kinds = frozenset(KINDS)
+    elements, _ = normalize_page(analyze_pdf(hidden).pages[0], kinds, 0.1)
+    assert {element.kind for element in elements} == {"line", "area"}
+    assert render(hidden).getpixel((4 * 26, 4 * 120)) == WHITE
+
+def test_dimensions_default_keep_output_and_can_be_compared_or_hidden(tmp_path):
+    from plancheck import compare_pdfs
+
+    geometry = b"""
+        20 60 m 80 60 l S
+        20 50 m 20 64 l S 18 58 m 22 62 l S
+        80 50 m 80 64 l S 78 58 m 82 62 l S
+        20 110 m 80 110 l S
+    """
+
+    def plan(name, label):
+        content = b"BT /F1 8 Tf 42 62 Td (" + label + b") Tj ET"
+        return make_pdf(tmp_path / name, geometry + content)
+
+    before, after = plan("old.pdf", b"3,60"), plan("new.pdf", b"3,92")
+    default_page, = compare_pdfs(before, after).pages
+    assert all(c.category == "unchanged" for c in default_page.changes)
+    page, = compare_pdfs(before, after, ComparisonOptions(exclude=frozenset())).pages
+    change, = [c for c in page.changes if c.category != "unchanged"]
+    assert change.category == "properties_changed"
+    assert page.after_elements[change.after_id].kind == "dimension"
+    assert page.after_elements[change.after_id].properties["measurements"] == ("3.92",)
+
+    kept, hidden, lines_hidden = (tmp_path / f"{name}.pdf" for name in ("kept", "hidden", "lines-hidden"))
+    export_pdf_result(before, after, kept)
+    assert render(kept).tobytes() == render(after).tobytes()
+    export_pdf_result(before, after, hidden, options=PdfExportOptions(hide_excluded={"dimension"}))
+    assert render(hidden).crop((0, 4 * 80, 800, 640)).getextrema() == ((255, 255),) * 3
+    assert neighborhood(render(hidden), 40, 110, (0, 0, 0))
+    export_pdf_result(before, after, lines_hidden,
+                      ComparisonOptions(exclude={"dimension", "line", "text"}),
+                      PdfExportOptions(hide_excluded={"line", "text"}))
+    assert neighborhood(render(lines_hidden), 40, 60, (0, 0, 0))
+    assert not neighborhood(render(lines_hidden), 40, 110, (0, 0, 0))

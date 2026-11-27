@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QCollator, QLocale, QPoint, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QCollator, QEvent, QLocale, QPoint, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFileDialog,
@@ -18,6 +18,7 @@ from .backend import LayerSelection, build_result, inspect_plan, save_result
 from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..pdf_layers import write_layer_preview
 from .jobs import Jobs
+from .picking import pick_element
 from .preview import Preview
 from .settings import SettingsDialog, load_preferences, store_preferences
 from .widgets import Check, Dropdown, FileField, Sidebar, StartButton, Switch, TitleBar, divider, shadow, swatch, tag
@@ -33,7 +34,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.3")
+        self.setWindowTitle("PlanCheck 0.4")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -47,6 +48,8 @@ class Window(QMainWindow):
         self.layer_removed = [set(), set()]
         self.layer_excluded = set()
         self.highlighted_layers = set()
+        self.element_selection = None
+        self.pick_revision = 0
         self.layer_preview_revision = [0, 0]
         self.layer_preview_sequence = 0
         self.path_revisions = [0, 0]
@@ -101,31 +104,43 @@ class Window(QMainWindow):
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-        top = QWidget(objectName="filebar")
+        top = self.filebar = QWidget(objectName="filebar")
         top.setFixedHeight(126)
         row = QHBoxLayout(top)
-        row.setContentsMargins(30, 13, 18, 16)
-        row.setSpacing(15)
+        row.setContentsMargins(8, 13, 8, 16)
+        row.setSpacing(12)
         self.fields = [FileField(title, name) for title, name in zip(TITLES, ("openA", "openB"))]
         for index, field in enumerate(self.fields):
             field.browse.connect(partial(self.choose_file, index))
-        row.addWidget(self.fields[0], 10)
-        swap = theme.button("swap", role="plain", size=31, tip="Plan A und Plan B tauschen")
+
+        field_inset = 20
+        reference = QHBoxLayout()
+        reference.setContentsMargins(field_inset, 0, 0, 0)
+        reference.setSpacing(6)
+        reference.addWidget(self.fields[0], 1)
+        swap = self.swap_button = theme.button("swap", role="plain", size=31, tip="Plan A und Plan B tauschen")
+        swap.setParent(top)
         swap.setObjectName("swapPlans")
-        swap.setFixedWidth(57)
+        swap.setFixedSize(34, theme.PDF_FIELD_HEIGHT)
         swap.clicked.connect(self.swap)
-        row.addWidget(swap)
-        row.addWidget(self.fields[1], 10)
+        reference.addSpacing(reference.spacing() + swap.width())
+        row.addLayout(reference, 5)
+
+        comparison = QHBoxLayout()
+        comparison.setContentsMargins(field_inset, 0, field_inset, 0)
+        comparison.addWidget(self.fields[1])
+        row.addLayout(comparison, 5)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(4, 0, 0, 0)
         self.compare_button = shadow(theme.button("play", "Vergleichen", role="red", color=theme.WHITE, size=26))
         self.compare_button.setObjectName("compareButton")
-        self.compare_button.setMinimumHeight(61)
+        self.compare_button.setFixedHeight(theme.PDF_FIELD_HEIGHT)
         self.compare_button.clicked.connect(self.start_comparison)
-        row.addWidget(self.compare_button)
-        settings = shadow(theme.button("gear", size=28, tip="Einstellungen"))
-        settings.setObjectName("openSettings")
-        settings.setFixedSize(55, 57)
-        settings.clicked.connect(self.configure)
-        row.addWidget(settings)
+        actions.addWidget(self.compare_button, 0, Qt.AlignmentFlag.AlignBottom)
+        actions.addStretch(1)
+        row.addLayout(actions, 3)
+        top.installEventFilter(self)
         column.addWidget(top)
         body = QHBoxLayout()
         body.setContentsMargins(8, 16, 8, 19)
@@ -134,6 +149,8 @@ class Window(QMainWindow):
         for index, preview in enumerate(self.previews):
             preview.canvas.setObjectName(f"preview{'A' if index == 0 else 'B'}")
             preview.canvas.changed.connect(partial(self._sync_view, index))
+            preview.canvas.changed.connect(self._clear_stale_element_selection)
+            preview.canvas.picked.connect(partial(self._pick_plan_element, index))
             preview.canvas.failed.connect(self._preview_error)
             body.addWidget(preview, 5)
         self.layer_master_eye = theme.button("eye-off", role="plain", color=theme.LAYER_MASTER_RED)
@@ -145,6 +162,19 @@ class Window(QMainWindow):
         body.addWidget(self.layers, 3)
         column.addLayout(body, 1)
         return page
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "filebar", None) and event.type() in (
+            QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show,
+        ):
+            QTimer.singleShot(0, self._position_swap_button)
+        return super().eventFilter(watched, event)
+
+    def _position_swap_button(self):
+        left, right = (field.panel for field in self.fields)
+        end = left.mapTo(self.filebar, QPoint(left.width(), 0))
+        start = right.mapTo(self.filebar, QPoint())
+        self.swap_button.move((end.x() + start.x() - self.swap_button.width()) // 2, end.y())
 
     def _result_view(self):
         page = QWidget(objectName="resultView")
@@ -193,7 +223,7 @@ class Window(QMainWindow):
             self.choose_file(0)
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.3\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.4\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -319,7 +349,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.3", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.4", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -374,8 +404,10 @@ class Window(QMainWindow):
             else:
                 self.plans[index] = info
                 canvas = self.previews[index].canvas
-                canvas.set_document(path, info.sizes)
-                if any(layer.filter_key in self.highlighted_layers for layer in info.layers):
+                canvas.set_document(path, info.sizes, grayscale=self.prefs.plan_mode != "original")
+                if self.prefs.plan_mode != "original" or any(
+                    layer.filter_key in self.highlighted_layers for layer in info.layers
+                ):
                     self._refresh_layer_preview(index)
                 if self.sync.isChecked() and self.plans[1 - index] is not None:
                     self._sync_view(1 - index)
@@ -410,7 +442,7 @@ class Window(QMainWindow):
         self.layer_removed.reverse()
         for index, (path, plan) in enumerate(zip(self.paths, self.plans)):
             self.fields[index].set_path(path)
-            self.previews[index].canvas.set_document(path, plan.sizes)
+            self.previews[index].canvas.set_document(path, plan.sizes, grayscale=self.prefs.plan_mode != "original")
             self._refresh_layer_preview(index)
         self._update_layer_rows()
 
@@ -434,6 +466,7 @@ class Window(QMainWindow):
         collator = QCollator(QLocale(QLocale.Language.German))
         collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         keys = sorted(groups, key=lambda key: (key is None, collator.sortKey(key or "")))
+        picked_row = None
         for number, key in enumerate(keys):
             members = groups[key]
             name = members[0][1].name
@@ -445,8 +478,10 @@ class Window(QMainWindow):
             values = [self.layer_visibility[index].get(layer.key, layer.visible) for index, layer in members]
             visible = all(values)
             icon = "eye" if visible else "eye-mixed" if any(values) else "eye-off"
+            picked = self.element_selection is not None and self.element_selection[3] == key
             eye = theme.button(
-                icon, role="plain", color=HIGHLIGHT_RED if selected else theme.INK,
+                "eye-mixed" if picked else icon, role="plain",
+                color=HIGHLIGHT_RED if selected or picked else theme.INK,
                 tip=f"{name} in der Vorschau {'ausblenden' if visible else 'einblenden'}",
             )
             eye.setObjectName(f"layerEye_{number}")
@@ -454,6 +489,8 @@ class Window(QMainWindow):
                 lambda checked=False, items=members, show=not visible: self._set_layer_previews(items, show)
             )
             row.addWidget(eye)
+            if picked:
+                picked_row = row.parentWidget().objectName()
             label = tag(name, "strong")
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setToolTip(name)
@@ -492,7 +529,71 @@ class Window(QMainWindow):
             )
             row.addWidget(delete)
 
+        if picked_row is not None:
+            QTimer.singleShot(0, partial(self._scroll_to_layer, picked_row, self.element_selection))
+
+    def _scroll_to_layer(self, name, selection):
+        if selection == self.element_selection:
+            row = self.layers.body.findChild(QFrame, name)
+            if row is not None:
+                self.layers.scroll.ensureWidgetVisible(row, 0, 8)
+
+    def _clear_stale_element_selection(self):
+        if self.element_selection is None:
+            return
+        index, path, page, _ = self.element_selection
+        canvas = self.previews[index].canvas
+        if canvas.selected is None or (canvas.path, canvas.index) != (path, page):
+            self.element_selection = None
+            self._update_layer_rows()
+
+    def _pick_plan_element(self, index, point, tolerance):
+        self.pick_revision += 1
+        revision = self.pick_revision
+        canvas = self.previews[index].canvas
+        source, page = canvas.path, canvas.index
+
+        def ready(hit, error):
+            if (revision != self.pick_revision or canvas.hand or
+                    (canvas.path, canvas.index) != (source, page)):
+                return
+            if error is not None:
+                self._error("Planelement konnte nicht ausgewählt werden.", error)
+                return
+            if self.element_selection is not None:
+                self.previews[self.element_selection[0]].canvas.select_object(None)
+            self.element_selection = None
+            if hit is not None:
+                object_path, layer = hit
+                self.element_selection = (index, source, page, layer)
+                canvas.select_object(object_path)
+            self._update_layer_rows()
+
+        if point is None:
+            ready(None, None)
+        elif self.highlighted_layers:
+            previous = self.highlighted_layers
+            self.highlighted_layers = set()
+            self._update_layer_rows()
+
+            def retry():
+                if revision == self.pick_revision and canvas.index == page and not canvas.hand:
+                    self._pick_plan_element(index, point, tolerance)
+
+            for plan_index, plan in enumerate(self.plans):
+                if plan_index == index:
+                    self._refresh_layer_preview(plan_index, on_ready=retry)
+                elif plan is not None and any(layer.filter_key in previous for layer in plan.layers):
+                    self._refresh_layer_preview(plan_index)
+        elif source is not None:
+            self.jobs.start(partial(pick_element, source, page, point, tolerance), ready, priority=1)
+
     def _toggle_layer_highlight(self, key):
+        self.pick_revision += 1
+        for preview in self.previews:
+            if preview.canvas.selected is not None:
+                preview.canvas.select_object(None)
+        self.element_selection = None
         previous = self.highlighted_layers
         self.highlighted_layers = set() if key in previous else {key}
         affected = previous | self.highlighted_layers
@@ -554,15 +655,19 @@ class Window(QMainWindow):
         for index in sorted(changed):
             self._refresh_layer_preview(index)
 
-    def _refresh_layer_preview(self, index):
+    def _refresh_layer_preview(self, index, *, on_ready=None):
         self.layer_preview_revision[index] += 1
         revision = self.layer_preview_revision[index]
         source, info = self.paths[index], self.plans[index]
         canvas = self.previews[index].canvas
         visibility = dict(self.layer_visibility[index])
         highlighted = frozenset(layer.key for layer in info.layers if layer.filter_key in self.highlighted_layers)
-        if not visibility and not highlighted:
+        mode = self.prefs.plan_mode
+        grayscale = mode in ("black", "grayscale") and not highlighted
+        if not visibility and not highlighted and mode == "original":
             canvas.set_document(source, info.sizes, preserve=True)
+            if on_ready is not None:
+                on_ready()
             return
         self.layer_preview_sequence += 1
         destination = Path(self.workspace.name) / f"layer-preview-{self.layer_preview_sequence}.pdf"
@@ -576,13 +681,17 @@ class Window(QMainWindow):
                     self._toggle_layer_highlight(key)
                 else:
                     self.layer_visibility[index].clear()
-                    canvas.set_document(source, info.sizes, preserve=True)
+                    canvas.set_document(source, info.sizes, preserve=True, grayscale=grayscale)
                     self._update_layer_rows()
-                self._error("Ebenensichtbarkeit konnte nicht geändert werden.", error)
+                self._error("Planvorschau konnte nicht aktualisiert werden.", error)
                 return
-            canvas.set_document(path, info.sizes, preserve=True)
+            canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale)
+            if on_ready is not None:
+                on_ready()
 
-        self.jobs.start(partial(write_layer_preview, source, destination, visibility, highlighted), ready, priority=1)
+        self.jobs.start(
+            partial(write_layer_preview, source, destination, visibility, highlighted, mode), ready, priority=1,
+        )
 
     def _toggle_layer_compare(self, key, checked):
         (self.layer_excluded.discard if checked else self.layer_excluded.add)(key)
@@ -608,8 +717,13 @@ class Window(QMainWindow):
             preferences = dialog.preferences()
             if preferences != self.prefs:
                 self.back()
+            mode_changed = preferences.plan_mode != self.prefs.plan_mode
             self.prefs = preferences
             store_preferences(self.settings, self.prefs)
+            if mode_changed:
+                for index, plan in enumerate(self.plans):
+                    if plan is not None:
+                        self._refresh_layer_preview(index)
 
     def _display_mode(self, mode):
         for index, preview in enumerate(self.previews):
@@ -854,7 +968,7 @@ class Window(QMainWindow):
             self.display_label.setVisible(self.width() >= 960)
             self.sync_label.setVisible(wide)
             self.filter_label.setVisible(wide)
-            self.compare_button.setFixedWidth(min(282, max(158, int(self.width() * .168))))
+            self.compare_button.setFixedWidth(min(282, max(158, int(self.width() * .13))))
             self.save_button.setFixedWidth(min(310, max(193, int(self.width() * .185))))
             for button in (self.compare_button, self.save_button):
                 compact = self.width() < 1240
@@ -884,7 +998,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.3")
+    app.setApplicationVersion("0.4")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

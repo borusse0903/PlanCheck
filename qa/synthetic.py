@@ -126,7 +126,7 @@ def build(target):
         make(directory / "neu.pdf", after, **(right or {}))
         manifest = {
             "id": case, "before": "alt.pdf", "after": "neu.pdf",
-            "expected": expected, "comparison": options or {}, "expect_ink": True,
+            "expected": expected, "comparison": {"tolerance_mm": 0.1, **(options or {})}, "expect_ink": True,
         }
         if known:
             manifest["known_limit"] = known
@@ -137,13 +137,8 @@ def build(target):
         cases.append(case)
 
     base = floor()
-    # Adjacent dimension strings paint coincident extension and tick lines.
-    dimension_duplicates = [
-        expectation("uncertain", "line", (x, y))
-        for x in (435, 640, 960) for y in (195, 195.5) for _ in range(2)
-    ]
     add("schalung-druck", base + line(210, 674, 345, 674),
-        base + line(345, 674, 260, 674) + line(210, 674, 260, 674), dimension_duplicates,
+        base + line(345, 674, 260, 674) + line(210, 674, 260, 674), [],
         right={"turned": True})
 
     add(
@@ -158,7 +153,7 @@ def build(target):
             expectation("removed", "line", (660, 690)),
             expectation("added", "line", after=(657.5, 660)),
             expectation("properties_changed", "line", (885, 690), (885, 690), prop="stroke_width_mm"),
-        ] + dimension_duplicates,
+        ],
         right={"wide": True}, options={"max_move_mm": 8},
     )
 
@@ -201,7 +196,7 @@ def build(target):
 
     double = line(820, 700, 970, 700)
     add("schalung-doppelt", base + double * 2, base + double * 2 + "% anderer Export\n",
-        [expectation("uncertain", "line", (895, 700))] * 2 + dimension_duplicates)
+        [])
 
     add(
         "bewehrung-verschoben", steel + curve,
@@ -209,7 +204,7 @@ def build(target):
         [expectation("moved", "curve", (250, 685), (250, 696))]
         + [expectation("moved", "curve", (x + 5, 525), (x + 5, 536))
            for x in range(205, 916, 26)],
-        options={"exclude": ["line", "area", "text", "image"], "max_move_mm": 5},
+        options={"exclude": ["line", "area", "text", "image", "dimension"], "max_move_mm": 5},
         left={"use_bars": True}, right={"use_bars": True},
     )
 
@@ -217,7 +212,7 @@ def build(target):
     add(
         "schalung-versatz-grenzfall", base + line(250, 670, 400, 670),
         base + line(320, 670, 470, 670),
-        [expectation("moved", "line", (325, 670), (395, 670))] + dimension_duplicates,
+        [expectation("moved", "line", (325, 670), (395, 670))],
         options={"max_move_mm": 10},
         known="Der bekannte Versatz von 24,7 mm liegt ausserhalb des Suchradius von 10 mm.",
     )

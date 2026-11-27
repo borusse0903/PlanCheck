@@ -107,7 +107,7 @@ def _has_unassigned_content(pdf):
     return False
 
 
-def write_layer_preview(source, destination, visibility, highlighted=frozenset()):
+def write_layer_preview(source, destination, visibility, highlighted=frozenset(), plan_mode="original"):
     """Set optional-content visibility and highlight on a preview copy."""
     with pikepdf.open(source) as pdf:
         if visibility.get(UNASSIGNED_LAYER) is False:
@@ -129,6 +129,13 @@ def write_layer_preview(source, destination, visibility, highlighted=frozenset()
                 else:
                     entry.OCGs = pikepdf.Array(group for key, group in groups.items() if key not in visibility)
             properties.D = defaults
+        if plan_mode != "original":
+            from .pdf_content import ContentEditor
+
+            editor = ContentEditor(pdf, plan_mode, frozenset())
+            for page in pdf.pages:
+                if "/Contents" in page.obj:
+                    editor.rewrite_page(page)
         if highlighted:
             from .pdf_layer_highlight import LayerHighlighter
 

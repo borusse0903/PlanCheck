@@ -126,18 +126,30 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
 
 def test_settings_preferences(app, window):
     dialog = SettingsDialog(window.prefs, window)
+    compare_dimension, keep_dimension = dialog.types["dimension"]
+    assert not compare_dimension.isChecked() and keep_dimension.isChecked()
+    hatch = dialog.types["hatch"]
+    assert not hatch[0].isChecked() and hatch[1].isChecked() and hatch[1].isEnabled()
     row = dialog.types["area"]
-    assert not row[1].isEnabled()
-    row[0].setChecked(False)
+    assert not row[0].isChecked() and row[1].isChecked() and row[1].isEnabled()
+    image = dialog.types["image"]
+    assert not image[0].isChecked() and image[1].isChecked() and image[1].isEnabled()
+    text = dialog.types["text"]
+    assert not text[0].isChecked() and text[1].isChecked() and text[1].isEnabled()
     row[1].setChecked(False)
     dialog.mode.setCurrentIndex(dialog.mode.findData("grayscale"))
     dialog.colors.update(new_color="#1055DD", old_color="#AA2680")
     prefs = dialog.preferences()
     store_preferences(window.settings, prefs)
     assert load_preferences(window.settings) == prefs
-    assert prefs.comparison().exclude == {"area"}
+    assert prefs.comparison().exclude == {"area", "image", "hatch", "dimension", "text"}
     assert prefs.export().hide_excluded == {"area"}
     assert prefs.export().plan_mode == "grayscale"
+    hatch[0].setChecked(True)
+    image[0].setChecked(True)
+    row[0].setChecked(True)
+    store_preferences(window.settings, dialog.preferences())
+    assert load_preferences(window.settings).excluded == {"dimension", "text"}
 
 
 def test_layer_sidebar_sorts_unique_names_across_sources(app, window, tmp_path):
@@ -236,22 +248,46 @@ def test_a0_preview_renders_only_requested_pixels(tmp_path):
     assert full.width() * full.height() < PREVIEW_PIXEL_BUDGET * 1.005
 
 
-def test_settings_dialog_applies_and_persists_via_toolbar(app, window):
+def test_settings_dialog_applies_and_persists_via_start_menu(app, window):
     from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMenu
 
     def accept():
         dialog = app.activeModalWidget()
         assert isinstance(dialog, SettingsDialog)
-        dialog.types["text"][0].setChecked(False)
+        dialog.types["text"][0].setChecked(True)
         dialog.mode.setCurrentIndex(dialog.mode.findData("black"))
         dialog.accept()
 
+    assert window.findChild(QToolButton, "openSettings") is None
+    start = window.findChild(QToolButton, "footerLogo")
+    menu = start.findChild(QMenu, "startMenu")
+    click(start)
+    wait(app, menu.isVisible)
+    settings = next(action for action in menu.actions() if action.text() == "Einstellungen")
     QTimer.singleShot(0, accept)
-    click(window.findChild(QToolButton, "openSettings"))
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(settings).center())
     assert window.prefs.plan_mode == "black"
-    assert window.prefs.excluded == {"text"}
+    assert window.prefs.excluded == {"area", "image", "hatch", "dimension"}
     assert window.prefs.hidden == frozenset()
     assert load_preferences(window.settings) == window.prefs
+
+
+@pytest.mark.parametrize("width", [880, 1440])
+def test_compare_button_aligns_with_pdf_fields(app, window, width):
+    from PySide6.QtWidgets import QFrame
+
+    window.resize(width, 580)
+    app.processEvents()
+    button = window.compare_button
+    panels = [field.findChild(QFrame, "fileField") for field in window.fields]
+    for panel in panels:
+        assert button.mapTo(window, QPoint()).y() == panel.mapTo(window, QPoint()).y()
+        assert button.height() == panel.height()
+    swap = window.findChild(QToolButton, "swapPlans")
+    left_gap = swap.mapTo(window, QPoint()).x() - (panels[0].mapTo(window, QPoint()).x() + panels[0].width())
+    right_gap = panels[1].mapTo(window, QPoint()).x() - (swap.mapTo(window, QPoint()).x() + swap.width())
+    assert left_gap == right_gap > 0
 
 
 def test_compact_window_keeps_primary_actions_visible(app, window):
@@ -511,3 +547,92 @@ def test_layer_master_eye_tracks_and_toggles_both_plans(app, window):
     click(button)
     assert_icon("eye")
     assert window.layer_visibility == [{}, {}]
+
+
+@pytest.mark.parametrize("mode, expected", [("black", (0, 0, 0)), ("gray", (187, 187, 190)), ("grayscale", (54, 54, 54))])
+def test_plan_color_setting_updates_both_loaded_previews(app, window, tmp_path, monkeypatch, mode, expected):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    import pikepdf
+    from PySide6.QtWidgets import QDialog
+
+    path = tmp_path / "farbige-flaeche.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 160))
+        page.Contents = pdf.make_stream(b"1 0 0 rg 0 0 200 160 re f")
+        pdf.save(path)
+    original = path.read_bytes()
+    for index in (0, 1):
+        window.set_file(index, path)
+    canvases = [preview.canvas for preview in window.previews]
+    wait(app, lambda: all(canvas.image is not None for canvas in canvases))
+    assert all(canvas.image.pixelColor(30, 30).getRgb()[:3] == (255, 0, 0) for canvas in canvases)
+
+    preferences = replace(window.prefs, plan_mode=mode)
+    monkeypatch.setattr("plancheck.gui.app.SettingsDialog", lambda *_: SimpleNamespace(
+        exec=lambda: QDialog.DialogCode.Accepted, preferences=lambda: preferences,
+    ))
+    window.configure()
+    wait(app, lambda: all(canvas.path != path and canvas.image is not None for canvas in canvases))
+    assert all(canvas.image.pixelColor(30, 30).getRgb()[:3] == expected for canvas in canvases)
+    assert path.read_bytes() == original
+
+
+def test_pointer_selects_only_clicked_element_and_indicates_layer(app, window, tmp_path):
+    import pikepdf
+    from plancheck.gui import theme
+
+    source = tmp_path / "auswahl.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 160))
+        groups = [
+            pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String(name)))
+            for name in ("Wände", "Texte")
+        ]
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array(groups), D=pikepdf.Dictionary())
+        font = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
+                                                   BaseFont=pikepdf.Name.Helvetica))
+        page.Resources = pikepdf.Dictionary(
+            Properties=pikepdf.Dictionary(W=groups[0], T=groups[1]),
+            Font=pikepdf.Dictionary(F=font),
+        )
+        page.Contents = pdf.make_stream(
+            b"/OC /W BDC 3 w 20 40 m 80 40 l S 20 60 m 80 60 l S EMC "
+            b"/OC /T BDC BT /F 20 Tf 100 100 Td (Text) Tj ET EMC"
+        )
+        pdf.save(source)
+    window.set_file(0, source)
+    canvas = window.previews[0].canvas
+    wait(app, lambda: canvas.image is not None)
+    original = canvas.image
+
+    def click_at(x, y):
+        rect = canvas._rect()
+        pos = QPoint(round(rect.x() + x * rect.width() / 200),
+                     round(rect.y() + (160 - y) * rect.height() / 160))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=pos)
+
+    def color_at(x, y):
+        left, top, width, height = canvas.image_region
+        return canvas.image.pixelColor(
+            int((x - left) * canvas.image.width() / width),
+            int((160 - y - top) * canvas.image.height() / height),
+        ).getRgb()[:3]
+
+    click_at(40, 40)
+    wait(app, lambda: canvas.selected == (0,) and canvas.image != original)
+    assert window.element_selection[3] == "Wände"
+    assert color_at(40, 40) == (230, 0, 0)
+    assert color_at(40, 60) == (0, 0, 0)
+    eye = window.findChild(QToolButton, "layerEye_1")
+    assert eye.icon().pixmap(eye.iconSize()).toImage() == theme.icon(
+        "eye-mixed", theme.LAYER_MASTER_RED, 22,
+    ).pixmap(eye.iconSize()).toImage()
+
+    click_at(110, 108)
+    wait(app, lambda: canvas.selected == (2,) and color_at(40, 40) == (0, 0, 0))
+    assert window.element_selection[3] == "Texte"
+    click_at(175, 140)
+    wait(app, lambda: canvas.selected is None)
+    assert window.element_selection is None

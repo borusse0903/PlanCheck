@@ -10,10 +10,11 @@ from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 
+from .dimensions import dimension_groups
 from .model import Affine, Page, PathElement, Point, Style, TextElement
 
-Kind = Literal["line", "curve", "area", "text", "image"]
-KINDS = ("line", "curve", "area", "text", "image")
+Kind = Literal["line", "curve", "area", "text", "image", "hatch", "dimension"]
+KINDS = ("line", "curve", "area", "text", "image", "hatch", "dimension")
 ObjectPaths = tuple[tuple[int, ...], ...]
 VectorPath = tuple[tuple[str, tuple[Point, ...]], ...]
 
@@ -30,6 +31,7 @@ class Primitive:
     dash_reversed: bool = False
     visible: BaseGeometry | None = None
     text_origin: Point | None = None
+    layer_name: str | None = None
 
     @property
     def comparison_geometry(self) -> BaseGeometry:
@@ -193,7 +195,10 @@ def _filled_geometry(subpaths, rule):
 
 
 def _path_primitives(page, sheet, element, kinds, tolerance):
-    fill = "area" in kinds and element.style.fill_rule and _visible_color(element.style.fill_rgba)
+    fill_kind = "hatch" if element.tiling_pattern is not None else "area"
+    fill = fill_kind in kinds and element.style.fill_rule and (
+        element.tiling_pattern is not None or _visible_color(element.style.fill_rgba)
+    )
     stroke = element.stroked and bool({"line", "curve"} & kinds) and _visible_color(element.style.stroke_rgba)
     if not (fill or stroke):
         return
@@ -248,7 +253,8 @@ def _path_primitives(page, sheet, element, kinds, tolerance):
                 commands.extend(("c" if piece.kind == "curve" else "l", piece.controls) for piece in pieces)
                 commands.append(("h", ()))
             yield Primitive(
-                "area", geometry, paths, {"fill_rgba": element.style.fill_rgba},
+                fill_kind, geometry, paths, ({"tiling_pattern": element.tiling_pattern}
+                                             if fill_kind == "hatch" else {"fill_rgba": element.style.fill_rgba}),
                 vector=tuple(commands), fill_rule=fill,
             )
 
@@ -325,7 +331,7 @@ def _merge_lines(lines, tolerance):
                 (name, round(value, 6) if isinstance(value, float) else value)
                 for name, value in line.properties.items()
             )
-            groups[key].append(line)
+            groups[(line.layer_name, key)].append(line)
 
     for group in groups.values():
         if len(group) == 1:
@@ -351,7 +357,7 @@ def _merge_lines(lines, tolerance):
                 _point_segment_distance(point, first, last) <= tolerance for point in coordinates
             ):
                 refs = tuple(sorted({ref for line in chain for ref in line.object_paths}))
-                yield Primitive("line", LineString((first, last)), refs, chain[0].properties)
+                yield replace(chain[0], geometry=LineString((first, last)), object_paths=refs)
             else:
                 yield from chain
         for idx, line in enumerate(group):
@@ -382,7 +388,7 @@ def _merge_curves(curves, tolerance):
         if curve.visible is not None or curve.properties.get("dash_array_mm") != () or coords[0] == coords[-1]:
             yield curve
         else:
-            groups[tuple(curve.properties.items())].append(curve)
+            groups[(curve.layer_name, tuple(curve.properties.items()))].append(curve)
     for group in groups.values():
         if len(group) <= 1:
             yield from group
@@ -458,8 +464,8 @@ def _apply_clip(item, mask):
     visible = item.geometry.intersection(mask)
     if visible.is_empty:
         return None
-    if item.kind in {"line", "curve", "area"}:
-        polygon = item.kind == "area"
+    if item.kind in {"line", "curve", "area", "hatch"}:
+        polygon = item.kind in {"area", "hatch"}
         target = "Polygon" if polygon else "LineString"
         if visible.geom_type == "GeometryCollection":
             parts = [part for part in visible.geoms if part.geom_type == target]
@@ -470,6 +476,8 @@ def _apply_clip(item, mask):
 
 
 def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
+    requested = kinds
+    kinds = kinds | {"line", "text", "area", "hatch", "curve"}
     sheet = _sheet_transform(page)
     items = []
     warnings = []
@@ -477,7 +485,7 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
     for element in page.elements:
         if isinstance(element, PathElement):
             if not (
-                "area" in kinds and element.style.fill_rule
+                ("hatch" if element.tiling_pattern is not None else "area") in kinds and element.style.fill_rule
                 or element.stroked and ({"line", "curve"} & kinds)
             ):
                 continue
@@ -489,7 +497,7 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
         if isinstance(element, PathElement):
             try:
                 for item in _path_primitives(page, sheet, element, kinds, tolerance):
-                    clipped = _apply_clip(item, mask)
+                    clipped = _apply_clip(replace(item, layer_name=element.layer_name), mask)
                     if clipped is not None:
                         items.append(clipped)
             except (ValueError, GEOSException) as error:
@@ -519,7 +527,7 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
                 origin = None
                 props = {"pixel_size": element.pixel_size, "pixel_digest": element.pixel_digest}
             clipped = _apply_clip(
-                Primitive(element.kind, geometry, (element.object_path,), props, quad, text_origin=origin),
+                Primitive(element.kind, geometry, (element.object_path,), props, quad, text_origin=origin, layer_name=element.layer_name),
                 mask,
             )
             if clipped is not None:
@@ -528,5 +536,19 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
     lines = _merge_lines([item for item in items if item.kind == "line"], tolerance / 4)
     curves = _merge_curves([item for item in items if item.kind == "curve"], tolerance / 4)
     result = [item for item in items if item.kind not in {"line", "curve"}] + list(lines) + list(curves)
+    grouped = set()
+    dimensions = []
+    for members, stations, labels in dimension_groups(result):
+        grouped.update(members)
+        origin = stations[0]
+        offsets = tuple((x - origin[0], y - origin[1]) for x, y in stations)
+        paths = tuple(sorted({ref for i in members for ref in result[i].object_paths}))
+        dimensions.append(Primitive(
+            "dimension", LineString(stations), paths, {"measurements": labels, "station_offsets_mm": offsets},
+            vector=(("m", (stations[0],)), *(("l", (point,)) for point in stations[1:])),
+        ))
+    result = [item for i, item in enumerate(result) if i not in grouped and item.kind in requested]
+    if "dimension" in requested:
+        result.extend(dimensions)
     result.sort(key=lambda item: (item.kind, item.comparison_geometry.bounds, item.object_paths))
     return result, warnings

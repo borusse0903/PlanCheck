@@ -382,11 +382,13 @@
     }
   ],
   "comparison": {
+    "tolerance_mm": 0.1,
     "exclude": [
       "line",
       "area",
       "text",
-      "image"
+      "image",
+      "dimension"
     ],
     "max_move_mm": 5
   },

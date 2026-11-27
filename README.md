@@ -91,7 +91,7 @@ Leistungsmessung mit realen großformatigen Tragwerksplänen stehen aus.
 ## Zwei PDF-Stände vergleichen
 
 ```powershell
-.venv\Scripts\python -m plancheck compare "Alt.pdf" "Neu.pdf" "Vergleich.json" --tolerance-mm 0.1 --max-move-mm 10
+.venv\Scripts\python -m plancheck compare "Alt.pdf" "Neu.pdf" "Vergleich.json" --tolerance-mm 1 --max-move-mm 10
 ```
 
 Mit `--exclude text --exclude image` werden beispielsweise Texte und Bilder
@@ -99,6 +99,24 @@ aus dem Vergleich ausgeschlossen. Die Option kann für `line`, `curve`, `area`,
 `text` und `image` unabhängig gesetzt werden. Diese Filter bestimmen die
 Vergleichsmenge vor der Kandidatensuche. Der JSON-Export schreibt sämtliche
 Ergebnisse dieser Prüfung. Der bisherige Analyseaufruf bleibt verfügbar.
+
+Explizite PDF-Musterfüllungen mit `/PatternType 1` bilden den Typ `hatch`.
+Standardmäßig bleiben sie im Ergebnis sichtbar und werden vom Vergleich
+ausgenommen. `--compare-hatches` aktiviert den Vergleich und
+`--hide-excluded hatch` blendet ausgeschlossene Schraffuren auch im Export aus.
+Als einzelne Striche exportierte Schraffuren werden weiterhin als Linien oder
+Kurven behandelt. Der Mustervergleich berücksichtigt Zellstream, Zellgrenzen,
+Wiederholungsabstände und den linearen Teil der Mustermatrix. Anders
+segmentierte Zellstreams können dabei als Eigenschaftsänderung erscheinen.
+
+Bemaßungen (`dimension`) sind standardmäßig vom Vergleich ausgeschlossen
+und bleiben im Ausgabeplan. `--compare-dimensions` aktiviert den Vergleich,
+`--hide-excluded dimension` blendet erkannte Maße im Ergebnis aus. Die
+Erkennung erfasst horizontale und vertikale Ketten mit gerader Maßlinie,
+Schrägstrichen, Hilfslinien und lesbaren PDF-Maßzahlen auf Seitenebene.
+Weitere Darstellungen bleiben bei Linien oder Texten. Beim Ausblenden
+bleiben die Positionen nachfolgender Texte erhalten. Maßtext wird unsichtbar
+gesetzt und kann im PDF weiterhin extrahierbar sein.
 
 Die öffentliche Python-API besteht aus `compare_pdfs(alt, neu, options)` und
 `compare_documents(alt, neu, options)`. `ComparisonOptions` hält Toleranz,
@@ -116,19 +134,28 @@ berechnet die Fingerabdrücke automatisch, wenn Bilder eingeschlossen sind.
 - Linien werden richtungsunabhängig verglichen. Zusammenhängende, hinreichend
   kollineare Striche mit gleichem durchgezogenem Stil werden bei eindeutigen
   Fortsetzungen zusammengeführt. Die Verbindungstoleranz beträgt ein Viertel
-  der Vergleichstoleranz. Die resultierende Linie referenziert alle beteiligten
+  der Vergleichstoleranz, höchstens 0,025 mm. Die resultierende Linie referenziert alle beteiligten
   PDF-Objekte. Kubische Kurven werden für den Vergleich adaptiv approximiert.
   Stetig anschließende Kurven verschiedener PDF-Objekte können bei
   eindeutigem Anschluss und gleichem durchgezogenem Stil vereinigt werden.
   Gefüllte Pfade werden nach ihrer Füllregel in Flächen mit gegebenenfalls
   vorhandenen Löchern überführt. Ein konturierter, gefüllter Pfad kann sowohl
   Flächen- als auch Strichelemente erzeugen.
-- Der Vergleich prüft zuerst gleiche Geometrie am gleichen Ort. Für die
+- Der Vergleich prüft zuerst geometrisch gleichwertige Elemente innerhalb von
+  standardmäßig 1 mm auf dem Blatt. Mehrere gleichwertige Vorkommen werden
+  eins zu eins abgeglichen. Echte Eigenschaftsänderungen bleiben sichtbar. Für die
   verbleibenden Elemente sucht er gleich geformte Kandidaten innerhalb der
-  maximalen Verschiebung. Danach sucht er nahe, ähnlich große Kandidaten mit
+  maximalen Verschiebung. Formtreue Kandidaten (bis 0,1 mm nach Abzug des
+  Versatzes) haben Vorrang vor gröberen Treffern. Bei Textverschiebungen
+  muss der Textinhalt übereinstimmen. Ein eindeutig zugeordneter Strich kann verbundene
+  Linien und Kurven auflösen, wenn sie am gemeinsamen Endpunkt anschließen
+  und denselben Versatz stützen. Zusätzlich können ein beidseitig eindeutiger
+  formtreuer Treffer auf derselben PDF-Ebene oder eine eindeutig verschobene
+  Gruppe verbundener Striche die Zuordnung auflösen. Danach sucht er nahe,
+  ähnlich große Kandidaten mit
   veränderter Geometrie. Mit `--max-move-mm 0` lässt sich die Suche nach
   Verschiebungen ausschalten. Mehrere Kandidaten oder mehrere Ansprüche auf
-  denselben Kandidaten werden in der jeweiligen Stufe als unsicher gemeldet.
+  denselben Kandidaten bleiben ohne eindeutigen geometrischen Zusammenhang unsicher.
   Stil oder Reihenfolge entscheiden solche Konflikte nicht. Verschiebungen und
   Formänderungen sind geometrische Heuristiken, auch wenn die Zuordnung in
   ihrer Suchstufe eindeutig ist.
@@ -291,7 +318,7 @@ und rendert die Ergebnis-PDFs erneut. Echte CAD-Paare können lokal in die
 Der [technische Qualitätsbericht](docs/qualitaetsbericht.md) enthält die
 Trefferauswertung, Performancewerte, Grenzen und Reproduktionsbefehle.
 
-## Desktop-Oberfläche PlanCheck 0.3
+## Desktop-Oberfläche PlanCheck 0.4
 
 ```powershell
 py -3.12 -m pip install -e ".[gui,test]"
@@ -304,4 +331,4 @@ den Abgleich mit den Vorlagen sowie die geprüften Plattformen.
 ## Portabler Windows-Build
 
 Der [Windows-Build-Leitfaden](docs/windows-build.md) beschreibt die
-verpackte Version PlanCheck 0.3, den reproduzierbaren Build und den Probelauf.
+verpackte Version PlanCheck 0.4, den reproduzierbaren Build und den Probelauf.

@@ -1,4 +1,4 @@
-"""Zentrale Gestaltung für beide Ansichten von PlanCheck 0.3."""
+"""Zentrale Gestaltung für beide Ansichten von PlanCheck 0.4."""
 
 from math import cos, pi, sin
 from pathlib import Path
@@ -12,6 +12,7 @@ WHITE = "#ffffff"
 RED = "#f20000"
 FONT = "Segoe UI"
 TITLE_HEIGHT = 50
+PDF_FIELD_HEIGHT = 55
 FOOTER_HEIGHT = 70
 START_BUTTON_SIZE = 64
 START_BUTTON_HOVER_OPACITY = 0.6

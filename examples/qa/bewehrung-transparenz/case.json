@@ -18,6 +18,8 @@
       "property": "fill_rgba"
     }
   ],
-  "comparison": {},
+  "comparison": {
+    "tolerance_mm": 0.1
+  },
   "expect_ink": true
 }

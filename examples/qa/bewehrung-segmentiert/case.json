@@ -3,6 +3,8 @@
   "before": "alt.pdf",
   "after": "neu.pdf",
   "expected": [],
-  "comparison": {},
+  "comparison": {
+    "tolerance_mm": 0.1
+  },
   "expect_ink": true
 }
