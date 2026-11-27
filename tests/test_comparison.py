@@ -50,7 +50,7 @@ def test_all_definite_change_categories(tmp_path):
     assert categories["moved"].geometric_heuristic
     assert categories["geometry_changed"].geometric_heuristic
     assert categories["properties_changed"].changed_properties == (
-        "dash_array_mm", "dash_phase_mm", "stroke_rgba", "stroke_width_mm",
+        "dash_array_mm", "dash_phase_mm", "line_type", "pattern_mm", "stroke_rgba", "stroke_width_mm",
     )
 
 
@@ -155,6 +155,64 @@ def test_move_prefers_mutual_same_layer_match(tmp_path):
     moved, = [c for c in page.changes if c.category == "moved"]
     assert moved.displacement_mm == pytest.approx((0, 6 * 25.4 / 72))
     assert [c.category for c in page.changes if c != moved] == ["added"]
+
+
+def _segmented_axis(tmp_path, name, *, phase=0, y=60, trim=140, split=False, reverse=False,
+                    dots=False, break_axis=False):
+    pieces = []
+    for index in range(10):
+        base = 20 + 12 * index + phase
+        spans = [(base, base + .2), (base + 6, base + 6.2)] if dots else [
+            (base, base + 5), (base + 8, base + 8.2),
+        ]
+        for left, right in spans:
+            if left >= trim or (break_axis and 56 <= left < 104):
+                continue
+            if split and right - left > 1:
+                pieces.append((left, (left + right) / 2))
+                left = (left + right) / 2
+            pieces.append((left, right))
+    if reverse:
+        pieces = [(b, a) for a, b in reversed(pieces)]
+    content = ".4 w\n" + "".join(f"{a} {y} m {b} {y} l S\n" for a, b in pieces)
+    return _pdf(tmp_path / name, content.encode())
+
+
+@pytest.mark.parametrize(("variant", "category"), [
+    ({"split": True}, "unchanged"),
+    ({"reverse": True}, "unchanged"),
+    ({"phase": 3.2}, "unchanged"),
+    ({"y": 72}, "moved"),
+    ({"trim": 128}, "geometry_changed"),
+    ({"dots": True}, "properties_changed"),
+])
+def test_straight_pattern_is_compared_as_one_line(tmp_path, variant, category):
+    before = _segmented_axis(tmp_path, "before.pdf")
+    after = _segmented_axis(tmp_path, "after.pdf", **variant)
+    page, = compare_pdfs(before, after).pages
+    change, = page.changes
+    assert change.category == category
+    assert page.before_elements[0].properties["line_type"] == "dash_dot"
+    if category == "moved":
+        assert change.displacement_mm == pytest.approx((0, 12 * 25.4 / 72))
+    if variant.get("dots"):
+        assert page.after_elements[0].properties["line_type"] == "dotted"
+
+
+def test_pattern_gap_does_not_join_disconnected_axes(tmp_path):
+    before = _segmented_axis(tmp_path, "before.pdf")
+    after = _segmented_axis(tmp_path, "after.pdf", break_axis=True)
+    page, = compare_pdfs(before, after).pages
+    assert len(page.before_elements) == 1 and len(page.after_elements) == 2
+    assert all(item.properties["line_type"] == "dash_dot" for item in page.after_elements)
+
+
+def test_explicit_and_segmented_axis_have_same_pattern(tmp_path):
+    before = _segmented_axis(tmp_path, "before.pdf")
+    after = _pdf(tmp_path / "after.pdf", b".4 w 1 J [5 3 0 4] 0 d 20 60 m 140 60 l S")
+    page, = compare_pdfs(before, after).pages
+    change, = page.changes
+    assert change.category == "unchanged"
 
 
 def test_duplicate_geometry_at_same_position_is_unchanged(tmp_path):
@@ -307,3 +365,57 @@ def test_identical_pdf_and_renamed_copy_have_zero_discrepancies(tmp_path):
     assert output.is_file()
     assert report.marked_changes == report.uncertain_changes == 0
     assert len(report.page_comparisons[0].changes) == 2
+
+
+def test_contiguous_stroke_width_changes_remain_one_line(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"1 w 10 40 m 40 40 l S 2 w 40 40 m 80 40 l S")
+    split = _pdf(tmp_path / "split.pdf", b"2 w 80 40 m 60 40 l S 60 40 m 40 40 l S 1 w 40 40 m 10 40 l S")
+    modified = _pdf(tmp_path / "modified.pdf", b"1 w 10 40 m 40 40 l S 3 w 40 40 m 80 40 l S")
+    page, = compare_pdfs(before, split).pages
+    same, = page.changes
+    assert same.category == "unchanged"
+    assert len(page.after_elements[0].object_paths) == 3
+    assert len(page.before_elements[0].properties["stroke_spans_mm"]) == 2
+    page, = compare_pdfs(before, modified).pages
+    change, = page.changes
+    assert change.category == "properties_changed"
+    assert "stroke_spans_mm" in change.changed_properties
+
+
+def test_continuous_stroke_join_does_not_fill_a_gap(tmp_path):
+    source = _pdf(tmp_path / "input.pdf", b"1 w 10 40 m 40 40 l S 2 w 41 40 m 80 40 l S")
+    page, = compare_pdfs(source, source).pages
+    assert len(page.before_elements) == 2
+
+
+def _regular_dashes(count, *, start=20):
+    return "".join(f"{x} 60 m {x + 4} 60 l S\n" for x in range(start, start + count * 6, 6))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_isolated_periodic_run_is_one_change(tmp_path, reverse):
+    dashed = _pdf(tmp_path / "dashed.pdf", _regular_dashes(12).encode())
+    empty = _pdf(tmp_path / "empty.pdf", b"")
+    page, = compare_pdfs(*(empty, dashed) if reverse else (dashed, empty)).pages
+    change, = page.changes
+    assert change.category == ("added" if reverse else "removed")
+    element, = page.after_elements if reverse else page.before_elements
+    assert element.properties["line_type"] == "dashed"
+    assert len(element.object_paths) == 12
+
+
+def test_partial_ink_on_same_carrier_preserves_matching_fragments(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", _regular_dashes(12).encode())
+    after = _pdf(tmp_path / "after.pdf", _regular_dashes(3).encode())
+    page, = compare_pdfs(before, after).pages
+    assert sum(change.category == "unchanged" for change in page.changes) == 3
+
+
+def test_periodic_run_with_adjacent_unrelated_strokes(tmp_path):
+    content = _regular_dashes(12) + "92 60 m 108 60 l S\n110 60 m 126 60 l S\n"
+    before = _pdf(tmp_path / "before.pdf", content.encode())
+    after = _pdf(tmp_path / "after.pdf", _regular_dashes(12).encode())
+    page, = compare_pdfs(before, after).pages
+    dashed, = [item for item in page.before_elements if item.properties.get("line_type") == "dashed"]
+    assert len(dashed.object_paths) == 12
+    assert any(change.category == "unchanged" and change.before_id == dashed.id for change in page.changes)

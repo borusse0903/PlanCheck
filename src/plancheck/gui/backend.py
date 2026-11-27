@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import pikepdf
 import pypdfium2
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 
 from ..compare import ComparisonOptions
@@ -19,7 +19,7 @@ from ..pdf_export import (
 )
 from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
 
-from .picking import highlight_object
+from .picking import LineSelection, highlight_object
 
 PREVIEW_PIXEL_BUDGET = 3_200_000
 
@@ -66,19 +66,34 @@ def render_region(path, index, size, region, scale, *, grayscale=False, selected
     with _pdfium_lock, pypdfium2.PdfDocument(path) as document:
         page = document[index]
         try:
-            quad = highlight_object(page, selected) if selected else None
+            line = selected if isinstance(selected, LineSelection) else None
+            quad = highlight_object(page, selected) if selected and line is None else None
             bitmap = page.render(scale=scale, crop=crop)
             try:
                 pixels = bitmap.to_pil()
-                if grayscale and not selected:
+                if grayscale and (not selected or line is not None):
                     pixels = pixels.convert("L")
-                    return QImage(pixels.tobytes(), pixels.width, pixels.height, pixels.width,
-                                  QImage.Format.Format_Grayscale8).copy()
+                    if line is None:
+                        return QImage(pixels.tobytes(), pixels.width, pixels.height, pixels.width,
+                                      QImage.Format.Format_Grayscale8).copy()
                 pixels = pixels.convert("RGB")
                 image = QImage(
                     pixels.tobytes(), pixels.width, pixels.height, pixels.width * 3,
                     QImage.Format.Format_RGB888,
                 ).copy()
+                if line is not None:
+                    position = bitmap.get_posconv(page)
+                    painter = QPainter(image)
+                    pen = QPen(QColor("#e60000"), 2)
+                    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    painter.setPen(pen)
+                    for a, b in line.segments:
+                        start, end = QPointF(*position.to_bitmap(*a)), QPointF(*position.to_bitmap(*b))
+                        if start == end:
+                            painter.drawPoint(start)
+                        else:
+                            painter.drawLine(start, end)
+                    painter.end()
                 if quad:
                     position = bitmap.get_posconv(page)
                     polygon = QPolygonF([QPointF(*position.to_bitmap(*point)) for point in quad])

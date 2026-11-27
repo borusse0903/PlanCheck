@@ -11,6 +11,7 @@ from shapely.geometry import Point, box
 from shapely.strtree import STRtree
 
 from .extract import analyze_pdf
+from .line_patterns import corroborate_patterns, pattern_period, same_pattern, same_visible_carrier
 from .model import Document
 from .normalize import KINDS, Kind, ObjectPaths, Primitive, normalize_page
 
@@ -94,12 +95,14 @@ def _topology(geometry):
 
 def _same_geometry(left, right, tolerance, offset=(0.0, 0.0)):
     dx, dy = offset
+    old, new = left.primitive, right.primitive
+    if offset == (0.0, 0.0) and old.kind == "line" and same_visible_carrier(old, new, tolerance):
+        return True
     if any(
         abs(a + shift - b) > tolerance
         for a, b, shift in zip(left.bounds, right.bounds, (dx, dy, dx, dy))
     ):
         return False
-    old, new = left.primitive, right.primitive
     if old.quad:
         same_quad = all(
             dist((x + dx, y + dy), point) <= tolerance
@@ -159,6 +162,22 @@ def _match_change(category, i, j, old, new, offset, tolerance):
     left = old.primitive.properties
     right = new.primitive.properties
     properties = _changed_properties(left, right)
+    if "stroke_spans_mm" in properties and left.get("stroke_spans_mm") and right.get("stroke_spans_mm"):
+        a, b = left["stroke_spans_mm"], right["stroke_spans_mm"]
+        if len(a) == len(b) and all(
+            abs(end_a - end_b) <= tolerance and style_a == style_b
+            for (_, end_a, style_a), (_, end_b, style_b) in zip(a, b)
+        ):
+            properties = tuple(key for key in properties if key != "stroke_spans_mm")
+    if left.get("pattern_mm") and right.get("pattern_mm"):
+        ignored = {"dash_array_mm"}
+        if old.primitive.pattern_inferred or new.primitive.pattern_inferred:
+            ignored.add("dash_phase_mm")
+        if same_pattern(left, right):
+            ignored.add("pattern_mm")
+            if old.primitive.pattern_inferred != new.primitive.pattern_inferred:
+                ignored.add("line_cap")
+        properties = tuple(key for key in properties if key not in ignored)
     if old.primitive.kind == "dimension":
         old_stations = left["station_offsets_mm"]
         new_stations = right["station_offsets_mm"]
@@ -223,7 +242,7 @@ class _Matcher:
         # Prefer shape preservation over proximity to repeated short strokes.
         move_shape_tolerance = min(0.1 + 1e-6, tolerance)
         if stage == "unchanged":
-            radius = tolerance
+            radius = max(tolerance, pattern_period(old.primitive.properties))
         elif stage == "moved":
             radius = self.options.max_move_mm
         else:
@@ -540,13 +559,17 @@ def _compare_page(before, after, options):
     # Keep joining/flattening precise even with a wider matching tolerance.
     normalization_tolerance = min(options.tolerance_mm, 0.1)
     left, left_warnings = normalize_page(before, kinds, normalization_tolerance) if before else ([], [])
-    left_refs = _references(left)
     if before is not None and before is after:
+        left_refs = _references(left)
         right, right_warnings, right_refs = left, left_warnings, left_refs
         changes = tuple(Change("unchanged", i, i) for i in range(len(left)))
     else:
         right, right_warnings = normalize_page(after, kinds, normalization_tolerance) if after else ([], [])
-        right_refs = _references(right)
+        left, right = (
+            corroborate_patterns(left, right, options.tolerance_mm, options.max_move_mm),
+            corroborate_patterns(right, left, options.tolerance_mm, options.max_move_mm),
+        )
+        left_refs, right_refs = _references(left), _references(right)
         changes = _Matcher(left, right, options).compare()
     report = PageComparison(
         before.number if before else None, after.number if after else None,

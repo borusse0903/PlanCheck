@@ -1,4 +1,4 @@
-"""Build the portable, offline PlanCheck 0.4 release for Windows x64."""
+"""Build the portable, offline PlanCheck 0.5 release for Windows x64."""
 
 import argparse
 from base64 import b64decode
@@ -15,7 +15,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = "0.4"
+VERSION = "0.5"
 PYTHON = "3.13.17"
 PYTHON_DIGEST = "DmZ5KLtPGVc8bNiPZRM7LgeyQ6XHFvM1tWqma7nsb4IyglbSLDop4joCdqxcam14YhH+q1JIkK0eVmKRlsaynA=="
 PYTHON_URL = f"https://api.nuget.org/v3-flatcontainer/python/{PYTHON}/python.{PYTHON}.nupkg"
@@ -62,7 +62,7 @@ def install_packages(target, work, wheelhouse):
         "-r", str(HERE / "requirements-win-x64.txt"))
     wheel_dist = work / "plancheck-wheel"
     pip("wheel", "--no-deps", "-w", str(wheel_dist), str(ROOT))
-    wheel, = wheel_dist.glob("plancheck-0.4.0-*.whl")
+    wheel, = wheel_dist.glob("plancheck-0.5.0-*.whl")
     with ZipFile(wheel) as package:
         package.extractall(target)
     # PlanCheck uses Qt Widgets. QML resources include deep development paths

@@ -1,6 +1,6 @@
 """Vektorbasiertes Änderungsblatt aus Vergleich und neuer Originalseite."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import zip_longest
 from math import dist
 import os
@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from typing import Literal
 
 import pikepdf
+from shapely.geometry import LineString
 
 from .compare import ComparisonOptions, PageComparison, _analyze_pair, _compare_page
 from .dimensions import dimension_paints
@@ -102,6 +103,14 @@ def _stroke_width(item):
 
 
 def _draw_mark_outline(item, color, old, opposite=None):
+    spans = item.properties.get("stroke_spans_mm")
+    if spans:
+        commands = []
+        for start, end, style in spans:
+            points = (item.geometry.interpolate(start), item.geometry.interpolate(end))
+            section = replace(item, geometry=LineString(points), properties=dict(style))
+            commands.extend(_draw_mark_outline(section, color, old, opposite))
+        return commands
     width = _stroke_width(item)
     if old:
         # Keep an outer band visible when the revised stroke follows the same path.

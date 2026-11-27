@@ -1,8 +1,11 @@
 """PDFium hit testing in the coordinate system of the displayed page."""
 
 from ctypes import c_double, c_float, c_int
+from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 from math import hypot
+from pathlib import Path
 
 import pikepdf
 import pypdfium2 as pdfium
@@ -10,8 +13,11 @@ from pypdfium2 import raw
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QPainterPath, QPainterPathStroker, QPolygonF
 
-from ..extract import _clip_paths, _color, _mark_string, _pdfium_lock, _segments
+from shapely.geometry import LineString, Point
+
+from ..extract import analyze_pdf, _clip_paths, _color, _mark_string, _pdfium_lock, _segments
 from ..model import Affine
+from ..normalize import normalize_page, _sheet_transform
 from ..pdf_content import instruction
 from ..pdf_layers import read_layers
 
@@ -111,24 +117,51 @@ def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None):
             geometry.setFillRule(Qt.FillRule.WindingFill if fill.value == raw.FPDF_FILLMODE_WINDING
                                  else Qt.FillRule.OddEvenFill)
             if fill.value and geometry.contains(point):
-                return path, name
+                return path, name, False
             if stroke.value:
                 raw.FPDFPageObj_GetStrokeWidth(obj, width)
                 stroker = QPainterPathStroker()
                 stroker.setWidth(width.value * max(hypot(transform.a, transform.b),
                                                     hypot(transform.c, transform.d)) + 2 * tolerance)
                 if stroker.createStroke(geometry).contains(point):
-                    return path, name
+                    return path, name, True
         elif obj.type in (raw.FPDF_PAGEOBJ_TEXT, raw.FPDF_PAGEOBJ_IMAGE):
             if obj.type == raw.FPDF_PAGEOBJ_TEXT and raw.FPDFTextObj_GetTextRenderMode(obj) in (3, 7):
                 continue
             quad = QPolygonF([QPointF(*parent.apply(vertex)) for vertex in obj.get_quad_points()])
             if quad.containsPoint(point, Qt.FillRule.OddEvenFill):
-                return path, name
+                return path, name, False
     return None
 
 
+@dataclass(frozen=True)
+class LineSelection:
+    segments: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
+
+
+@lru_cache(maxsize=4)
+def _line_selections(source, index, modified, size):
+    page, = analyze_pdf(source, page_index=index).pages
+    sheet_to_pdf = _sheet_transform(page).inverse()
+    primitives, _ = normalize_page(page, frozenset({"line"}), .1)
+    selections = {}
+    for item in primitives:
+        if not item.pattern_inferred and len(item.object_paths) < 2:
+            continue
+        if item.pattern_inferred:
+            points = [point[0] for _, point in item.vector]
+            pieces = zip(points[::2], points[1::2])
+        else:
+            a, b = item.geometry.coords
+            pieces = ((a, b),)
+        selection = LineSelection(tuple((sheet_to_pdf.apply(a), sheet_to_pdf.apply(b)) for a, b in pieces))
+        for ref in item.object_paths:
+            selections.setdefault(ref, []).append(selection)
+    return selections
+
+
 def pick_element(source, index, position, tolerance):
+    source = Path(source)
     layers = {}
     tagged_source = source
     with pikepdf.open(source) as structure:
@@ -150,9 +183,24 @@ def pick_element(source, index, position, tolerance):
             if not raw.FPDF_DeviceToPage(page, 0, 0, steps, steps, 0,
                                          round(position[0] * steps), round(position[1] * steps), x, y):
                 return None
-            return _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers)
+            hit = _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers)
         finally:
             page.close()
+    if hit is None:
+        return None
+    path, layer, is_stroke = hit
+    if is_stroke:
+        stat = source.stat()
+        groups = _line_selections(source, index, stat.st_mtime_ns, stat.st_size).get(path, ())
+        if groups:
+            point = Point(x.value, y.value)
+            distances = [(min(LineString(segment).distance(point) for segment in group.segments), group)
+                         for group in groups]
+            distances.sort(key=lambda pair: pair[0])
+            distance, group = distances[0]
+            if distance <= tolerance and (len(distances) == 1 or distances[1][0] > distance + .01):
+                return group, layer
+    return path, layer
 
 
 def highlight_object(page, object_path):

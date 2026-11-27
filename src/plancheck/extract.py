@@ -254,7 +254,7 @@ def _walk(
 
 def analyze_pdf(
     source: str | Path, *, password: str | None = None, max_form_depth: int = 32,
-    image_digests: bool = False, include_clips: bool = True,
+    image_digests: bool = False, include_clips: bool = True, page_index: int | None = None,
 ) -> Document:
     """Analysiert alle Seiten in unrotierten PDF-Seitenkoordinaten."""
     if max_form_depth < 0:
@@ -267,7 +267,9 @@ def analyze_pdf(
         with _pdfium_lock, pdfium.PdfDocument(tagged or path, password=password) as document:
             if len(structure.pages) != len(document):
                 raise ValueError("pikepdf und PDFium erkennen unterschiedliche Seitenzahlen")
-            for index, structural_page in enumerate(structure.pages):
+            indices = range(len(structure.pages)) if page_index is None else (page_index,)
+            for index in indices:
+                structural_page = structure.pages[index]
                 unit = float(structural_page.obj.get("/UserUnit", 1))
                 if not isfinite(unit) or unit <= 0:
                     raise ValueError(f"Ungültige /UserUnit auf Seite {index + 1}")

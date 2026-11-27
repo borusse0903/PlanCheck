@@ -11,6 +11,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 
 from .dimensions import dimension_groups
+from .line_patterns import recognize_line_patterns
 from .model import Affine, Page, PathElement, Point, Style, TextElement
 
 Kind = Literal["line", "curve", "area", "text", "image", "hatch", "dimension"]
@@ -32,6 +33,11 @@ class Primitive:
     visible: BaseGeometry | None = None
     text_origin: Point | None = None
     layer_name: str | None = None
+    pattern_members: tuple["Primitive", ...] = ()
+
+    @property
+    def pattern_inferred(self):
+        return bool(self.pattern_members)
 
     @property
     def comparison_geometry(self) -> BaseGeometry:
@@ -365,6 +371,72 @@ def _merge_lines(lines, tolerance):
                 yield line
 
 
+def _join_continuous_lines(items):
+    """Join contiguous solid strokes while keeping their paint breakpoints."""
+    carriers = defaultdict(list)
+    for item in items:
+        if (item.kind != "line" or item.visible is not None or item.properties.get("line_type")
+                or item.properties.get("dash_array_mm") != () or item.geometry.length < .002):
+            yield item
+            continue
+        a, b = item.geometry.coords
+        along = int(abs(b[1] - a[1]) > abs(b[0] - a[0]))
+        if a[along] > b[along]:
+            a, b = b, a
+        length = dist(a, b)
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        key = along, item.layer_name, round(ux, 5), round(uy, 5), round((ux * a[1] - uy * a[0]) / .002)
+        carriers[key].append((a, b, item))
+
+    def stroke_key(properties):
+        return tuple(sorted(
+            (name, round(value, 6) if isinstance(value, float) else value)
+            for name, value in properties.items()
+        ))
+
+    def joined(chain):
+        if len(chain) == 1:
+            yield from chain[0][2]
+            return
+        a, b = chain[0][0], chain[-1][1]
+        if any(_point_segment_distance(point, a, b) > .002
+               for start, end, _ in chain for point in (start, end)):
+            yield from (item for _, _, members in chain for item in members)
+            return
+        spans = []
+        for start, end, members in chain:
+            properties = stroke_key(members[0].properties)
+            stop = dist(a, end)
+            if spans and spans[-1][2] == properties:
+                spans[-1] = (spans[-1][0], stop, properties)
+            else:
+                spans.append((dist(a, start), stop, properties))
+        refs = tuple(sorted({ref for _, _, members in chain for item in members for ref in item.object_paths}))
+        properties = chain[0][2][0].properties
+        if len(spans) > 1:
+            properties = {**properties, "stroke_spans_mm": tuple(
+                (round(start, 6), round(end, 6), style) for start, end, style in spans
+            )}
+        yield replace(chain[0][2][0], geometry=LineString((a, b)), properties=properties, object_paths=refs)
+
+    for (along, *_), segments in carriers.items():
+        chain = []
+        for a, b, item in sorted(segments, key=lambda row: (row[0][along], row[1][along])):
+            if chain:
+                start, end, members = chain[-1]
+                color = item.properties.get("stroke_rgba")
+                if (dist(start, a) <= .002 and dist(end, b) <= .002
+                        and stroke_key(item.properties) == stroke_key(members[0].properties) and color and color[-1] == 255):
+                    members.append(item)
+                    continue
+                if dist(end, a) > .002:
+                    yield from joined(chain)
+                    chain = []
+            chain.append((a, b, [item]))
+        if chain:
+            yield from joined(chain)
+
+
 def _curve_segments(curve):
     start = curve.vector[0][1][0]
     segments = []
@@ -550,5 +622,6 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
     result = [item for i, item in enumerate(result) if i not in grouped and item.kind in requested]
     if "dimension" in requested:
         result.extend(dimensions)
+    result = list(_join_continuous_lines(recognize_line_patterns(result)))
     result.sort(key=lambda item: (item.kind, item.comparison_geometry.bounds, item.object_paths))
     return result, warnings

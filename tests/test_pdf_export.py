@@ -456,3 +456,17 @@ def test_dimensions_default_keep_output_and_can_be_compared_or_hidden(tmp_path):
                       PdfExportOptions(hide_excluded={"line", "text"}))
     assert neighborhood(render(lines_hidden), 40, 60, (0, 0, 0))
     assert not neighborhood(render(lines_hidden), 40, 110, (0, 0, 0))
+
+
+def test_export_marks_contiguous_line_with_mixed_widths(tmp_path):
+    old = make_pdf(tmp_path / "old.pdf", b".5 w 25 40 m 60 40 l S 3 w 60 40 m 110 40 l S")
+    new = make_pdf(tmp_path / "new.pdf", b".5 w 25 50 m 60 50 l S 3 w 60 50 m 110 50 l S")
+    output = tmp_path / "result.pdf"
+    report = export_pdf_result(old, new, output, collect_comparisons=True)
+    assert report.marked_changes == 1 and report.uncertain_changes == 0
+    assert report.page_comparisons[0].changes[0].category == "moved"
+    rendered = render(output)
+    assert neighborhood(rendered, 40, 40, GOLD)
+    assert neighborhood(rendered, 40, 50, RED)
+    assert neighborhood(rendered, 90, 40, GOLD)
+    assert neighborhood(rendered, 90, 50, RED)

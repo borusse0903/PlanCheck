@@ -57,6 +57,60 @@ def click(widget):
     QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
 
 
+@pytest.mark.parametrize("width", [1000, 1440])
+def test_single_plan_fills_preview_area_without_widening_layers(app, window, width):
+    window.resize(width, window.height())
+    app.processEvents()
+    first, second = window.previews
+    left = first.geometry().left()
+    right = second.geometry().right()
+    layers = window.layers.geometry()
+
+    for mode, visible in enumerate((first, second), start=1):
+        window.display.setCurrentIndex(mode)
+        app.processEvents()
+        assert visible.isVisible()
+        assert window.layers.geometry() == layers
+        assert visible.geometry().left() == left
+        assert visible.geometry().right() == right
+
+
+@pytest.mark.parametrize("warnings", [(), ("Testhinweis",)])
+def test_uncertain_changes_stay_internal(app, window, monkeypatch, tmp_path, warnings):
+    from dataclasses import replace
+
+    import pikepdf
+    from plancheck.gui.backend import build_result
+
+    def build_with_warnings(*args, **kwargs):
+        report, sizes = build_result(*args, **kwargs)
+        assert report.uncertain_changes == 1
+        return replace(report, warnings=warnings), sizes
+
+    monkeypatch.setattr("plancheck.gui.app.build_result", build_with_warnings)
+    for index, content in enumerate((
+        b"100 100 m 120 100 l S",
+        b"100 94 m 120 94 l S 100 106 m 120 106 l S",
+    )):
+        path = tmp_path / f"plan-{index}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page()
+            page.Contents = pdf.make_stream(content)
+            pdf.save(path)
+        window.set_file(index, path)
+
+    wait(app, lambda: all(window.plans))
+    window.start_comparison()
+    wait(app, lambda: window.stack.currentIndex() == 1)
+    assert window.report.uncertain_changes == 1
+    assert window.mark_items == []
+    assert window.changes.title.text() == "Abweichungen (0)"
+    assert window.new_count.text() == "Hinzugekommen (0)"
+    assert window.old_count.text() == "Entfallen (0)"
+    assert window.status.text() == ("1 Hinweise zur Auswertung" if warnings else "")
+    assert window.status.toolTip() == "\n".join(warnings)
+
+
 def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch, tmp_path):
     a, b = (PAIR / f"aenderungen-{rev}.pdf" for rev in ("alt", "neu"))
     original = a.read_bytes(), b.read_bytes()
@@ -636,3 +690,41 @@ def test_pointer_selects_only_clicked_element_and_indicates_layer(app, window, t
     click_at(175, 140)
     wait(app, lambda: canvas.selected is None)
     assert window.element_selection is None
+
+@pytest.mark.parametrize("dotted", [False, True])
+def test_pointer_highlights_entire_patterned_line(app, window, tmp_path, dotted):
+    import pikepdf
+    from plancheck.gui.picking import LineSelection
+
+    source = tmp_path / "achse.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 160))
+        parts = ["1 J .5 w 168 65 m 168 105 l S"]
+        for i in range(9):
+            x = 20 + i * 12
+            length, second = (.2, 6) if dotted else (5, 8)
+            parts.extend((f"{x} 85 m {x + length} 85 l S",
+                          f"{x + second} 85 m {x + second + .2} 85 l S"))
+        page.Contents = pdf.make_stream("\n".join(parts).encode())
+        pdf.save(source)
+    window.set_file(0, source)
+    canvas = window.previews[0].canvas
+    wait(app, lambda: canvas.image is not None)
+    original = canvas.image
+    rect = canvas._rect()
+    pos = QPoint(round(rect.x() + (26 if dotted else 28) * rect.width() / 200),
+                 round(rect.y() + 75 * rect.height() / 160))
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=pos)
+    wait(app, lambda: isinstance(canvas.selected, LineSelection) and canvas.image != original)
+    assert len(canvas.selected.segments) == 18
+    colors = canvas.image
+    left, top, width, height = canvas.image_region
+
+    def color_at(x, y):
+        return colors.pixelColor(round((x - left) * colors.width() / width),
+                                 round((160 - y - top) * colors.height() / height))
+
+    for x in (20, 116):
+        assert color_at(x, 85).red() > 200 and color_at(x, 85).green() < 30
+    assert color_at(168, 85).red() < 80
+    assert color_at(30, 85).red() > 230 and color_at(30, 85).green() > 230

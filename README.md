@@ -159,6 +159,25 @@ berechnet die Fingerabdrücke automatisch, wenn Bilder eingeschlossen sind.
   Stil oder Reihenfolge entscheiden solche Konflikte nicht. Verschiebungen und
   Formänderungen sind geometrische Heuristiken, auch wenn die Zuordnung in
   ihrer Suchstufe eindeutig ist.
+- Durchgezogene, kollinear anschließende Striche auf derselben PDF-Ebene
+  werden auch bei verschiedenen Strichstärken zu einer Linie verbunden.
+  Die jeweiligen Stricheigenschaften werden abschnittsweise verglichen und
+  für die Vektormarkierungen verwendet. Getrennte, geklippte und
+  überlappende Striche mit unterschiedlichen Eigenschaften bleiben separat.
+- Gerade gestrichelte Linien, Punktlinien und Strichpunktlinien können als
+  zusammenhängende Linien verglichen werden. PlanCheck wertet einfache
+  PDF-Strichmuster direkt aus. Bei getrennten horizontalen oder vertikalen
+  Strichen prüft es Layer, Farbe, Linienstärke, Linienkappe und eine
+  wiederkehrende Folge. Eine längere Lücke unterbricht die Folge. Im Vergleich
+  bleiben Gruppen mit passendem Musterträger im anderen Plan erhalten. Eine
+  regelmäßige Folge ab acht sichtbaren Strichen kann auch ohne Gegenstück
+  als Linie bestehen bleiben. Zeigt der andere Plan auf demselben Layer nahe
+  dem Träger passende Einzelstriche, werden die Fragmente weiter einzeln
+  verglichen. Quellobjekte bleiben für den
+  Vektor-PDF-Export referenziert. Ein kleiner Versatz entlang desselben
+  Trägers kann bei rekonstruierten Enden als geänderter Musterursprung
+  erscheinen. Komplexe Muster, schräge zerlegte Linien und einzelne
+  gefüllte Punktsymbole werden vorerst weiter als Einzelgeometrie behandelt.
 - Die Vorschlagsuche nutzt pro Elementtyp einen räumlichen Shapely-STRtree für
   die rechte Revision. Teurere Geometrievergleiche finden nur unter räumlich
   passenden Kandidaten statt. Shapely liefert außerdem Polygonoperationen und
@@ -318,7 +337,7 @@ und rendert die Ergebnis-PDFs erneut. Echte CAD-Paare können lokal in die
 Der [technische Qualitätsbericht](docs/qualitaetsbericht.md) enthält die
 Trefferauswertung, Performancewerte, Grenzen und Reproduktionsbefehle.
 
-## Desktop-Oberfläche PlanCheck 0.4
+## Desktop-Oberfläche PlanCheck 0.5
 
 ```powershell
 py -3.12 -m pip install -e ".[gui,test]"
@@ -331,4 +350,4 @@ den Abgleich mit den Vorlagen sowie die geprüften Plattformen.
 ## Portabler Windows-Build
 
 Der [Windows-Build-Leitfaden](docs/windows-build.md) beschreibt die
-verpackte Version PlanCheck 0.4, den reproduzierbaren Build und den Probelauf.
+verpackte Version PlanCheck 0.5, den reproduzierbaren Build und den Probelauf.

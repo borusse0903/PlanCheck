@@ -1,4 +1,4 @@
-# PlanCheck 0.4 – Desktop-Oberfläche
+# PlanCheck 0.5 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 
@@ -17,7 +17,7 @@ und Shiboken. Die bisherige PlanCheck-Kommandozeile bleibt separat nutzbar.
 | --- | --- |
 | Fensterrahmen | Die Titelleiste verwendet denselben dunklen Farbverlauf wie die Kopfzeilen von Plan A, Plan B und Layer. Sie enthält die rotweiße Wortmarke und die Fensterknöpfe. Unten links öffnet das bereitgestellte PlanCheck-Originalsymbol das Startmenü. |
 | Planauswahl | Dateifelder, Tausch und der rote Vergleichsknopf liegen oberhalb der beiden Planvorschauen. Die Einstellungen sind im Startmenü erreichbar. Die Layer-Leiste zeigt die in den PDFs benannten Ebenen (OCGs) nach Namen zusammengefasst. Auge, Kästchen und Papierkorb wirken auf diese Ebenen. |
-| Ergebnis | Zusammengeführter Plan links, Abweichungen mit Farbfeld und Sprungziel rechts, Sichtbarkeitsschalter unten. Bei Verschiebungen und Änderungen gibt es je einen Eintrag für die alte und die neue Darstellung. Unsichere Zuordnungen erscheinen grau in der Liste und bleiben im PDF ohne farbige Markierung. |
+| Ergebnis | Zusammengeführter Plan links, Abweichungen mit Farbfeld und Sprungziel rechts, Sichtbarkeitsschalter unten. Die Ansicht zeigt „Hinzugekommen“ und „Entfallen“. Bei bestätigten Verschiebungen und Änderungen gibt es je einen Eintrag für die alte und die neue Darstellung. Unsichere Zuordnungen bleiben intern. |
 | Farben und Typografie | Die Bedienelemente verwenden die Rot-, Anthrazit- und Grauabstufungen der Vorlagen. Änderungsmarkierungen verwenden die Engine-Vorgaben `#D32F2F` und `#FFC000`. Die Oberfläche bevorzugt Segoe UI. Die Linux-Aufnahmen verwenden die vor Ort verfügbare Ersatzschrift. |
 | Dialoge und Skalierung | Die Referenzen enthalten keinen geöffneten Dialog. Der Einstellungsdialog verwendet dieselbe Typografie und Farbpalette. Datei- und Farbauswahl verwenden Qt-Dialoge mit plattformabhängiger Darstellung. Bei geringer Fensterbreite werden Fußleistenbeschriftungen gekürzt oder ausgeblendet. Blattnavigation erscheint bei mehrseitigen PDFs. |
 
@@ -59,7 +59,9 @@ PDF-Verläufe können ihre Originalfarbe behalten.
 Im **Pfeilmodus** wählt ein Klick das vorderste getroffene Element in Plan A
 oder Plan B. Linien und Texte werden rot gezeichnet, Bilder erhalten eine
 rote Flächenmarkierung. Die Layerliste scrollt zur passenden Zeile und zeigt
-dort ein rotes Auge ohne Pupille. Ein Klick auf eine freie Stelle hebt die
+dort ein rotes Auge ohne Pupille. Bei erkannten Musterlinien markiert ein Klick auf einen einzelnen Strich
+die gesamte Linie mit ihren sichtbaren Strichen und Punkten. Solche Linien
+bleiben im Elementtyp **Linien**. Ein Klick auf eine freie Stelle hebt die
 Auswahl auf. Die Auswahl gilt nur für die Vorschau. Text und Bilder werden
 über ihre Objektumrisse getroffen. PDF-Anmerkungen und komplexe kombinierte
 Ebenenregeln sind bei der Einzelauswahl nur eingeschränkt unterstützt.

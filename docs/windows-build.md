@@ -1,6 +1,6 @@
-# PlanCheck 0.4 für Windows x64
+# PlanCheck 0.5 für Windows x64
 
-Die erste Testversion ist ein portables ZIP. Nach vollständigem Entpacken
+Die Testversion ist ein portables ZIP. Nach vollständigem Entpacken
 startet `PlanCheck.exe` die Anwendung mit der mitgelieferten Python-Laufzeit.
 Der Ordner `Beispiele` enthält ein synthetisches Planpaar. Das Programm ist
 unsigniert. Die separate SHA-256-Datei ermöglicht die Prüfung der ZIP-Datei.
@@ -30,7 +30,7 @@ Nach dem Entpacken lässt sich der integrierte Probelauf vom Repository aus
 mit der Python-Laufzeit der Windows-Ausgabe starten.
 
 ```powershell
-$build = "C:\Test\PlanCheck-0.4-windows-x64-portabel"
+$build = "C:\Test\PlanCheck-0.5-windows-x64-portabel"
 & "$build\runtime\python.exe" -I -B tools\windows\smoke.py "$build"
 ```
 

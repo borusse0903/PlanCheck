@@ -34,7 +34,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.4")
+        self.setWindowTitle("PlanCheck 0.5")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -145,6 +145,11 @@ class Window(QMainWindow):
         body = QHBoxLayout()
         body.setContentsMargins(8, 16, 8, 19)
         body.setSpacing(12)
+        preview_area = QWidget()
+        preview_row = QHBoxLayout(preview_area)
+        preview_row.setContentsMargins(0, 0, 0, 0)
+        preview_row.setSpacing(body.spacing())
+        body.addWidget(preview_area, 10)
         self.previews = [shadow(Preview(self.jobs, title)) for title in TITLES]
         for index, preview in enumerate(self.previews):
             preview.canvas.setObjectName(f"preview{'A' if index == 0 else 'B'}")
@@ -152,7 +157,9 @@ class Window(QMainWindow):
             preview.canvas.changed.connect(self._clear_stale_element_selection)
             preview.canvas.picked.connect(partial(self._pick_plan_element, index))
             preview.canvas.failed.connect(self._preview_error)
-            body.addWidget(preview, 5)
+            preview_row.addWidget(preview, 1)
+        # Preserve the two-pane minimum when one preview is hidden.
+        preview_area.setMinimumWidth(preview_row.minimumSize().width())
         self.layer_master_eye = theme.button("eye-off", role="plain", color=theme.LAYER_MASTER_RED)
         self.layer_master_eye.setObjectName("layerMasterEye")
         self.layer_master_eye.setFixedSize(28, 28)
@@ -223,7 +230,7 @@ class Window(QMainWindow):
             self.choose_file(0)
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.4\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.5\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -349,7 +356,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.4", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.5", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -791,13 +798,11 @@ class Window(QMainWindow):
             self._build_change_list()
             self._show_screen(True)
             self._update_actions()
-            message = f"{self.report.uncertain_changes} unsichere Zuordnungen" if self.report.uncertain_changes else ""
             if self.report.warnings:
-                notes = "\n".join(self.report.warnings)
                 self._set_status(f"{len(self.report.warnings)} Hinweise zur Auswertung")
-                self.status.setToolTip("\n".join(filter(None, (message, notes))))
+                self.status.setToolTip("\n".join(self.report.warnings))
             else:
-                self._set_status(message)
+                self._set_status()
 
         self.jobs.start(partial(build_result, *self.result_inputs, path, self.result_prefs, layers=self.result_layers),
                         ready, priority=2)
@@ -807,12 +812,7 @@ class Window(QMainWindow):
         self.active_change = 1
         for number, page in enumerate(self.report.page_comparisons):
             for change in page.changes:
-                if change.category == "unchanged":
-                    continue
-                if change.category == "uncertain":
-                    if change.before_id is not None:
-                        self.mark_items.append(("uncertain", number, page.before_elements[change.before_id].bounds_mm,
-                                                "unsicher"))
+                if change.category in {"unchanged", "uncertain"}:
                     continue
                 description = CHANGE_LABELS.get(change.category)
                 if change.after_id is not None:
@@ -821,7 +821,7 @@ class Window(QMainWindow):
                 if change.before_id is not None:
                     self.mark_items.append(("old", number, page.before_elements[change.before_id].bounds_mm,
                                             f"{description}, alt" if description else "entfallen"))
-        self.mark_items.sort(key=lambda row: {"new": 0, "old": 1, "uncertain": 2}[row[0]])
+        self.mark_items.sort(key=lambda row: row[0])
         self.changes.title.setText(f"Abweichungen ({len(self.mark_items)})")
         self.new_count.setText(f"Hinzugekommen ({sum(row[0] == 'new' for row in self.mark_items)})")
         self.old_count.setText(f"Entfallen ({sum(row[0] == 'old' for row in self.mark_items)})")
@@ -835,8 +835,7 @@ class Window(QMainWindow):
             row = self.changes.add(height=49)
             row.parentWidget().setProperty("selected", index == self.active_change)
             row.parentWidget().setObjectName(f"changeRow{index}")
-            row.addWidget(swatch({"new": self.result_prefs.new_color, "old": self.result_prefs.old_color,
-                                   "uncertain": "#82909e"}[kind]))
+            row.addWidget(swatch(self.result_prefs.new_color if kind == "new" else self.result_prefs.old_color))
             row.addWidget(tag(f"Änderung {index}", "strong"), 1)
             label = QLabel(f"({description})")
             row.addWidget(label)
@@ -998,7 +997,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.4")
+    app.setApplicationVersion("0.5")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()
