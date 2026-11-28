@@ -19,7 +19,7 @@ from ..pdf_export import (
 )
 from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
 
-from .picking import LineSelection, highlight_object
+from .picking import ObjectGroupSelection, LineSelection, highlight_object
 
 PREVIEW_PIXEL_BUDGET = 3_200_000
 
@@ -67,7 +67,12 @@ def render_region(path, index, size, region, scale, *, grayscale=False, selected
         page = document[index]
         try:
             line = selected if isinstance(selected, LineSelection) else None
-            quad = highlight_object(page, selected) if selected and line is None else None
+            quad = None
+            if isinstance(selected, ObjectGroupSelection):
+                for ref in selected.object_paths:
+                    highlight_object(page, ref)
+            elif selected and line is None:
+                quad = highlight_object(page, selected)
             bitmap = page.render(scale=scale, crop=crop)
             try:
                 pixels = bitmap.to_pil()

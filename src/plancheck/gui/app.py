@@ -34,7 +34,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.5")
+        self.setWindowTitle("PlanCheck 0.6")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -230,7 +230,7 @@ class Window(QMainWindow):
             self.choose_file(0)
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.5\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.6\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -356,7 +356,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.5", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.6", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -816,16 +816,24 @@ class Window(QMainWindow):
                     continue
                 description = CHANGE_LABELS.get(change.category)
                 if change.after_id is not None:
-                    self.mark_items.append(("new", number, page.after_elements[change.after_id].bounds_mm,
-                                            f"{description}, neu" if description else "neu"))
+                    self._add_change_marks("new", number, page.after_elements[change.after_id].bounds_mm,
+                                           change.after_sections_mm, f"{description}, neu" if description else "neu")
                 if change.before_id is not None:
-                    self.mark_items.append(("old", number, page.before_elements[change.before_id].bounds_mm,
-                                            f"{description}, alt" if description else "entfallen"))
+                    self._add_change_marks("old", number, page.before_elements[change.before_id].bounds_mm,
+                                           change.before_sections_mm, f"{description}, alt" if description else "entfallen")
         self.mark_items.sort(key=lambda row: row[0])
         self.changes.title.setText(f"Abweichungen ({len(self.mark_items)})")
         self.new_count.setText(f"Hinzugekommen ({sum(row[0] == 'new' for row in self.mark_items)})")
         self.old_count.setText(f"Entfallen ({sum(row[0] == 'old' for row in self.mark_items)})")
         self._change_rows()
+
+    def _add_change_marks(self, kind, page, bounds, sections, description):
+        if sections is None:
+            self.mark_items.append((kind, page, bounds, description))
+            return
+        for (x0, y0), (x1, y1) in sections:
+            bounds = min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+            self.mark_items.append((kind, page, bounds, description))
 
     def _change_rows(self):
         self.changes.clear()
@@ -997,7 +1005,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.5")
+    app.setApplicationVersion("0.6")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

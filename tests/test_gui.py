@@ -111,6 +111,104 @@ def test_uncertain_changes_stay_internal(app, window, monkeypatch, tmp_path, war
     assert window.status.toolTip() == "\n".join(warnings)
 
 
+def test_picking_one_chord_highlights_circle_without_leader(app, tmp_path):
+    from math import cos, sin, tau
+
+    import pikepdf
+    from plancheck.gui.picking import LineSelection, pick_element
+
+    points = [(50 + 20 * cos(tau * i / 16), 50 + 20 * sin(tau * i / 16)) for i in range(16)]
+    strokes = "".join(f"{a} {b} m {c} {d} l S\n"
+                      for (a, b), (c, d) in zip(points, points[1:] + points[:1]))
+    path = tmp_path / "circle.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(f".7 w\n{strokes}15 50 m 30 50 l S".encode())
+        pdf.save(path)
+    a, b = points[:2]
+    x, y = ((a[axis] + b[axis]) / 2 for axis in (0, 1))
+    selection, _ = pick_element(path, 0, (x / 100, 1 - y / 100), .3)
+    assert isinstance(selection, LineSelection)
+    assert len(selection.segments) == 16
+    image = render_region(path, 0, PageSize(100, 100, 1), (0, 0, 100, 100), 4, selected=selection)
+    assert image.pixelColor(50 * 4, 70 * 4).name() == "#e60000"
+    assert image.pixelColor(20 * 4, 50 * 4).name() == "#000000"
+
+
+def test_picking_round_dot_selects_framed_hatch(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import ObjectGroupSelection, pick_element
+
+    path = tmp_path / "dots.pdf"
+    dots = "".join(f"{x} {y} m {x} {y} l S\n" for y in (20, 25) for x in range(22, 48, 5))
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(
+            f"1 w 20 20 30 10 re S q 20 20 30 10 re W n .4 w 1 J\n{dots}Q".encode()
+        )
+        pdf.save(path)
+    selected, _ = pick_element(path, 0, (.32, .75), .2)
+    assert isinstance(selected, ObjectGroupSelection)
+    assert len(selected.object_paths) == 12
+
+
+def test_picking_dimension_marks_its_members_without_parallel_chain(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import ObjectGroupSelection, pick_element
+
+    path = tmp_path / "dimensions.pdf"
+    commands = ["0.8 w"]
+    for y in (60, 76):
+        for a, b in ((25, 61), (61, 97)):
+            commands.append(f"{a} {y} m {b} {y} l S")
+            commands.append(f"BT /F 6 Tf {a + 12} {y + 2} Td (3,60) Tj ET")
+        for x in (25, 61, 97):
+            commands += [f"{x} {y - 3} m {x} {y + 4} l S",
+                         f"{x - 2} {y - 2} m {x + 2} {y + 2} l S"]
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(160, 120))
+        page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F=pikepdf.Dictionary(
+            Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Courier,
+        )))
+        page.Contents = pdf.make_stream("\n".join(commands).encode())
+        pdf.save(path)
+
+    def select(x, y):
+        return pick_element(path, 0, (x / 160, 1 - y / 120), .4)[0]
+
+    selected = select(45, 60)
+    neighbor = select(45, 76)
+    assert isinstance(selected, ObjectGroupSelection)
+    assert isinstance(neighbor, ObjectGroupSelection)
+    assert len(selected.object_paths) == 10
+    assert selected == select(82, 60) == select(25, 59) == select(39, 64)
+    assert set(selected.object_paths).isdisjoint(neighbor.object_paths)
+    image = render_region(path, 0, PageSize(160, 120, 1), (0, 0, 160, 120), 4, selected=selected)
+    assert image.pixelColor(82 * 4, 60 * 4).name() == "#e60000"
+    assert image.pixelColor(82 * 4, 44 * 4).name() == "#000000"
+
+
+def test_result_list_focuses_only_extended_line_end(app, window, tmp_path):
+    import pikepdf
+
+    for index, end in enumerate((55, 125)):
+        path = tmp_path / f"plan-{index}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page()
+            page.Contents = pdf.make_stream(f"30 70 m {end} 70 l S".encode())
+            pdf.save(path)
+        window.set_file(index, path)
+
+    wait(app, lambda: all(window.plans))
+    window.start_comparison()
+    wait(app, lambda: window.stack.currentIndex() == 1)
+    (kind, page, bounds, _), = window.mark_items
+    assert (kind, page) == ("new", 0)
+    assert bounds == pytest.approx(tuple(point * 25.4 / 72 for point in (55, 70, 125, 70)))
+    assert window.new_count.text() == "Hinzugekommen (1)"
+    assert window.old_count.text() == "Entfallen (0)"
+
+
 def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch, tmp_path):
     a, b = (PAIR / f"aenderungen-{rev}.pdf" for rev in ("alt", "neu"))
     original = a.read_bytes(), b.read_bytes()

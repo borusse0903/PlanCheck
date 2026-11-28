@@ -13,10 +13,9 @@ import pikepdf
 from shapely.geometry import LineString
 
 from .compare import ComparisonOptions, PageComparison, _analyze_pair, _compare_page
-from .dimensions import dimension_paints
 from .extract import analyze_pdf
 from .normalize import KINDS, Kind, _sheet_transform
-from .pdf_assets import read_assets
+from .pdf_assets import grouped_paints, read_assets
 from .pdf_content import ContentEditor
 
 DEFAULT_NEW_COLOR = "#D32F2F"
@@ -117,7 +116,7 @@ def _draw_mark_outline(item, color, old, opposite=None):
         width = max(width, _stroke_width(opposite) if opposite else width) + 0.65
     path = _vector(item)
     commands = ["q", _command("RG", *color), _command("w", width)]
-    if item.kind in {"line", "curve"}:
+    if item.kind in {"line", "curve"} or (item.kind == "hatch" and item.fill_rule is None):
         props = item.properties
         commands += [_command("J", props.get("line_cap") or 0), _command("j", props.get("line_join") or 0)]
         dash = props.get("dash_array_mm")
@@ -189,6 +188,29 @@ def _clip_commands(clips):
     return commands
 
 
+def _end_section_clip(item, sections):
+    # Clip the original stroke so dash phase, individual marks and stroke
+    # spans survive. Leave room for the cap only at the line's outer ends.
+    a, b = item.geometry.coords
+    width = max([_stroke_width(item), *(
+        dict(style).get("stroke_width_mm") or 0
+        for _, _, style in item.properties.get("stroke_spans_mm", ())
+    )]) + 1
+    commands = []
+    for p, q in sections:
+        ux, uy = ((q[0] - p[0]) / dist(p, q), (q[1] - p[1]) / dist(p, q))
+        start = width if dist(p, a) < 1e-6 else 0
+        end = width if dist(q, b) < 1e-6 else 0
+        points = (
+            (p[0] - start * ux - width * uy, p[1] - start * uy + width * ux),
+            (q[0] + end * ux - width * uy, q[1] + end * uy + width * ux),
+            (q[0] + end * ux + width * uy, q[1] + end * uy - width * ux),
+            (p[0] - start * ux + width * uy, p[1] - start * uy - width * ux),
+        )
+        commands.extend([_command("m", *points[0]), *(_command("l", *point) for point in points[1:]), "h"])
+    return [*commands, "W", "n"]
+
+
 def _append_overlay(pdf, page, page_model, index, marks, old_assets, new_assets, options, warnings):
     if not marks:
         return
@@ -207,14 +229,20 @@ def _append_overlay(pdf, page, page_model, index, marks, old_assets, new_assets,
     )
     content = []
     prepared = []
-    for old, item, opposite, replay_old in marks:
+    for old, item, opposite, replay_old, sections in marks:
         assets = old_assets if old else new_assets
-        variants = {assets.clips.get((index, ref), ()) for ref in item.object_paths}
+        # Inferred hatch vectors already consist of visible, clipped strokes.
+        variants = {()} if (item.kind == "hatch" and item.fill_rule is None) else {
+            assets.clips.get((index, ref), ()) for ref in item.object_paths
+        }
         if len(variants) == 1:
             clip = _clip_commands(next(iter(variants)))
         else:
             warnings.append(f"Seite {index + 1}: Verbundene Linie mit unterschiedlichen Clip-Pfaden")
             clip = []
+        if sections is not None:
+            clip.extend(_end_section_clip(item, sections))
+            opposite = None
         prepared.append((old, item, opposite, replay_old, clip))
 
     for old, item, _, replay_old, clip in prepared:
@@ -231,7 +259,7 @@ def _append_overlay(pdf, page, page_model, index, marks, old_assets, new_assets,
 
     # Paint filled highlights first and every outline later, including old outlines.
     for old, item, _, _, clip in prepared:
-        if item.kind in {"area", "hatch"}:
+        if item.fill_rule and item.kind in {"area", "hatch"}:
             color = old_color if old else new_color
             content += ["q", *clip, _command("rg", *color), "/PCTint gs", *_vector(item),
                         "f*" if item.fill_rule == "evenodd" else "f", "Q"]
@@ -308,17 +336,17 @@ def export_pdf_result(
                 continue
             old = old_primitives[change.before_id] if change.category in _OLD else None
             new = new_primitives[change.after_id] if change.category in _NEW else None
-            show_old = old is not None and options.show_old_marks
-            show_new = new is not None and options.show_new_marks
+            show_old = old is not None and change.before_sections_mm != () and options.show_old_marks
+            show_new = new is not None and change.after_sections_mm != () and options.show_new_marks
             marked += int(show_old or show_new)
             if show_old:
                 replay = _replay_old(old, new)
-                old_marks.append((True, old, new, replay))
+                old_marks.append((True, old, new, replay, change.before_sections_mm))
                 old_requests.setdefault(index, set()).update(old.object_paths)
                 if replay and old.kind == "image":
                     image_requests.setdefault(index, set()).add(old.object_paths[0])
             if show_new:
-                new_marks.append((False, new, old, False))
+                new_marks.append((False, new, old, False, change.after_sections_mm))
                 new_requests.setdefault(index, set()).update(new.object_paths)
         warnings.extend(f"Seite {index + 1}, Alt: {value}" for value in report.before_warnings)
         warnings.extend(f"Seite {index + 1}, Neu: {value}" for value in report.after_warnings)
@@ -329,16 +357,21 @@ def export_pdf_result(
     with pikepdf.open(base) as output, pikepdf.open(before) as old_pdf:
         editor = ContentEditor(output, options.plan_mode, options.hide_excluded)
         paints = {}
-        if {"dimension", "line", "text"} & options.hide_excluded:
+        grouped_kinds = frozenset(
+            kind for kind, affected in (("dimension", {"dimension", "line", "text"}), ("hatch", {"hatch", "line"}),
+                                        ("curve", {"line", "curve"}))
+            if affected & options.hide_excluded
+        )
+        if grouped_kinds:
             output_document = new_document if base == after else analyze_pdf(base)
-            paints = dimension_paints(output, output_document)
+            paints = grouped_paints(output, output_document, grouped_kinds)
         new_count = len(output.pages)
         if new_count != len(new_document.pages):
             raise ValueError("Die Ausgabegrundlage hat eine andere Seitenanzahl als Plan B.")
         for index, (model, marks) in enumerate(jobs):
             if index < new_count:
                 page = output.pages[index]
-                editor.rewrite_page(page, paints.get(index, frozenset()))
+                editor.rewrite_page(page, paints.get(index))
             else:
                 page = _blank_from_old(output, old_pdf.pages[index])
             _append_overlay(output, page, model, index, marks, old_assets, new_assets, options, warnings)

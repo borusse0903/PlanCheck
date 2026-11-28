@@ -91,7 +91,8 @@ def test_change_colors_and_coincident_layers(tmp_path):
     assert (before.read_bytes(), after.read_bytes()) == source_bytes
     image = render(output)
     for x, y, color in (
-        (20, 20, (0, 0, 0)), (20, 45, GOLD), (20, 50, RED), (20, 70, RED),
+        (20, 20, (0, 0, 0)), (20, 45, GOLD), (20, 50, RED),
+        (20, 70, (0, 0, 0)), (45.5, 70, RED),
         (20, 95, RED), (20, 96.5, GOLD), (20, 120, GOLD), (20, 145, RED),
         (100, 58, RED), (100, 57, GOLD),
     ):
@@ -101,6 +102,132 @@ def test_change_colors_and_coincident_layers(tmp_path):
             obj.get("/Subtype") == pikepdf.Name.Image
             for obj in pdf.objects if isinstance(obj, pikepdf.Stream)
         )
+
+
+@pytest.mark.parametrize(("old_line", "new_line", "old_marks", "new_marks"), [
+    ((30, 55), (30, 125), (), (100,)),
+    ((125, 30), (55, 30), (100,), ()),
+    ((10, 65), (20, 130), (15,), (100,)),
+    ((30, 55), (10, 125), (), (20, 100)),
+])
+def test_only_changed_line_ends_are_marked(tmp_path, old_line, new_line, old_marks, new_marks):
+    def line(path, points):
+        start, end = points
+        return make_pdf(path, f"0 0 1 RG 2 w {start} 70 m {end} 70 l S".encode())
+
+    before = line(tmp_path / "before.pdf", old_line)
+    after = line(tmp_path / "after.pdf", new_line)
+    output = tmp_path / "out.pdf"
+    report = export_pdf_result(before, after, output, collect_comparisons=True)
+    change, = report.page_comparisons[0].changes
+    assert change.category == "geometry_changed"
+    assert len(change.before_sections_mm) == len(old_marks)
+    assert len(change.after_sections_mm) == len(new_marks)
+    image = render(output)
+    assert neighborhood(image, 40, 70, (0, 0, 255))
+    assert not neighborhood(image, 40, 70, RED)
+    assert not neighborhood(image, 40, 70, GOLD)
+    assert all(neighborhood(image, x, 70, GOLD) for x in old_marks)
+    assert all(neighborhood(image, x, 70, RED) for x in new_marks)
+
+
+def test_shortening_dashed_line_keeps_phase_and_respects_filters(tmp_path):
+    before = make_pdf(tmp_path / "before.pdf", b"[5 5] 0 d 2 w 110 60 m 10 60 l S")
+    after = make_pdf(tmp_path / "after.pdf", b"[5 5] 0 d 2 w 50 60 m 10 60 l S")
+    output = tmp_path / "out.pdf"
+    export_pdf_result(before, after, output, options=PdfExportOptions(show_new_marks=False))
+    image = render(output)
+    assert neighborhood(image, 62, 60, WHITE, width=1)
+    assert neighborhood(image, 68, 60, GOLD, width=1)
+    assert not neighborhood(image, 38, 60, GOLD)
+    report = export_pdf_result(before, after, output, options=PdfExportOptions(show_old_marks=False))
+    assert report.marked_changes == 0
+    assert not neighborhood(render(output), 68, 60, GOLD)
+
+
+def test_only_visible_line_extension_is_marked(tmp_path):
+    before = make_pdf(tmp_path / "before.pdf", b"q 10 40 45 40 re W n 2 w 20 60 m 150 60 l S Q")
+    after = make_pdf(tmp_path / "after.pdf", b"q 10 40 85 40 re W n 2 w 20 60 m 150 60 l S Q")
+    output = tmp_path / "out.pdf"
+    export_pdf_result(before, after, output)
+    image = render(output)
+    assert neighborhood(image, 40, 60, (0, 0, 0))
+    assert not neighborhood(image, 40, 60, RED)
+    assert neighborhood(image, 80, 60, RED)
+    assert neighborhood(image, 100, 60, WHITE)
+
+
+def test_circle_chords_follow_curve_filter(tmp_path):
+    from math import cos, sin, tau
+
+    points = [(50 + 20 * cos(tau * i / 16), 50 + 20 * sin(tau * i / 16)) for i in range(16)]
+    strokes = "".join(f"{a} {b} m {c} {d} l S\n"
+                      for (a, b), (c, d) in zip(points, points[1:] + points[:1]))
+    path = make_pdf(tmp_path / "circle.pdf", f"1 w\n{strokes}15 50 m 30 50 l S".encode())
+    page, = analyze_pdf(path).pages
+    items, _ = normalize_page(page, frozenset({"line", "curve"}), .1)
+    circle, leader = items
+    assert circle.kind == "curve" and circle.properties["circle"]
+    assert len(circle.object_paths) == 16 and leader.kind == "line"
+    output = tmp_path / "out.pdf"
+    export_pdf_result(path, path, output, ComparisonOptions(exclude={"curve"}),
+                      PdfExportOptions(hide_excluded={"curve"}))
+    image = render(output)
+    assert neighborhood(image, 50, 70, WHITE, width=1)
+    assert neighborhood(image, 20, 50, (0, 0, 0), width=1)
+
+
+def test_four_bezier_arcs_form_one_circle(tmp_path):
+    source = make_pdf(tmp_path / "arcs.pdf", b"""
+        70 50 m 70 61.0457 61.0457 70 50 70 c S
+        30 50 m 30 61.0457 38.9543 70 50 70 c S
+        30 50 m 30 38.9543 38.9543 30 50 30 c S
+        50 30 m 61.0457 30 70 38.9543 70 50 c S
+    """)
+    page, = analyze_pdf(source).pages
+    items, _ = normalize_page(page, frozenset({"curve"}), .1)
+    circle, = items
+    assert circle.properties["circle"]
+    assert len(circle.object_paths) == 4
+    assert sum(op == "c" for op, _ in circle.vector) == 4
+
+
+def test_framed_diagonal_hatch_and_unclipped_internal_stroke(tmp_path):
+    frame = b"1 w 20 60 30 10 re S\n"
+    diagonals = "".join(f"{x} 55 m {x+20} 75 l S\n" for x in range(10, 40, 5))
+    content = frame + (f".4 w q 20 60 30 10 re W n\n{diagonals}Q\n"
+                       "41 64 m 47 64 l S\n70 60 30 10 re S").encode()
+    source = make_pdf(tmp_path / "legend.pdf", content)
+    page, = analyze_pdf(source).pages
+    groups, _ = normalize_page(page, frozenset({"hatch"}), .1)
+    hatch, = groups
+    assert len(hatch.object_paths) == 7
+    output = tmp_path / "hidden.pdf"
+    export_pdf_result(source, source, output, options=PdfExportOptions(hide_excluded={"hatch"}))
+    image = render(output)
+    assert neighborhood(image, 44, 64, WHITE, width=1)
+    assert neighborhood(image, 20, 65, (0, 0, 0), width=1)
+
+
+def test_bounded_stroke_hatch_export_filter(tmp_path):
+    rails = "1 w 20 18 m 20 75 l S 26 18 m 26 75 l S\n"
+    hatches = "".join(f"20 {y} m 26 {y} l S\n" for y in (*range(20, 41, 2), *range(50, 71, 2)))
+    # Identical repeated lines without enclosing rails remain individual lines.
+    other = "".join(f"80 {y} m 86 {y} l S\n" for y in range(20, 41, 2))
+    source = make_pdf(tmp_path / "strip.pdf", (rails + hatches + other).encode())
+    page, = analyze_pdf(source).pages
+    items, _ = normalize_page(page, frozenset({"line", "hatch"}), .1)
+    groups = [item for item in items if item.kind == "hatch"]
+    assert len(groups) == 2
+    assert all(len(group.object_paths) == 11 for group in groups)
+    assert sum(item.kind == "line" for item in items) == 13
+
+    output = tmp_path / "out.pdf"
+    export_pdf_result(source, source, output, options=PdfExportOptions(hide_excluded={"hatch"}))
+    image = render(output)
+    assert neighborhood(image, 23, 20, WHITE, width=1)
+    assert neighborhood(image, 20, 30, (0, 0, 0), width=1)
+    assert neighborhood(image, 83, 20, (0, 0, 0), width=1)
 
 
 @pytest.mark.parametrize("mode, expected, pixel", [

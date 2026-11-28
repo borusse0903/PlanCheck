@@ -1,6 +1,6 @@
 """Conservative recognition of straight, tick-ended PDF dimensions."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from math import hypot
 import re
 
@@ -8,6 +8,42 @@ from shapely.geometry import Point, box
 from shapely.strtree import STRtree
 
 _NUMBER = re.compile(r"(?:[<>≤≥]\s*)?[+-]?\d+(?:[.,]\d+)?(?:\s*(?:mm|cm|m))?")
+
+
+def _measurements(runs, stations, items, texts, across):
+    groups = []
+    for run in sorted(runs):
+        if groups:
+            last = groups[-1][-1]
+            gap = run[0] - last[1]
+            same_baseline = abs(run[2] - last[2]) <= .18
+            # CAD exports may paint the final millimetre digit as a separate superscript.
+            bounds = items[run[3]].geometry.bounds
+            prior = items[last[3]].geometry.bounds
+            superscript = (
+                abs(run[2] - last[2]) <= 1.5
+                and texts[run[3]].isdigit() and len(texts[run[3]]) == 1
+                and 0 < bounds[across + 2] - bounds[across] < .8 * (prior[across + 2] - prior[across])
+                and any("," in texts[part[3]] or "." in texts[part[3]] for part in groups[-1])
+            )
+            if -.15 <= gap <= .85 and run[4] == last[4] and (same_baseline or superscript):
+                groups[-1].append(run)
+                continue
+        groups.append([run])
+    if len(groups) != len(stations) - 1:
+        return None
+    labels, members = [], set()
+    for group, left, right in zip(groups, stations, stations[1:]):
+        center = (group[0][0] + group[-1][1]) / 2
+        if not left[0] - 8 <= center <= right[0] + 8:
+            return None
+        oriented = group if group[0][4] else reversed(group)
+        label = "".join(texts[part[3]] for part in oriented)
+        if not _NUMBER.fullmatch(label):
+            return None
+        labels.append(label.replace(",", "."))
+        members.update(part[3] for part in group)
+    return labels, members
 
 
 def dimension_groups(items):
@@ -69,123 +105,31 @@ def dimension_groups(items):
             continue
         if any(q[0] - p[0] < .3 for p, q in zip(stations, stations[1:])):
             continue
-        runs = []
-        for position in text_index.query(search(lo - 8, hi + 8, 4.5)):
+        rows = defaultdict(list)
+        # Long chains may place short end labels just outside the first tick.
+        # For short chains a smaller search avoids picking up the next chain.
+        margin = 5 if hi - lo > 25 else 3
+        for position in text_index.query(search(lo - margin, hi + margin, 3.15)):
             j = text_ids[position]
             item = items[j]
             origin = item.text_origin
             p, q = item.quad[:2]
             if abs(p[across] - q[across]) <= .1 and abs(p[along] - q[along]) > .05:
                 levels = [pt[along] for pt in item.quad]
-                runs.append((min(levels), max(levels), origin[across], j, q[along] > p[along]))
-        groups = []
-        for run in sorted(runs):
-            if groups:
-                last = groups[-1][-1]
-                if run[0] - last[1] <= .85 and abs(run[2] - last[2]) <= .18 and run[4] == last[4]:
-                    groups[-1].append(run)
-                    continue
-            groups.append([run])
-        labels = []
+                rows[origin[across] > y].append(
+                    (min(levels), max(levels), origin[across], j, q[along] > p[along])
+                )
         members = {i}
-        if len(groups) != len(stations) - 1:
-            continue
-        for group, left, right in zip(groups, stations, stations[1:]):
-            center = (group[0][0] + group[-1][1]) / 2
-            if not left[0] - 8 <= center <= right[0] + 8:
-                break
-            oriented = group if group[0][4] else reversed(group)
-            label = "".join(texts[row[3]] for row in oriented)
-            if not _NUMBER.fullmatch(label):
-                break
-            labels.append(label.replace(",", "."))
-            members.update(row[3] for row in group)
-        if len(labels) == len(stations) - 1:
+        labels = []
+        for _, runs in sorted(rows.items()):
+            row = _measurements(runs, stations, items, texts, across)
+            if row is not None:
+                values, refs = row
+                labels.extend(values)
+                members.update(refs)
+        if labels:
             members.update(j for _, tick, support in stations for j in (tick, support))
             points = tuple((y, pt) if along else (pt, y) for pt, _, _ in stations)
             claims.append((members, points, tuple(labels)))
     ownership = Counter(i for members, _, _ in claims for i in members)
     yield from (group for group in claims if all(ownership[i] == 1 for i in group[0]))
-
-
-def dimension_paints(pdf, document):
-    """Map recognized page-level PDFium object indices to PDF paint instructions."""
-    from io import BytesIO
-
-    import pikepdf
-    import pypdfium2 as pdfium
-    from pypdfium2 import raw
-
-    from .extract import _marked_names, _pdfium_lock
-    from .normalize import normalize_page
-    from .pdf_content import instruction
-
-    selected = {}
-    originals = {}
-    tagged_ops = {}
-    for index, model in enumerate(document.pages):
-        primitives, _ = normalize_page(model, frozenset({"dimension"}), 0.1)
-        if not primitives:
-            continue
-        selected[index] = {ref[0] for group in primitives for ref in group.object_paths}
-        page = pdf.pages[index]
-        originals[index] = page.Contents
-        output = []
-        path_start = None
-        tagged_ops[index] = {}
-        for number, item in enumerate(pikepdf.parse_content_stream(page)):
-            op = str(item.operator)
-            if op in {"m", "re"} and path_start is None:
-                path_start = len(output)
-            if op in {"S", "s", "b", "b*", "B", "B*", "f", "F", "f*", "n"}:
-                if path_start is not None and op != "n":
-                    tag = f"PCDimensionSource{number}"
-                    tagged_ops[index][tag] = number
-                    output.insert(path_start, instruction("BMC", pikepdf.Name("/" + tag)))
-                    output.extend((item, instruction("EMC")))
-                    path_start = None
-                    continue
-                path_start = None
-            if op in {"Tj", "TJ", "'", '"'}:
-                tag = f"PCDimensionSource{number}"
-                tagged_ops[index][tag] = number
-                output.extend((instruction("BMC", pikepdf.Name("/" + tag)), item, instruction("EMC")))
-            else:
-                output.append(item)
-        page.Contents = pdf.make_stream(pikepdf.unparse_content_stream(output))
-    if not selected:
-        return {}
-    buffer = BytesIO()
-    try:
-        pdf.save(buffer)
-    finally:
-        for index, contents in originals.items():
-            pdf.pages[index].Contents = contents
-    paints = {}
-    with _pdfium_lock, pdfium.PdfDocument(buffer.getvalue()) as tagged:
-        for index, objects in selected.items():
-            tags = tagged_ops[index]
-            by_number = {}
-            model = {element.object_path[0]: element for element in document.pages[index].elements
-                     if len(element.object_path) == 1}
-            page = tagged[index]
-            try:
-                for address, obj in enumerate(page.get_objects(max_depth=1)):
-                    for mark in _marked_names(obj):
-                        if mark in tags:
-                            by_number.setdefault(tags[mark], set()).add(address)
-                    if address in objects:
-                        expected = model[address]
-                        kinds = {"path": raw.FPDF_PAGEOBJ_PATH, "text": raw.FPDF_PAGEOBJ_TEXT}
-                        if obj.type != kinds[expected.kind] or any(
-                            abs(actual - wanted) > .01 for actual, wanted in zip(obj.get_bounds(), expected.bounds)
-                        ):
-                            raise ValueError("PDF-Objektadressen der Bemaßung konnten nicht bestätigt werden.")
-            finally:
-                page.close()
-            visible = {number for number, addresses in by_number.items() if addresses <= objects}
-            mapped = set().union(*(by_number[number] for number in visible))
-            if mapped != objects:
-                raise ValueError("Bemaßung teilt sich PDF-Zeichenoperationen mit anderen Elementen.")
-            paints[index] = visible
-    return paints

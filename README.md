@@ -104,8 +104,11 @@ Explizite PDF-Musterfüllungen mit `/PatternType 1` bilden den Typ `hatch`.
 Standardmäßig bleiben sie im Ergebnis sichtbar und werden vom Vergleich
 ausgenommen. `--compare-hatches` aktiviert den Vergleich und
 `--hide-excluded hatch` blendet ausgeschlossene Schraffuren auch im Export aus.
-Als einzelne Striche exportierte Schraffuren werden weiterhin als Linien oder
-Kurven behandelt. Der Mustervergleich berücksichtigt Zellstream, Zellgrenzen,
+Regelmäßige schmale Schraffurstreifen aus waagerechten oder senkrechten
+Strichen zwischen zwei Randlinien werden ebenfalls als `hatch` gruppiert.
+Gerahmte, rechteckig geclippte Materialmuster werden ebenfalls gruppiert.
+Die Randlinien bleiben separat. Andere Strichschraffuren bleiben Einzelgeometrie.
+Bei Kachelmustern berücksichtigt der Vergleich Zellstream, Zellgrenzen,
 Wiederholungsabstände und den linearen Teil der Mustermatrix. Anders
 segmentierte Zellstreams können dabei als Eigenschaftsänderung erscheinen.
 
@@ -162,8 +165,17 @@ berechnet die Fingerabdrücke automatisch, wenn Bilder eingeschlossen sind.
 - Durchgezogene, kollinear anschließende Striche auf derselben PDF-Ebene
   werden auch bei verschiedenen Strichstärken zu einer Linie verbunden.
   Die jeweiligen Stricheigenschaften werden abschnittsweise verglichen und
-  für die Vektormarkierungen verwendet. Getrennte, geklippte und
+  für die Vektormarkierungen verwendet. Bei eindeutig zugeordneten, geraden
+  Linien mit gemeinsamem Verlauf markiert der Export bei Längenänderungen
+  nur Endstücke oberhalb der geometrischen Toleranz. Der gemeinsame Abschnitt
+  bleibt in der gewählten Planfarbe. Getrennte, geklippte und
   überlappende Striche mit unterschiedlichen Eigenschaften bleiben separat.
+  Auf PDF-Ebenen für Außenwände werden auch deckende Überzeichnungen
+  derselben Kante bei gleichem Strichstil zusammengefasst. Liegt eine Kante
+  in beiden Plänen nahezu exakt auf demselben Verlauf, hat sie Vorrang vor
+  einer benachbarten Kante innerhalb der Blatttoleranz. Bei konkurrierenden
+  Längenänderungen kann ein gemeinsamer Eck- oder Laibungsanschluss die
+  Zuordnung bestätigen.
 - Gerade gestrichelte Linien, Punktlinien und Strichpunktlinien können als
   zusammenhängende Linien verglichen werden. PlanCheck wertet einfache
   PDF-Strichmuster direkt aus. Bei getrennten horizontalen oder vertikalen
@@ -337,7 +349,7 @@ und rendert die Ergebnis-PDFs erneut. Echte CAD-Paare können lokal in die
 Der [technische Qualitätsbericht](docs/qualitaetsbericht.md) enthält die
 Trefferauswertung, Performancewerte, Grenzen und Reproduktionsbefehle.
 
-## Desktop-Oberfläche PlanCheck 0.5
+## Desktop-Oberfläche PlanCheck 0.6
 
 ```powershell
 py -3.12 -m pip install -e ".[gui,test]"
@@ -350,4 +362,4 @@ den Abgleich mit den Vorlagen sowie die geprüften Plattformen.
 ## Portabler Windows-Build
 
 Der [Windows-Build-Leitfaden](docs/windows-build.md) beschreibt die
-verpackte Version PlanCheck 0.5, den reproduzierbaren Build und den Probelauf.
+verpackte Version PlanCheck 0.6, den reproduzierbaren Build und den Probelauf.

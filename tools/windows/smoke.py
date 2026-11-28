@@ -32,7 +32,7 @@ def main(directory):
         app.setStyle("Fusion")
         settings = QSettings(str(root / "qa.ini"), QSettings.Format.IniFormat)
         window = Window(settings)
-        assert window.windowTitle() == "PlanCheck 0.5"
+        assert window.windowTitle() == "PlanCheck 0.6"
         assert not window.windowIcon().isNull()
         window.show()
         try:
@@ -58,7 +58,7 @@ def main(directory):
                         bitmap.close()
                 finally:
                     page.close()
-            print(f"PlanCheck 0.5: {app.platformName()} GUI, Vorschauen, Vergleich und Vektor-PDF OK")
+            print(f"PlanCheck 0.6: {app.platformName()} GUI, Vorschauen, Vergleich und Vektor-PDF OK")
         finally:
             for dialog in list(window.dialogs):
                 dialog.close()

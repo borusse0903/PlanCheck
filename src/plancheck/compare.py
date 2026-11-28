@@ -13,8 +13,9 @@ from shapely.strtree import STRtree
 from .extract import analyze_pdf
 from .line_patterns import corroborate_patterns, pattern_period, same_pattern, same_visible_carrier
 from .model import Document
-from .normalize import KINDS, Kind, ObjectPaths, Primitive, normalize_page
+from .normalize import KINDS, Kind, ObjectPaths, Primitive, is_exterior_wall, normalize_page
 
+LineSection = tuple[tuple[float, float], tuple[float, float]]
 
 @dataclass(frozen=True)
 class ComparisonOptions:
@@ -51,6 +52,8 @@ class Change:
     reason: str | None = None
     geometric_heuristic: bool = False
     candidate_after_ids: tuple[int, ...] = ()
+    before_sections_mm: tuple[LineSection, ...] | None = None
+    after_sections_mm: tuple[LineSection, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -158,7 +161,44 @@ def _text_revision(old, new, offset, tolerance):
     return dx * ux + dy * uy >= 0.99 * hypot(dx, dy) * hypot(ux, uy)
 
 
-def _match_change(category, i, j, old, new, offset, tolerance):
+def _line_end_sections(old, new, tolerance):
+    """Find changed ends of two overlapping straight lines on one carrier."""
+    if old.layer_name and new.layer_name and old.layer_name != new.layer_name:
+        return None
+    old_line, new_line = old.comparison_geometry, new.comparison_geometry
+    if any(line.geom_type != "LineString" or len(line.coords) != 2 for line in (old_line, new_line)):
+        return None
+    a, b = old_line.coords
+    c, d = new_line.coords
+    length, new_length = old_line.length, new_line.length
+    if min(length, new_length) == 0 or abs(new_length - length) <= tolerance:
+        return None
+    dx, dy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+    if any(abs((x - a[0]) * dy - (y - a[1]) * dx) > min(.1, tolerance) for x, y in (c, d)):
+        return None
+    if abs((d[0] - c[0]) * dy - (d[1] - c[1]) * dx) > .002 * new_length:
+        return None
+    start, stop = sorted((x - a[0]) * dx + (y - a[1]) * dy for x, y in (c, d))
+    if min(length, stop) - max(0, start) < .5 * min(length, new_length):
+        return None
+
+    def ends(line, low, high):
+        return tuple(
+            (tuple(line.interpolate(first).coords[0]), tuple(line.interpolate(last).coords[0]))
+            for first, last in ((0, low), (line.length - high, line.length))
+            if last - first > tolerance
+        )
+
+    old_sections = ends(old_line, start, length - stop)
+    # The normalized new line can point in the opposite direction.
+    low, high = -start, stop - length
+    if (d[0] - c[0]) * dx + (d[1] - c[1]) * dy < 0:
+        low, high = high, low
+    new_sections = ends(new_line, low, high)
+    return (old_sections, new_sections) if old_sections or new_sections else None
+
+
+def _match_change(category, i, j, old, new, offset, tolerance, sections=None):
     left = old.primitive.properties
     right = new.primitive.properties
     properties = _changed_properties(left, right)
@@ -199,6 +239,8 @@ def _match_change(category, i, j, old, new, offset, tolerance):
         category, i, j, changed_properties=properties,
         displacement_mm=offset if category == "moved" else None,
         geometric_heuristic=category in ("moved", "geometry_changed"),
+        before_sections_mm=sections[0] if sections is not None else None,
+        after_sections_mm=sections[1] if sections is not None else None,
     )
 
 
@@ -293,7 +335,7 @@ class _Matcher:
                 exact[item.comparison_geometry.wkb, item.quad, text_key].append(i)
             yield from exact.values()
 
-    def _match_same_position(self, candidates, pairs):
+    def _match_same_position(self, candidates, pairs, fixed=frozenset()):
         # Match interchangeable occurrences one-to-one before looking for moves.
         # An augmenting path can reassign an earlier pair to avoid losing a match.
         owners = {j: i for i, j in pairs.items()}
@@ -305,7 +347,7 @@ class _Matcher:
             while queue:
                 left = queue.popleft()
                 for right in candidates[left]:
-                    if right in predecessors:
+                    if right in predecessors or owners.get(right) in fixed:
                         continue
                     predecessors[right] = left
                     if right not in owners:
@@ -489,8 +531,10 @@ class _Matcher:
                     incoming[j] += len(group)
 
         if stage == "unchanged":
-            # Match equal properties first, then maximize positional matches.
+            # Reserve exact same-layer wall edges before allowing a match
+            # across neighbouring faces within the sheet tolerance.
             equal_properties = {}
+            coincident_walls = {}
             for i, matches in candidates.items():
                 old = self.before[i]
                 ordered = tuple(sorted(matches, key=lambda j: (dist(old.center, self.after[j].center), j)))
@@ -499,8 +543,19 @@ class _Matcher:
                     j for j in ordered if not _changed_properties(old.primitive.properties,
                                                                   self.after[j].primitive.properties)
                 )
-            pairs = self._match_same_position(equal_properties, {})
-            self._match_same_position(candidates, pairs)
+                if old.primitive.kind == "line" and is_exterior_wall(old.primitive):
+                    coincident_walls[i] = tuple(
+                        j for j in ordered if self.after[j].primitive.layer_name == old.primitive.layer_name
+                        and _same_geometry(old, self.after[j], .025)
+                    )
+            pairs = self._match_same_position(
+                {i: tuple(j for j in matches if j in equal_properties[i])
+                 for i, matches in coincident_walls.items()}, {},
+            )
+            self._match_same_position(coincident_walls, pairs)
+            fixed = frozenset(pairs)
+            self._match_same_position(equal_properties, pairs, fixed)
+            self._match_same_position(candidates, pairs, fixed)
             for i, j in pairs.items():
                 self.changes.append(_match_change(
                     stage, i, j, self.before[i], self.after[j], (0., 0.), self.options.tolerance_mm,
@@ -539,12 +594,94 @@ class _Matcher:
 
     def compare(self):
         self._apply_stage("unchanged")
+        self._match_line_ends()
         if self.options.max_move_mm > self.options.tolerance_mm:
             self._apply_stage("moved")
         self._apply_stage("geometry_changed")
         self.changes.extend(Change("removed", i) for i in sorted(self.remaining_before))
         self.changes.extend(Change("added", after_id=j) for j in sorted(self.remaining_after))
         return tuple(self.changes)
+
+    def _match_line_ends(self):
+        tolerance = self.options.tolerance_mm + 1e-6
+        padding = min(.1, tolerance)
+        targets = [j for j in sorted(self.remaining_after) if self.after[j].primitive.kind == "line"]
+        tree = STRtree([self.after[j].primitive.comparison_geometry for j in targets])
+        candidates = {}
+        incoming = defaultdict(int)
+        for i in sorted(self.remaining_before):
+            old = self.before[i].primitive
+            if old.kind != "line":
+                continue
+            matches = {}
+            x0, y0, x1, y1 = self.before[i].bounds
+            for index in tree.query(box(x0 - padding, y0 - padding, x1 + padding, y1 + padding)):
+                j = targets[index]
+                sections = _line_end_sections(old, self.after[j].primitive, tolerance)
+                if sections is not None:
+                    matches[j] = sections
+                    incoming[j] += 1
+            if matches:
+                candidates[i] = matches
+        anchored = self._wall_end_matches(candidates)
+        reserved_targets = set(anchored.values())
+        for i, matches in candidates.items():
+            if i not in anchored:
+                matches = {j: sections for j, sections in matches.items() if j not in reserved_targets}
+            if not matches:
+                continue
+            j = anchored.get(i, min(matches))
+            if i in anchored or len(matches) == incoming[j] == 1:
+                change = _match_change("geometry_changed", i, j, self.before[i], self.after[j],
+                                       (0, 0), tolerance, matches[j])
+            else:
+                change = Change("uncertain", i, reason="ambiguous_line_ends",
+                                candidate_after_ids=tuple(sorted(matches)))
+            self.changes.append(change)
+            self.remaining_before.remove(i)
+            self.remaining_after.difference_update((j,) if i in anchored else matches)
+
+    def _wall_end_matches(self, candidates):
+        """Use a shared corner or reveal to identify an otherwise ambiguous edge."""
+        def wall_index(records):
+            walls = [record.primitive for record in records
+                     if record.primitive.kind == "line" and is_exterior_wall(record.primitive)]
+            return walls, STRtree([wall.comparison_geometry for wall in walls])
+
+        def junction(item, point, index):
+            walls, tree = index
+            x, y = point
+            a, b = item.comparison_geometry.coords
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            result = set()
+            for position in tree.query(box(x - .025, y - .025, x + .025, y + .025)):
+                other = walls[position].comparison_geometry
+                if other.geom_type != "LineString" or other.length < .1 or other.distance(Point(point)) > .025:
+                    continue
+                for u, v in (other.coords[0], other.coords[-1]):
+                    cross = dx * (v - y) - dy * (u - x)
+                    if abs(cross) >= .8 * hypot(dx, dy) * hypot(u - x, v - y) and hypot(u - x, v - y) > .05:
+                        result.add(cross > 0)
+            return result
+
+        old_index, new_index = wall_index(self.before), wall_index(self.after)
+        forward, backward = defaultdict(set), defaultdict(set)
+        for i, targets in candidates.items():
+            old = self.before[i].primitive
+            if not is_exterior_wall(old):
+                continue
+            a, b = sorted(old.comparison_geometry.coords)
+            for j in targets:
+                new = self.after[j].primitive
+                if new.layer_name != old.layer_name:
+                    continue
+                c, d = sorted(new.comparison_geometry.coords)
+                if any(dist(p, q) <= .025 and junction(old, p, old_index) & junction(new, q, new_index)
+                       for p, q in ((a, c), (b, d))):
+                    forward[i].add(j)
+                    backward[j].add(i)
+        return {i: j for i, matches in forward.items() if len(matches) == 1
+                for j in matches if len(backward[j]) == 1}
 
 
 def _references(primitives):

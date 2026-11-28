@@ -110,7 +110,8 @@ def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None):
             if found is not None:
                 return found
         elif obj.type == raw.FPDF_PAGEOBJ_PATH:
-            geometry = _path(_segments(obj, transform))
+            segments = tuple(_segments(obj, transform))
+            geometry = _path(segments)
             fill, stroke, width = c_int(), c_int(), c_float()
             if not raw.FPDFPath_GetDrawMode(obj, fill, stroke):
                 continue
@@ -125,6 +126,11 @@ def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None):
                                                     hypot(transform.c, transform.d)) + 2 * tolerance)
                 if stroker.createStroke(geometry).contains(point):
                     return path, name, True
+                if segments and raw.FPDFPageObj_GetLineCap(obj) == 1:
+                    dot = segments[0].points[0]
+                    if (all(vertex == dot for segment in segments for vertex in segment.points)
+                            and hypot(point.x() - dot[0], point.y() - dot[1]) <= stroker.width() / 2):
+                        return path, name, True
         elif obj.type in (raw.FPDF_PAGEOBJ_TEXT, raw.FPDF_PAGEOBJ_IMAGE):
             if obj.type == raw.FPDF_PAGEOBJ_TEXT and raw.FPDFTextObj_GetTextRenderMode(obj) in (3, 7):
                 continue
@@ -139,16 +145,30 @@ class LineSelection:
     segments: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
 
 
+@dataclass(frozen=True)
+class ObjectGroupSelection:
+    object_paths: tuple[tuple[int, ...], ...]
+
+
 @lru_cache(maxsize=4)
-def _line_selections(source, index, modified, size):
+def _group_selections(source, index, modified, size):
     page, = analyze_pdf(source, page_index=index).pages
     sheet_to_pdf = _sheet_transform(page).inverse()
-    primitives, _ = normalize_page(page, frozenset({"line"}), .1)
-    selections = {}
+    primitives, _ = normalize_page(page, frozenset({"line", "curve", "dimension", "hatch"}), .1)
+    lines, objects = {}, {}
     for item in primitives:
-        if not item.pattern_inferred and len(item.object_paths) < 2:
+        if item.kind in {"dimension", "hatch"}:
+            selection = ObjectGroupSelection(item.object_paths)
+            objects.update((ref, selection) for ref in item.object_paths)
             continue
-        if item.pattern_inferred:
+        if item.properties.get("circle"):
+            points = tuple(item.geometry.coords)
+            pieces = zip(points, points[1:])
+        elif item.kind != "line":
+            continue
+        elif not item.pattern_inferred and len(item.object_paths) < 2:
+            continue
+        elif item.pattern_inferred:
             points = [point[0] for _, point in item.vector]
             pieces = zip(points[::2], points[1::2])
         else:
@@ -156,8 +176,8 @@ def _line_selections(source, index, modified, size):
             pieces = ((a, b),)
         selection = LineSelection(tuple((sheet_to_pdf.apply(a), sheet_to_pdf.apply(b)) for a, b in pieces))
         for ref in item.object_paths:
-            selections.setdefault(ref, []).append(selection)
-    return selections
+            lines.setdefault(ref, []).append(selection)
+    return lines, objects
 
 
 def pick_element(source, index, position, tolerance):
@@ -189,9 +209,12 @@ def pick_element(source, index, position, tolerance):
     if hit is None:
         return None
     path, layer, is_stroke = hit
+    stat = source.stat()
+    lines, objects = _group_selections(source, index, stat.st_mtime_ns, stat.st_size)
+    if path in objects:
+        return objects[path], layer
     if is_stroke:
-        stat = source.stat()
-        groups = _line_selections(source, index, stat.st_mtime_ns, stat.st_size).get(path, ())
+        groups = lines.get(path, ())
         if groups:
             point = Point(x.value, y.value)
             distances = [(min(LineString(segment).distance(point) for segment in group.segments), group)

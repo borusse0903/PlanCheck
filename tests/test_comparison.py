@@ -419,3 +419,71 @@ def test_periodic_run_with_adjacent_unrelated_strokes(tmp_path):
     dashed, = [item for item in page.before_elements if item.properties.get("line_type") == "dashed"]
     assert len(dashed.object_paths) == 12
     assert any(change.category == "unchanged" and change.before_id == dashed.id for change in page.changes)
+
+
+def _exterior_wall_pdf(path, content):
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page()
+        layer = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String("11 Wand außen.kklf")))
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array([layer]), D=pikepdf.Dictionary())
+        page.Resources = pikepdf.Dictionary(Properties=pikepdf.Dictionary(W=layer))
+        page.Contents = pdf.make_stream(b"/OC /W BDC .4 w 0 G\n" + content + b"\nEMC")
+        pdf.save(path)
+    return path
+
+
+def test_exterior_wall_unions_opaque_overlaps_and_duplicates(tmp_path):
+    before = _exterior_wall_pdf(tmp_path / "before.pdf", b"20 40 m 100 40 l S")
+    after = _exterior_wall_pdf(tmp_path / "after.pdf", b"""
+        70 40 m 20 40 l S   100 40 m 55 40 l S
+        28 40 m 46 40 l S   28 40 m 46 40 l S
+    """)
+    page, = compare_pdfs(before, after).pages
+    change, = page.changes
+    assert change.category == "unchanged"
+    edge, = page.after_elements
+    assert edge.kind == "line" and len(edge.object_paths) == 4
+
+
+def test_wall_opening_keeps_parallel_faces_and_marks_only_changed_ends(tmp_path):
+    def wall(path, edge):
+        return _exterior_wall_pdf(path, f"""
+            20 40 m {edge} 40 l S    100 40 m 160 40 l S
+            20 42 m {edge} 42 l S    100 42 m 160 42 l S
+            {edge} 40 m {edge} 42 l S    100 40 m 100 42 l S
+        """.encode())
+
+    before, after = wall(tmp_path / "before.pdf", 80), wall(tmp_path / "after.pdf", 88)
+    page, = compare_pdfs(before, after).pages
+    assert len(page.before_elements) == len(page.after_elements) == 6
+    extensions = [change for change in page.changes if change.after_sections_mm]
+    assert len(extensions) == 2 and all(change.before_sections_mm == () for change in extensions)
+    for extension in extensions:
+        (start, stop), = extension.after_sections_mm
+        assert (start[0], stop[0]) == pytest.approx((80 * 25.4 / 72, 88 * 25.4 / 72))
+    assert any(change.category == "moved" for change in page.changes)
+    assert sum(change.category == "unchanged" for change in page.changes) == 3
+
+
+def test_exterior_wall_transverse_move_stays_a_real_change(tmp_path):
+    before = _exterior_wall_pdf(tmp_path / "before.pdf", b"20 40 m 120 40 l S")
+    after = _exterior_wall_pdf(tmp_path / "after.pdf", b"120 46 m 72 46 l S 76 46 m 20 46 l S")
+    page, = compare_pdfs(before, after).pages
+    change, = page.changes
+    assert change.category == "moved"
+    assert change.displacement_mm == pytest.approx((0, 6 * 25.4 / 72))
+
+
+def test_shared_corner_disambiguates_changed_wall_end(tmp_path):
+    before = _exterior_wall_pdf(tmp_path / "before.pdf", b"20 40 m 100 40 l S 20 40 m 20 52 l S")
+    after = _exterior_wall_pdf(tmp_path / "after.pdf", b"""
+        20 40 m 115 40 l S   20 40 m 20 52 l S
+        1 0 0 RG 30 40 m 130 40 l S
+    """)
+    page, = compare_pdfs(before, after).pages
+    extension, = [change for change in page.changes if change.after_sections_mm]
+    assert extension.category == "geometry_changed"
+    assert extension.before_sections_mm == ()
+    (start, end), = extension.after_sections_mm
+    assert (start[0], end[0]) == pytest.approx((100 * 25.4 / 72, 115 * 25.4 / 72))
+    assert sorted(change.category for change in page.changes) == ["added", "geometry_changed", "unchanged"]

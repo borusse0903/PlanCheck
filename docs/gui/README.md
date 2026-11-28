@@ -1,4 +1,4 @@
-# PlanCheck 0.5 – Desktop-Oberfläche
+# PlanCheck 0.6 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 
@@ -61,16 +61,24 @@ oder Plan B. Linien und Texte werden rot gezeichnet, Bilder erhalten eine
 rote Flächenmarkierung. Die Layerliste scrollt zur passenden Zeile und zeigt
 dort ein rotes Auge ohne Pupille. Bei erkannten Musterlinien markiert ein Klick auf einen einzelnen Strich
 die gesamte Linie mit ihren sichtbaren Strichen und Punkten. Solche Linien
-bleiben im Elementtyp **Linien**. Ein Klick auf eine freie Stelle hebt die
+bleiben im Elementtyp **Linien**. Ein Klick auf einen Bestandteil einer
+erkannten Maßkette färbt ihre Maßlinie, Endzeichen, Maßhilfslinien und
+Maßzahlen rot. Parallele und getrennte Maßketten bleiben einzeln auswählbar.
+Ein Klick auf ein Segment eines erkannten Kreises markiert den gesamten
+Umriss. Kreise gehören zum Elementtyp **Kurven**.
+Ein Klick auf eine freie Stelle hebt die
 Auswahl auf. Die Auswahl gilt nur für die Vorschau. Text und Bilder werden
 über ihre Objektumrisse getroffen. PDF-Anmerkungen und komplexe kombinierte
 Ebenenregeln sind bei der Einzelauswahl nur eingeschränkt unterstützt.
 
 Unter **Einstellungen** gibt es den Elementtyp **Schraffuren**. Der Vergleich
 ist standardmäßig ausgeschaltet und **In Ausgabe behalten** ist aktiviert.
-Die Einstellung gilt für explizite PDF-Kachelmuster. Aus einzelnen Strichen
-aufgebaute Schraffuren bleiben bei den Linien und Kurven. Beibehaltene
-Musterzellen behalten im Vektor-Export zunächst ihre Originalfarben.
+Die Einstellung gilt für explizite PDF-Kachelmuster und erkannte schmale
+Schraffurstreifen sowie gerahmte Musterfelder mit gemeinsamem rechteckigem
+Clipping. Ein Klick auf einen Musterstrich oder Punkt markiert das Muster
+des Felds. Randlinien bleiben separat. Andere
+Strichschraffuren bleiben Einzelgeometrie. Beibehaltene Musterzellen
+behalten im Vektor-Export zunächst ihre Originalfarben.
 
 Der Elementtyp **Bemaßungen** ist standardmäßig vom Vergleich ausgeschlossen
 und bleibt in der Ausgabe. Erkennt PlanCheck eine Kette mit gerader

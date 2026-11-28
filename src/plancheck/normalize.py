@@ -6,11 +6,12 @@ from math import dist, floor, hypot, isclose
 from typing import Literal
 
 from shapely.errors import GEOSException
-from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon
+from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 
 from .dimensions import dimension_groups
+from .hatches import framed_hatches, hatch_strips
 from .line_patterns import recognize_line_patterns
 from .model import Affine, Page, PathElement, Point, Style, TextElement
 
@@ -265,7 +266,7 @@ def _path_primitives(page, sheet, element, kinds, tolerance):
             )
 
 
-def _join_candidates(lines, tolerance, tangents=None):
+def _join_candidates(lines, tolerance, tangents=None, turn_limit=.02):
     """Find mutually unique continuations without joining reversals or corners."""
     buckets = defaultdict(list)
     endpoints = [(line.geometry.coords[0], line.geometry.coords[-1]) for line in lines]
@@ -313,7 +314,7 @@ def _join_candidates(lines, tolerance, tangents=None):
                     ) <= tolerance
                 else:
                     a, b = tangents[idx][side], tangents[target][target_side]
-                    aligned = abs(a[0] * b[1] - a[1] * b[0]) <= 0.02 * hypot(*a) * hypot(*b)
+                    aligned = abs(a[0] * b[1] - a[1] * b[0]) <= turn_limit * hypot(*a) * hypot(*b)
                 if aligned and a[0] * b[0] + a[1] * b[1] < 0:
                     found.append((target, target_side))
                     if multiplicity[target] > 1:
@@ -371,6 +372,14 @@ def _merge_lines(lines, tolerance):
                 yield line
 
 
+def is_exterior_wall(item):
+    # PDFium may drop the sharp S in layer names exported by some CAD tools.
+    words = (item.layer_name or "").casefold().replace(".", " ").split()
+    if words and words[0].isdigit():
+        words = words[1:]
+    return len(words) >= 2 and words[0] == "wand" and words[1] in {"aussen", "auen"}
+
+
 def _join_continuous_lines(items):
     """Join contiguous solid strokes while keeping their paint breakpoints."""
     carriers = defaultdict(list)
@@ -395,7 +404,7 @@ def _join_continuous_lines(items):
         ))
 
     def joined(chain):
-        if len(chain) == 1:
+        if len(chain) == 1 and (len(chain[0][2]) == 1 or not is_exterior_wall(chain[0][2][0])):
             yield from chain[0][2]
             return
         a, b = chain[0][0], chain[-1][1]
@@ -425,9 +434,16 @@ def _join_continuous_lines(items):
             if chain:
                 start, end, members = chain[-1]
                 color = item.properties.get("stroke_rgba")
-                if (dist(start, a) <= .002 and dist(end, b) <= .002
-                        and stroke_key(item.properties) == stroke_key(members[0].properties) and color and color[-1] == 255):
+                overlap = (is_exterior_wall(item) and a[along] <= end[along]
+                           and _point_segment_distance(a, start, end) <= .002)
+                duplicate = dist(start, a) <= .002 and dist(end, b) <= .002
+                if ((overlap or duplicate)
+                        and stroke_key(item.properties) == stroke_key(members[0].properties)
+                        and color and color[-1] == 255):
+                    # CAD exports may paint a full edge and repeat parts of it.
+                    # Keep its union and the provenance of every opaque stroke.
                     members.append(item)
+                    chain[-1] = (start, max(end, b, key=lambda point: point[along]), members)
                     continue
                 if dist(end, a) > .002:
                     yield from joined(chain)
@@ -453,11 +469,100 @@ def _tangent(origin, *points):
     return 0, 0
 
 
+def _is_circle(points):
+    if len(points) < 9 or not LineString(points).is_ring:
+        return False
+    # Use vertices rather than interpolating through the interior of a chord.
+    ax, ay = min(points)
+    bx, by = max(points)
+    bx, by = bx - ax, by - ay
+    cx, cy = max(points, key=lambda point: abs(bx * (point[1] - ay) - by * (point[0] - ax)))
+    cx, cy = cx - ax, cy - ay
+    determinant = 2 * (bx * cy - by * cx)
+    if abs(determinant) < 1e-9:
+        return False
+    b2, c2 = bx * bx + by * by, cx * cx + cy * cy
+    center = (ax + (cy * b2 - by * c2) / determinant, ay + (bx * c2 - cx * b2) / determinant)
+    radius = dist(points[0], center)
+    return all(abs(dist(point, center) - radius) <= max(.015, .04 * radius) for point in points)
+
+
+def _group_circles(items, tolerance):
+    groups = defaultdict(list)
+    for item in items:
+        if item.visible is not None or item.properties.get("dash_array_mm") != ():
+            yield item
+            continue
+        props = item.properties
+        key = (item.layer_name, props.get("stroke_rgba"), round(props.get("stroke_width_mm") or 0, 5),
+               props.get("line_cap"))
+        groups[key].append(item)
+    for group in groups.values():
+        tangents = []
+        controls = []
+        for item in group:
+            a, b = item.geometry.coords[0], item.geometry.coords[-1]
+            segments = _curve_segments(item) if item.kind == "curve" else [(a, b)]
+            controls.append(segments)
+            tangents.append((_tangent(a, *segments[0][1:]), _tangent(b, *reversed(segments[-1][:-1]))))
+        _, joins = _join_candidates(group, tolerance, tangents, turn_limit=.72)
+        visited = set()
+        for index, item in enumerate(group):
+            if index in visited:
+                continue
+            if item.geometry.is_ring:
+                visited.add(index)
+                if _is_circle(tuple(item.geometry.coords)):
+                    yield replace(item, properties=_circle_properties(item))
+                else:
+                    yield item
+                continue
+            if (index, 0) not in joins or (index, 1) not in joins:
+                continue
+            start = current = (index, 0)
+            chain, points, vector = [], [], []
+            while current is not None and current[0] not in visited:
+                part, reverse = current
+                visited.add(part)
+                chain.append(group[part])
+                geometry = tuple(group[part].geometry.coords)
+                segments = controls[part]
+                if reverse:
+                    geometry = geometry[::-1]
+                    segments = [segment[::-1] for segment in reversed(segments)]
+                if not vector:
+                    vector.append(("m", (geometry[0],)))
+                elif points[-1] != geometry[0]:
+                    vector.append(("l", (geometry[0],)))
+                points.extend(geometry if not points or points[-1] != geometry[0] else geometry[1:])
+                vector.extend(("c" if len(segment) == 4 else "l", segment[1:]) for segment in segments)
+                current = joins.get((part, 1 - reverse))
+            if current == start:
+                if points[-1] != points[0]:
+                    points.append(points[0])
+                if _is_circle(points):
+                    paths = tuple(sorted({ref for part in chain for ref in part.object_paths}))
+                    yield replace(item, kind="curve", geometry=LineString(points), object_paths=paths,
+                                  vector=(*vector, ("h", ())), properties=_circle_properties(item))
+                    continue
+            yield from chain
+        for index, item in enumerate(group):
+            if index not in visited:
+                yield item
+
+
+def _circle_properties(item):
+    properties = {**item.properties, "circle": True}
+    properties.pop("line_join", None)
+    return properties
+
+
 def _merge_curves(curves, tolerance):
     groups = defaultdict(list)
     for curve in curves:
         coords = curve.geometry.coords
-        if curve.visible is not None or curve.properties.get("dash_array_mm") != () or coords[0] == coords[-1]:
+        if (curve.visible is not None or curve.properties.get("dash_array_mm") != ()
+                or curve.properties.get("circle") or coords[0] == coords[-1]):
             yield curve
         else:
             groups[(curve.layer_name, tuple(curve.properties.items()))].append(curve)
@@ -554,6 +659,7 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
     items = []
     warnings = []
     masks = {}
+    hatch_clips = {}
     for element in page.elements:
         if isinstance(element, PathElement):
             if not (
@@ -567,6 +673,11 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
             masks[element.clip_paths] = _clip_mask(element.clip_paths, sheet, warnings, element.object_path)
         mask = masks.get(element.clip_paths)
         if isinstance(element, PathElement):
+            if (len(element.object_path) == 1 and element.stroked and not element.style.fill_rule
+                    and mask is not None and mask.geom_type == "Polygon" and not mask.is_empty):
+                x0, y0, x1, y1 = mask.bounds
+                if 1 <= min(x1 - x0, y1 - y0) <= max(x1 - x0, y1 - y0) <= 35 and mask.equals(box(*mask.bounds)):
+                    hatch_clips[element.object_path] = mask.bounds
             try:
                 for item in _path_primitives(page, sheet, element, kinds, tolerance):
                     clipped = _apply_clip(replace(item, layer_name=element.layer_name), mask)
@@ -605,8 +716,9 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
             if clipped is not None:
                 items.append(clipped)
 
-    lines = _merge_lines([item for item in items if item.kind == "line"], tolerance / 4)
-    curves = _merge_curves([item for item in items if item.kind == "curve"], tolerance / 4)
+    strokes = list(_group_circles([item for item in items if item.kind in {"line", "curve"}], tolerance / 4))
+    lines = _merge_lines([item for item in strokes if item.kind == "line"], tolerance / 4)
+    curves = _merge_curves([item for item in strokes if item.kind == "curve"], tolerance / 4)
     result = [item for item in items if item.kind not in {"line", "curve"}] + list(lines) + list(curves)
     grouped = set()
     dimensions = []
@@ -619,7 +731,40 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
             "dimension", LineString(stations), paths, {"measurements": labels, "station_offsets_mm": offsets},
             vector=(("m", (stations[0],)), *(("l", (point,)) for point in stations[1:])),
         ))
-    result = [item for i, item in enumerate(result) if i not in grouped and item.kind in requested]
+    remaining = [item for i, item in enumerate(result) if i not in grouped]
+    framed = set()
+    hatches = []
+    for members, geometry in framed_hatches(remaining, hatch_clips):
+        framed.update(members)
+        strokes = [remaining[i] for i in members]
+        x, y, _, _ = geometry.bounds
+        segments = [tuple(sorted((stroke.comparison_geometry.coords[0], stroke.comparison_geometry.coords[-1])))
+                    for stroke in strokes]
+        signature = tuple(sorted(tuple((round(a - x, 2), round(b - y, 2)) for a, b in segment)
+                                 for segment in segments))
+        paths = tuple(sorted({ref for stroke in strokes for ref in stroke.object_paths}))
+        vector = tuple(command for a, b in segments for command in (("m", (a,)), ("l", (b,))))
+        hatches.append(Primitive(
+            "hatch", geometry, paths, {"hatch_segments_mm": signature, **strokes[0].properties},
+            vector=vector, layer_name=strokes[0].layer_name,
+        ))
+    remaining = [item for i, item in enumerate(remaining) if i not in framed]
+    grouped = set()
+    for members, geometry, pitch, angle in hatch_strips(remaining):
+        grouped.update(members)
+        strokes = [remaining[i] for i in members]
+        paths = tuple(sorted({ref for stroke in strokes for ref in stroke.object_paths}))
+        vector = tuple(command for stroke in strokes for command in (
+            ("m", (stroke.comparison_geometry.coords[0],)),
+            ("l", (stroke.comparison_geometry.coords[-1],)),
+        ))
+        hatches.append(Primitive(
+            "hatch", geometry, paths, {"hatch_pitch_mm": pitch, "hatch_angle_deg": angle, **strokes[0].properties},
+            vector=vector, layer_name=strokes[0].layer_name,
+        ))
+    result = [item for i, item in enumerate(remaining) if i not in grouped and item.kind in requested]
+    if "hatch" in requested:
+        result.extend(hatches)
     if "dimension" in requested:
         result.extend(dimensions)
     result = list(_join_continuous_lines(recognize_line_patterns(result)))

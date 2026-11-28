@@ -136,13 +136,13 @@ class ContentEditor:
         self._active = set()
         self._inline_count = 0
 
-    def rewrite_page(self, page, dimension_paints=frozenset()):
+    def rewrite_page(self, page, grouped_paints=None):
         if self.mode == "original" and not self.hidden:
             return
         resources = pikepdf.Dictionary(page.resources)
         page.Resources = resources
         try:
-            commands = self._rewrite(page, resources, _State(), dimension_paints)
+            commands = self._rewrite(page, resources, _State(), grouped_paints)
             if self.mode == "gray":
                 commands[:0] = [instruction("rg", *PLAN_GRAY), instruction("RG", *PLAN_GRAY)]
             page.Contents = self.pdf.make_stream(pikepdf.unparse_content_stream(commands))
@@ -320,7 +320,8 @@ class ContentEditor:
             return [item for item in block if str(item.operator) not in _PATH]
         return [*block, instruction(operator)]
 
-    def _rewrite(self, stream, resources, state, dimension_paints=frozenset()):
+    def _rewrite(self, stream, resources, state, grouped_paints=None):
+        grouped_paints = grouped_paints or {}
         output = []
         path = []
         commands = []
@@ -339,9 +340,9 @@ class ContentEditor:
                 path.append(item)
                 continue
             if op in _PAINT and commands:
-                if number in dimension_paints:
+                if number in grouped_paints:
                     output.extend(path)
-                    output.append(instruction("n") if "dimension" in self.hidden else item)
+                    output.append(instruction("n") if grouped_paints[number] in self.hidden else item)
                 else:
                     output.extend(self._paint(path, commands, op, clipped, state))
                 path, commands, clipped = [], [], False
@@ -358,8 +359,8 @@ class ContentEditor:
             if op == "Tr":
                 state = replace(state, text_render_mode=int(args[0]))
             if op in _TEXT_SHOW:
-                if number in dimension_paints:
-                    if "dimension" in self.hidden:
+                if number in grouped_paints:
+                    if grouped_paints[number] in self.hidden:
                         target.extend((instruction("Tr", 3), item, instruction("Tr", state.text_render_mode)))
                         continue
                 elif "text" in self.hidden:
