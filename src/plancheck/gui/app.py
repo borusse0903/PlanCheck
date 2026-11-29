@@ -5,11 +5,12 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
+from shapely import from_wkt
 from PySide6.QtCore import QCollator, QEvent, QLocale, QPoint, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFileDialog,
-    QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QSizeGrip, QToolButton,
+    QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QToolButton,
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -20,8 +21,10 @@ from ..pdf_layers import write_layer_preview
 from .jobs import Jobs
 from .picking import pick_element
 from .preview import Preview
+from .resize_edges import make_resize_edges, position_resize_edges
 from .settings import SettingsDialog, load_preferences, store_preferences
 from .widgets import Check, Dropdown, FileField, Sidebar, StartButton, Switch, TitleBar, divider, shadow, swatch, tag
+from .window_shadow import apply_window_shadow
 
 TITLES = ("Plan A (Referenz)", "Plan B (Vergleich)")
 CHANGE_LABELS = {
@@ -34,7 +37,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.6")
+        self.setWindowTitle("PlanCheck 0.7")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -78,6 +81,7 @@ class Window(QMainWindow):
         self.stack.addWidget(self._input_view())
         self.stack.addWidget(self._result_view())
         root.addWidget(self._footer())
+        self.resize_edges = make_resize_edges(self)
         self.variant_timer = QTimer(self, interval=120, singleShot=True)
         self.variant_timer.timeout.connect(self._preview_variant)
         self.setAcceptDrops(True)
@@ -133,8 +137,9 @@ class Window(QMainWindow):
 
         actions = QHBoxLayout()
         actions.setContentsMargins(4, 0, 0, 0)
-        self.compare_button = shadow(theme.button("play", "Vergleichen", role="red", color=theme.WHITE, size=26))
+        self.compare_button = shadow(theme.button("play", "\u00a0Vergleichen", role="red", color=theme.WHITE, size=26))
         self.compare_button.setObjectName("compareButton")
+        self.compare_button.setAccessibleName("Vergleichen")
         self.compare_button.setFixedHeight(theme.PDF_FIELD_HEIGHT)
         self.compare_button.clicked.connect(self.start_comparison)
         actions.addWidget(self.compare_button, 0, Qt.AlignmentFlag.AlignBottom)
@@ -230,13 +235,13 @@ class Window(QMainWindow):
             self.choose_file(0)
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.6\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.7\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
         bar.setFixedHeight(theme.FOOTER_HEIGHT)
         row = QHBoxLayout(bar)
-        row.setContentsMargins(0, 0, 9, 0)
+        row.setContentsMargins(8, theme.FOOTER_DIVIDER_HEIGHT, 8, 0)
         row.setSpacing(10)
         row.addWidget(self._start_button(), 0, Qt.AlignmentFlag.AlignVCenter)
         self.footer_row = row
@@ -250,14 +255,15 @@ class Window(QMainWindow):
             button.setFixedSize(theme.FOOTER_TOOL_SIZE, theme.FOOTER_TOOL_SIZE)
             button.setCheckable(True)
             button.setChecked(symbol == "pointer")
-            button.toggled.connect(
-                lambda checked, item=button, name=symbol: item.setIcon(
-                    theme.icon(name, theme.WHITE if checked else theme.INK, 25)
-                )
-            )
             if symbol == "pointer":
                 button.setIcon(theme.icon(symbol, theme.WHITE, 25))
+                button.toggled.connect(
+                    lambda checked, item=button: item.setIcon(
+                        theme.icon("pointer", theme.WHITE if checked else theme.INK, 25)
+                    )
+                )
             if symbol == "hand":
+                button.setIcon(theme.hand_tool_icon())
                 button.toggled.connect(self._set_hand)
             group.addButton(button)
             row.addWidget(button)
@@ -304,7 +310,9 @@ class Window(QMainWindow):
         filters.setSpacing(11)
         self.filter_label = tag("Änderungen anzeigen:", "toolbar")
         filters.addWidget(self.filter_label)
+        result_button_height = 48
         options = QFrame(objectName="markFilters")
+        options.setFixedHeight(result_button_height)
         options_row = QHBoxLayout(options)
         options_row.setContentsMargins(12, 8, 12, 8)
         self.show_new = Check(objectName="showNewChanges", checked=True)
@@ -338,10 +346,9 @@ class Window(QMainWindow):
         row.addStretch(1)
         self.save_button = shadow(theme.button("download", "Ergebnis (PDF)", size=24))
         self.save_button.setObjectName("saveResult")
-        self.save_button.setMinimumHeight(48)
+        self.save_button.setMinimumHeight(result_button_height)
         self.save_button.clicked.connect(self.choose_result)
         row.addWidget(self.save_button)
-        row.addWidget(QSizeGrip(bar), 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
         return bar
 
     def _add_section_gap(self, row):
@@ -356,7 +363,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.6", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.7", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -368,7 +375,9 @@ class Window(QMainWindow):
     def _update_actions(self):
         ready = all(self.plans) and not self.comparing and not self.saving
         self.compare_button.setEnabled(bool(ready))
-        self.compare_button.setText("Vergleich läuft …" if self.comparing else "Vergleichen")
+        label = "Vergleich läuft …" if self.comparing else "Vergleichen"
+        self.compare_button.setText(f"\u00a0{label}")
+        self.compare_button.setAccessibleName(label)
         self.save_button.setText("Speichert …" if self.saving else "Ergebnis (PDF)")
         self.save_button.setEnabled(self.result_file is not None and not self.saving)
 
@@ -815,11 +824,15 @@ class Window(QMainWindow):
                 if change.category in {"unchanged", "uncertain"}:
                     continue
                 description = CHANGE_LABELS.get(change.category)
-                if change.after_id is not None:
-                    self._add_change_marks("new", number, page.after_elements[change.after_id].bounds_mm,
+                if change.after_id is not None and change.after_region_wkt != "":
+                    bounds = (from_wkt(change.after_region_wkt).bounds if change.after_region_wkt
+                              else page.after_elements[change.after_id].bounds_mm)
+                    self._add_change_marks("new", number, bounds,
                                            change.after_sections_mm, f"{description}, neu" if description else "neu")
-                if change.before_id is not None:
-                    self._add_change_marks("old", number, page.before_elements[change.before_id].bounds_mm,
+                if change.before_id is not None and change.before_region_wkt != "":
+                    bounds = (from_wkt(change.before_region_wkt).bounds if change.before_region_wkt
+                              else page.before_elements[change.before_id].bounds_mm)
+                    self._add_change_marks("old", number, bounds,
                                            change.before_sections_mm, f"{description}, alt" if description else "entfallen")
         self.mark_items.sort(key=lambda row: row[0])
         self.changes.title.setText(f"Abweichungen ({len(self.mark_items)})")
@@ -963,7 +976,20 @@ class Window(QMainWindow):
             self.set_file(index, previews[0])
         event.acceptProposedAction()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        position_resize_edges(self, self.resize_edges)
+        apply_window_shadow(self)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and self.isVisible():
+            position_resize_edges(self, self.resize_edges)
+            apply_window_shadow(self)
+
     def resizeEvent(self, event):
+        if hasattr(self, "resize_edges"):
+            position_resize_edges(self, self.resize_edges)
         if hasattr(self, "sync_label"):
             extra_gap = 8 + min(32, max(0, (self.width() - 1000) // 20))
             if self.section_gaps[0].sizeHint().width() != extra_gap:
@@ -1005,7 +1031,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.6")
+    app.setApplicationVersion("0.7")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

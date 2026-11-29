@@ -1,9 +1,10 @@
 """Recognize narrow, bounded hatch strips drawn as independent strokes."""
 
 from collections import Counter, defaultdict
+from math import atan2, cos, degrees, radians, sin
 from statistics import median
 
-from shapely.geometry import box
+from shapely.geometry import LineString, box
 from shapely.strtree import STRtree
 
 _ALIGNMENT = .04
@@ -135,3 +136,55 @@ def framed_hatches(items, clip_by_ref):
 def _stroke_style(item):
     props = item.properties
     return (props.get("stroke_rgba"), round(props.get("stroke_width_mm") or 0, 4), props.get("line_cap"))
+
+
+def framed_pattern(strokes, frame):
+    """Describe the visible line families without their absolute phase."""
+    families = defaultdict(list)
+    dots = []
+    for stroke in strokes:
+        a, b = stroke.comparison_geometry.coords[0], stroke.comparison_geometry.coords[-1]
+        if a == b:
+            dots.append(a)
+            continue
+        angle = round(degrees(atan2(b[1] - a[1], b[0] - a[0])), 1) % 180
+        families[angle].append((a, b, stroke.properties.get("dash_array_mm") or ()))
+
+    def pitch(values):
+        values = sorted(set(round(v, 2) for v in values))
+        gaps = [b - a for a, b in zip(values, values[1:]) if b - a > .04]
+        return round(median(gaps), 2) if gaps else None
+
+    signature = []
+    for angle, strokes in sorted(families.items()):
+        ux, uy = cos(radians(angle)), sin(radians(angle))
+        carriers = defaultdict(list)
+        for a, b, dash in strokes:
+            across = round(((a[1] + b[1]) * ux - (a[0] + b[0]) * uy) / 2, 2)
+            lo, hi = sorted((x * ux + y * uy for x, y in (a, b)))
+            carriers[across].append((lo, hi, dash))
+        styles = set()
+        patterns = set()
+        center = frame.centroid
+        station = center.x * ux + center.y * uy
+        half = sum(frame.bounds[2:]) - sum(frame.bounds[:2])
+        for across, spans in carriers.items():
+            axis = LineString([
+                (t * ux - across * uy, t * uy + across * ux)
+                for t in (station - half, station + half)
+            ])
+            visible = frame.intersection(axis)
+            if visible.length < min(2., half / 5):
+                continue
+            intervals = sorted(spans)
+            end = intervals[0][1]
+            broken = False
+            for lo, hi, _ in intervals[1:]:
+                broken |= lo - end > .06
+                end = max(end, hi)
+            broken |= visible.length - (end - intervals[0][0]) > .12
+            explicit = {tuple(round(v, 3) for v in dash) for _, _, dash in intervals if dash}
+            styles.add("dashed" if broken or explicit else "solid")
+            patterns.update(explicit)
+        signature.append((angle, pitch(carriers), tuple(sorted(styles)), tuple(sorted(patterns))))
+    return tuple(signature), (pitch(x for x, _ in dots), pitch(y for _, y in dots)) if dots else ()

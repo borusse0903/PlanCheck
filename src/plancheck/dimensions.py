@@ -17,6 +17,11 @@ def _measurements(runs, stations, items, texts, across):
             last = groups[-1][-1]
             gap = run[0] - last[1]
             same_baseline = abs(run[2] - last[2]) <= .18
+            # A narrow digit such as 1 can leave extra white space before
+            # a decimal separator in PDFs that paint each glyph separately.
+            decimal_gap = (same_baseline and texts[last[3]][-1:].isdigit()
+                           and texts[run[3]] in {",", "."})
+            max_gap = 1.05 if decimal_gap else .85
             # CAD exports may paint the final millimetre digit as a separate superscript.
             bounds = items[run[3]].geometry.bounds
             prior = items[last[3]].geometry.bounds
@@ -26,7 +31,7 @@ def _measurements(runs, stations, items, texts, across):
                 and 0 < bounds[across + 2] - bounds[across] < .8 * (prior[across + 2] - prior[across])
                 and any("," in texts[part[3]] or "." in texts[part[3]] for part in groups[-1])
             )
-            if -.15 <= gap <= .85 and run[4] == last[4] and (same_baseline or superscript):
+            if -.15 <= gap <= max_gap and run[4] == last[4] and (same_baseline or superscript):
                 groups[-1].append(run)
                 continue
         groups.append([run])

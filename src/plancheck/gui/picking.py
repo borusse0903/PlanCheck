@@ -154,10 +154,10 @@ class ObjectGroupSelection:
 def _group_selections(source, index, modified, size):
     page, = analyze_pdf(source, page_index=index).pages
     sheet_to_pdf = _sheet_transform(page).inverse()
-    primitives, _ = normalize_page(page, frozenset({"line", "curve", "dimension", "hatch"}), .1)
+    primitives, _ = normalize_page(page, frozenset({"line", "curve", "dimension", "hatch", "text"}), .1)
     lines, objects = {}, {}
     for item in primitives:
-        if item.kind in {"dimension", "hatch"}:
+        if item.kind in {"dimension", "hatch"} or (item.kind == "text" and len(item.object_paths) > 1):
             selection = ObjectGroupSelection(item.object_paths)
             objects.update((ref, selection) for ref in item.object_paths)
             continue

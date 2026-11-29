@@ -1,11 +1,11 @@
 """Bausteine der PlanCheck-Fensteransichten."""
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
     QHBoxLayout, QLabel, QLineEdit,
-    QScrollArea, QSizePolicy, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionFrame, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import theme
@@ -60,7 +60,7 @@ class TitleBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.6</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.7</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -101,6 +101,35 @@ class TitleBar(QFrame):
         self.drag_origin = None
 
 
+class FilenameField(QLineEdit):
+    def __init__(self):
+        self.filename = ""
+        super().__init__(objectName="filename", readOnly=True)
+
+    def set_path(self, path):
+        self.filename = (path.stem if path.suffix.lower() == ".pdf" else path.name) if path else ""
+        self.setToolTip(path.name if path else "")
+        self._refresh_text()
+
+    def _refresh_text(self):
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        contents = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
+        margins = self.textMargins()
+        width = max(0, contents.width() - margins.left() - margins.right() - 4)
+        self.setText(self.fontMetrics().elidedText(self.filename, Qt.TextElideMode.ElideMiddle, width))
+        self.setCursorPosition(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh_text()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._refresh_text()
+
+
 class FileField(QWidget):
     browse = Signal()
 
@@ -115,9 +144,9 @@ class FileField(QWidget):
         row = QHBoxLayout(panel)
         row.setContentsMargins(12, 0, 7, 0)
         symbol = QLabel()
-        symbol.setPixmap(theme.icon("pdf", theme.RED, 28).pixmap(28, 28))
+        symbol.setPixmap(theme.pdf_file_pixmap())
         row.addWidget(symbol)
-        self.text = QLineEdit(objectName="filename", readOnly=True)
+        self.text = FilenameField()
         self.text.setPlaceholderText("PDF-Datei auswählen")
         self.text.setAccessibleName(title)
         row.addWidget(self.text, 1)
@@ -129,8 +158,7 @@ class FileField(QWidget):
         column.addWidget(panel)
 
     def set_path(self, path):
-        self.text.setText(path.name if path else "")
-        self.text.setToolTip(str(path) if path else "")
+        self.text.set_path(path)
 
 
 class SidebarRow(QFrame):
@@ -219,10 +247,14 @@ class Switch(QToolButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
+        track = QRectF(self.rect()).adjusted(1, 2, -1, -2)
+        cap_radius = track.height() / 2
         p.setBrush(QColor("#f00600" if self.isChecked() else "#778490"))
-        p.drawRoundedRect(QRectF(1, 2, 51, 27), 13, 13)
+        p.drawRoundedRect(track, cap_radius, cap_radius)
         p.setBrush(QColor("white"))
-        p.drawEllipse(QRectF(27 if self.isChecked() else 5, 5, 21, 21))
+        radius = cap_radius - 3
+        x = track.right() - cap_radius if self.isChecked() else track.left() + cap_radius
+        p.drawEllipse(QPointF(x, track.center().y()), radius, radius)
         if self.hasFocus():
             p.setPen(QColor("#98c5ff"))
             p.setBrush(Qt.BrushStyle.NoBrush)

@@ -113,7 +113,7 @@ def grouped_paints(pdf, document, kinds):
     tagged_ops = {}
     for index, model in enumerate(document.pages):
         inspected = kinds | {"line", "area"} if "curve" in kinds else kinds
-        primitives, _ = normalize_page(model, inspected, 0.1)
+        primitives, _ = normalize_page(model, inspected, 0.1, ignore_colors=True)
         if not primitives:
             continue
         groups = {

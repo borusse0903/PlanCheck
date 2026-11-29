@@ -87,14 +87,14 @@ def test_change_colors_and_coincident_layers(tmp_path):
     output = tmp_path / "out.pdf"
     report = export_pdf_result(before, after, output, ComparisonOptions(max_move_mm=3))
     assert report.uncertain_changes == 0
-    assert report.marked_changes == 7
+    assert report.marked_changes == 5
     assert (before.read_bytes(), after.read_bytes()) == source_bytes
     image = render(output)
     for x, y, color in (
         (20, 20, (0, 0, 0)), (20, 45, GOLD), (20, 50, RED),
         (20, 70, (0, 0, 0)), (45.5, 70, RED),
-        (20, 95, RED), (20, 96.5, GOLD), (20, 120, GOLD), (20, 145, RED),
-        (100, 58, RED), (100, 57, GOLD),
+        (20, 95, (0, 0, 255)), (20, 120, GOLD), (20, 145, RED),
+        (100, 64, (51, 153, 51)), (100, 57, WHITE),
     ):
         assert neighborhood(image, x, y, color), (x, y, color)
     with pikepdf.open(output) as pdf:
@@ -102,6 +102,14 @@ def test_change_colors_and_coincident_layers(tmp_path):
             obj.get("/Subtype") == pikepdf.Name.Image
             for obj in pdf.objects if isinstance(obj, pikepdf.Stream)
         )
+
+
+def test_recolored_vector_text_uses_original_ink_without_change_marks(tmp_path):
+    before = make_pdf(tmp_path / "before.pdf", b"BT /F1 12 Tf 30 60 Td (Wand) Tj ET")
+    after = make_pdf(tmp_path / "after.pdf", b"1 0 0 rg BT /F1 12 Tf 30 60 Td (Wand) Tj ET")
+    output = tmp_path / "out.pdf"
+    assert export_pdf_result(before, after, output).marked_changes == 0
+    assert render(output).tobytes() == render(after).tobytes()
 
 
 @pytest.mark.parametrize(("old_line", "new_line", "old_marks", "new_marks"), [
@@ -597,3 +605,70 @@ def test_export_marks_contiguous_line_with_mixed_widths(tmp_path):
     assert neighborhood(rendered, 40, 50, RED)
     assert neighborhood(rendered, 90, 40, GOLD)
     assert neighborhood(rendered, 90, 50, RED)
+
+
+@pytest.mark.parametrize("encoding", ["pattern", "strokes"])
+@pytest.mark.parametrize("revision", ["phase", "recolor", "longer", "shorter", "material"])
+def test_hatch_compares_extent_and_material_independently(tmp_path, encoding, revision):
+    def fixture(name, width, phase, alternating, recolor=False):
+        path = tmp_path / name
+        ink = "1 0 1 RG" if recolor else "0 G"
+        if encoding == "strokes":
+            strokes = "".join(
+                f"{x + phase} 20 m {x + phase + 60} 80 l "
+                + ("[5 3] 0 d S [] 0 d\n" if alternating and i % 2 else "S\n")
+                for i, x in enumerate(range(-40, 160, 8))
+            )
+            return make_pdf(path, (
+                f"1 w 20 20 {width} 60 re S q 20 20 {width} 60 re W n .25 w {ink}\n{strokes} Q"
+            ).encode())
+
+        def pattern(pdf, page):
+            dash = "[5 3] 0 d " if alternating else ""
+            cell = pdf.make_stream(f".25 w {ink} 0 0 m 16 16 l S {dash} 8 0 m 24 16 l S".encode())
+            cell.Type = pikepdf.Name.Pattern
+            cell.PatternType = cell.PaintType = cell.TilingType = 1
+            cell.BBox = pikepdf.Array([0, 0, 16, 16])
+            cell.XStep = cell.YStep = 16
+            cell.Matrix = pikepdf.Array([1, 0, 0, 1, phase, 0])
+            cell.Resources = pikepdf.Dictionary()
+            page.Resources.Pattern = pikepdf.Dictionary(P=cell)
+
+        return make_pdf(path, f"/Pattern cs /P scn 20 20 {width} 60 re f".encode(), book=pattern)
+
+    before = fixture("before.pdf", 75, 0, False)
+    width = {"longer": 125, "shorter": 50}.get(revision, 75)
+    after = fixture("after.pdf", width, 1 if revision == "phase" else 0, revision == "material",
+                    recolor=revision == "recolor")
+    output = tmp_path / "result.pdf"
+    comparison = ComparisonOptions(exclude=frozenset(KINDS) - {"hatch"})
+    report = export_pdf_result(before, after, output, comparison, collect_comparisons=True)
+    change, = report.page_comparisons[0].changes
+    image = render(output)
+
+    def color_at(x, y):
+        return image.getpixel((4 * x, image.height - 1 - 4 * y))
+
+    def tinted(x, y, yellow=False):
+        r, g, b = color_at(x, y)
+        return (g - b > 10) if yellow else (r - g > 20)
+
+    if revision in {"phase", "recolor"}:
+        assert change.category == "unchanged"
+        assert report.marked_changes == 0
+        assert image.tobytes() == render(after).tobytes()
+    elif revision == "material":
+        assert change.category == "properties_changed"
+        assert change.before_region_wkt == ""
+        assert tinted(55, 43)
+        assert export_pdf_result(before, after, output, comparison,
+                                 PdfExportOptions(show_new_marks=False)).marked_changes == 0
+    else:
+        assert change.category == "geometry_changed"
+        assert not tinted(52, 42) and not tinted(52, 42, yellow=True)
+        if revision == "longer":
+            assert change.before_region_wkt == ""
+            assert tinted(114, 46)
+        else:
+            assert change.after_region_wkt == ""
+            assert tinted(84, 46, yellow=True)

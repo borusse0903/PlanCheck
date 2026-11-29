@@ -50,7 +50,7 @@ def test_all_definite_change_categories(tmp_path):
     assert categories["moved"].geometric_heuristic
     assert categories["geometry_changed"].geometric_heuristic
     assert categories["properties_changed"].changed_properties == (
-        "dash_array_mm", "dash_phase_mm", "line_type", "pattern_mm", "stroke_rgba", "stroke_width_mm",
+        "dash_array_mm", "dash_phase_mm", "line_type", "pattern_mm", "stroke_width_mm",
     )
 
 
@@ -333,10 +333,10 @@ def test_segmented_drawings_render_identically(tmp_path):
 
 def test_moved_line_can_also_have_changed_properties(tmp_path):
     before = _pdf(tmp_path / "before.pdf", b"10 20 m 30 20 l S")
-    after = _pdf(tmp_path / "after.pdf", b"1 0 0 RG 10 25 m 30 25 l S")
+    after = _pdf(tmp_path / "after.pdf", b"1 0 0 RG 2 w 10 25 m 30 25 l S")
     change, = compare_pdfs(before, after).pages[0].changes
     assert change.category == "moved"
-    assert change.changed_properties == ("stroke_rgba",)
+    assert change.changed_properties == ("stroke_width_mm",)
 
 
 def test_reversed_dash_phase_accounts_for_direction(tmp_path):
@@ -365,6 +365,14 @@ def test_identical_pdf_and_renamed_copy_have_zero_discrepancies(tmp_path):
     assert output.is_file()
     assert report.marked_changes == report.uncertain_changes == 0
     assert len(report.page_comparisons[0].changes) == 2
+
+
+def test_contiguous_line_does_not_split_on_recoloring(tmp_path):
+    before = _pdf(tmp_path / "before.pdf", b"1 w 10 40 m 80 40 l S")
+    after = _pdf(tmp_path / "after.pdf", b"1 w 10 40 m 40 40 l S 1 0 0 RG 40 40 m 80 40 l S")
+    page, = compare_pdfs(before, after).pages
+    change, = page.changes
+    assert change.category == "unchanged" and not change.changed_properties
 
 
 def test_contiguous_stroke_width_changes_remain_one_line(tmp_path):
@@ -478,7 +486,7 @@ def test_shared_corner_disambiguates_changed_wall_end(tmp_path):
     before = _exterior_wall_pdf(tmp_path / "before.pdf", b"20 40 m 100 40 l S 20 40 m 20 52 l S")
     after = _exterior_wall_pdf(tmp_path / "after.pdf", b"""
         20 40 m 115 40 l S   20 40 m 20 52 l S
-        1 0 0 RG 30 40 m 130 40 l S
+        2 w 30 40 m 130 40 l S
     """)
     page, = compare_pdfs(before, after).pages
     extension, = [change for change in page.changes if change.after_sections_mm]

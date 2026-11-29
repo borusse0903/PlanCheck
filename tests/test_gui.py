@@ -111,6 +111,38 @@ def test_uncertain_changes_stay_internal(app, window, monkeypatch, tmp_path, war
     assert window.status.toolTip() == "\n".join(warnings)
 
 
+def test_picking_fragmented_text_keeps_adjacent_columns_separate(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import ObjectGroupSelection, pick_element
+    from plancheck.normalize import normalize_page
+
+    path = tmp_path / "text-columns.pdf"
+    commands = []
+    labels = ("OKBF", "Oberkante fertig", "UKSR", "Unterkante roh", "RA", "Rauchableitung")
+    positions = []
+    x = 10
+    for label in labels:
+        positions.append(x)
+        for char in label:
+            commands.append(f"BT /F 8 Tf {x} 30 Td ({char}) Tj ET")
+            x += 2 if char == " " else 4.8
+        x += 11
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(400, 60))
+        page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F=pikepdf.Dictionary(
+            Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Courier,
+        )))
+        page.Contents = pdf.make_stream("\n".join(reversed(commands)).encode())
+        pdf.save(path)
+    model, = analyze_pdf(path).pages
+    groups, _ = normalize_page(model, frozenset({"text"}), .1)
+    assert tuple(group.properties["text"] for group in groups) == labels
+    for x, group in zip(positions, groups):
+        selection, _ = pick_element(path, 0, ((x + 2.4) / 400, 1 - 33 / 60), .2)
+        assert isinstance(selection, ObjectGroupSelection)
+        assert selection.object_paths == group.object_paths
+
+
 def test_picking_one_chord_highlights_circle_without_leader(app, tmp_path):
     from math import cos, sin, tau
 
@@ -161,7 +193,11 @@ def test_picking_dimension_marks_its_members_without_parallel_chain(app, tmp_pat
     for y in (60, 76):
         for a, b in ((25, 61), (61, 97)):
             commands.append(f"{a} {y} m {b} {y} l S")
-            commands.append(f"BT /F 6 Tf {a + 12} {y + 2} Td (3,60) Tj ET")
+            if (a, y) == (25, 76):
+                for text, x in (("21", 37), (",", 45.2), ("00", 48.5)):
+                    commands.append(f"BT /F 6 Tf {x} {y + 2} Td ({text}) Tj ET")
+            else:
+                commands.append(f"BT /F 6 Tf {a + 12} {y + 2} Td (3,60) Tj ET")
         for x in (25, 61, 97):
             commands += [f"{x} {y - 3} m {x} {y + 4} l S",
                          f"{x - 2} {y - 2} m {x + 2} {y + 2} l S"]
@@ -180,6 +216,7 @@ def test_picking_dimension_marks_its_members_without_parallel_chain(app, tmp_pat
     neighbor = select(45, 76)
     assert isinstance(selected, ObjectGroupSelection)
     assert isinstance(neighbor, ObjectGroupSelection)
+    assert len(neighbor.object_paths) == 12
     assert len(selected.object_paths) == 10
     assert selected == select(82, 60) == select(25, 59) == select(39, 64)
     assert set(selected.object_paths).isdisjoint(neighbor.object_paths)
@@ -218,7 +255,7 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
         click(window.findChild(QToolButton, name))
     assert not window.compare_button.isEnabled()
     wait(app, lambda: all(window.plans) and all(view.canvas.image is not None for view in window.previews))
-    assert window.fields[0].text.text() == a.name
+    assert window.fields[0].text.text() == a.stem
 
     canvas = window.previews[0].canvas
     canvas.step_zoom(1)
@@ -276,12 +313,38 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
     assert window.paths == [a, b] and window.stack.currentIndex() == 0
 
 
+def test_plan_colors_popup_opens_below_field(app, window):
+    dialog = SettingsDialog(window.prefs, window)
+    dialog.move(35, 35)
+    dialog.show()
+    mode = dialog.mode
+    try:
+        assert [mode.itemText(i) for i in range(mode.count())] == [
+            "Schwarz", "Grau", "Graustufen", "Originalfarben",
+        ]
+        assert mode.currentData() == "original"
+        mode.setCurrentIndex(mode.findData("gray"))
+        mode.showPopup()
+        view = mode.view()
+        wait(app, view.isVisible)
+        popup_top = view.window().mapToGlobal(QPoint()).y()
+        field_bottom = mode.mapToGlobal(QPoint(0, mode.height())).y()
+        assert abs(popup_top - field_bottom) <= 2
+        assert all(view.viewport().rect().contains(view.visualRect(mode.model().index(i, 0)))
+                   for i in range(mode.count()))
+    finally:
+        mode.hidePopup()
+        dialog.close()
+
+
 def test_settings_preferences(app, window):
     dialog = SettingsDialog(window.prefs, window)
     compare_dimension, keep_dimension = dialog.types["dimension"]
     assert not compare_dimension.isChecked() and keep_dimension.isChecked()
     hatch = dialog.types["hatch"]
-    assert not hatch[0].isChecked() and hatch[1].isChecked() and hatch[1].isEnabled()
+    assert hatch[0].isChecked() and hatch[1].isChecked() and not hatch[1].isEnabled()
+    hatch[0].setChecked(False)
+    assert hatch[1].isEnabled()
     row = dialog.types["area"]
     assert not row[0].isChecked() and row[1].isChecked() and row[1].isEnabled()
     image = dialog.types["image"]
@@ -381,7 +444,7 @@ def test_pdf_errors_and_swap(app, window, tmp_path):
     wait(app, lambda: all(window.plans))
     click(window.findChild(QToolButton, "swapPlans"))
     assert window.paths == [b, a]
-    assert window.fields[0].text.text() == b.name
+    assert window.fields[0].text.text() == b.stem
 
 
 def test_a0_preview_renders_only_requested_pixels(tmp_path):
@@ -407,6 +470,11 @@ def test_settings_dialog_applies_and_persists_via_start_menu(app, window):
     def accept():
         dialog = app.activeModalWidget()
         assert isinstance(dialog, SettingsDialog)
+        assert tuple(dialog.types) == ("line", "curve", "hatch", "area", "text", "dimension", "image")
+        assert [kind for kind, (compare, _) in dialog.types.items() if compare.isChecked()] == [
+            "line", "curve", "hatch",
+        ]
+        assert all(keep.isChecked() for _, keep in dialog.types.values())
         dialog.types["text"][0].setChecked(True)
         dialog.mode.setCurrentIndex(dialog.mode.findData("black"))
         dialog.accept()
@@ -420,9 +488,26 @@ def test_settings_dialog_applies_and_persists_via_start_menu(app, window):
     QTimer.singleShot(0, accept)
     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(settings).center())
     assert window.prefs.plan_mode == "black"
-    assert window.prefs.excluded == {"area", "image", "hatch", "dimension"}
+    assert window.prefs.excluded == {"area", "image", "dimension"}
     assert window.prefs.hidden == frozenset()
     assert load_preferences(window.settings) == window.prefs
+
+
+def test_saved_filters_enable_hatch_once_and_keep_other_choices(tmp_path):
+    from dataclasses import replace
+
+    settings = QSettings(str(tmp_path / "gui.ini"), QSettings.Format.IniFormat)
+    settings.setValue("filter/hatchConfigured", True)
+    settings.setValue("filter/dimensionConfigured", True)
+    settings.setValue("filter/excluded", "curve,hatch,image")
+    settings.setValue("filter/hidden", "curve,hatch")
+    prefs = load_preferences(settings)
+    assert prefs.excluded == {"curve", "image"}
+    assert prefs.hidden == {"curve"}
+    assert load_preferences(settings) == prefs
+    choice = replace(prefs, excluded=prefs.excluded | {"hatch"})
+    store_preferences(settings, choice)
+    assert load_preferences(settings) == choice
 
 
 @pytest.mark.parametrize("width", [880, 1440])
@@ -493,13 +578,13 @@ def test_start_menu_opens_above_full_height_button(app, window, monkeypatch):
     menu = button.findChild(QMenu, "startMenu")
     assert button.size() == button.iconSize() == QSize(64, 64)
     assert button.toolTip() == ""
-    assert button.parentWidget().height() == 70
-    assert button.y() == 3
-    assert button.parentWidget().height() - button.y() - button.height() == 3
+    assert button.parentWidget().height() == 81
+    assert (button.x(), button.y()) == (8, 9)
+    assert button.parentWidget().height() - button.y() - button.height() == 8
     for name in ("mode_pointer", "mode_hand", "fitPlans"):
         tool = window.findChild(QToolButton, name)
         assert tool.size() == QSize(48, 48)
-        assert tool.y() == 11
+        assert tool.y() == 17
 
     calls = []
     monkeypatch.setattr(QMessageBox, "about", lambda *args: calls.append(args[1]))

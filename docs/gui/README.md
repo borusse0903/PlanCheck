@@ -1,4 +1,4 @@
-# PlanCheck 0.6 – Desktop-Oberfläche
+# PlanCheck 0.7 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 
@@ -66,19 +66,28 @@ erkannten Maßkette färbt ihre Maßlinie, Endzeichen, Maßhilfslinien und
 Maßzahlen rot. Parallele und getrennte Maßketten bleiben einzeln auswählbar.
 Ein Klick auf ein Segment eines erkannten Kreises markiert den gesamten
 Umriss. Kreise gehören zum Elementtyp **Kurven**.
+Zeichen und Wörter auf derselben Grundlinie werden bei passender Schrift und
+kleinem Abstand zu einem Text zusammengefasst. Ein Klick markiert den gesamten
+Text. Spalten mit größerem Abstand bleiben getrennt auswählbar.
 Ein Klick auf eine freie Stelle hebt die
 Auswahl auf. Die Auswahl gilt nur für die Vorschau. Text und Bilder werden
 über ihre Objektumrisse getroffen. PDF-Anmerkungen und komplexe kombinierte
 Ebenenregeln sind bei der Einzelauswahl nur eingeschränkt unterstützt.
 
 Unter **Einstellungen** gibt es den Elementtyp **Schraffuren**. Der Vergleich
-ist standardmäßig ausgeschaltet und **In Ausgabe behalten** ist aktiviert.
+ist standardmäßig eingeschaltet und **In Ausgabe behalten** ist aktiviert.
+Beim ersten Start mit dem neuen Standard schaltet PlanCheck den
+Schraffurvergleich auch in bestehenden Profilen einmalig ein.
 Die Einstellung gilt für explizite PDF-Kachelmuster und erkannte schmale
 Schraffurstreifen sowie gerahmte Musterfelder mit gemeinsamem rechteckigem
 Clipping. Ein Klick auf einen Musterstrich oder Punkt markiert das Muster
 des Felds. Randlinien bleiben separat. Andere
 Strichschraffuren bleiben Einzelgeometrie. Beibehaltene Musterzellen
 behalten im Vektor-Export zunächst ihre Originalfarben.
+Ist der Schraffurvergleich aktiviert, markiert PlanCheck bei gleichem Muster
+nur die geänderte Fläche. Eine neue Musterart färbt die gesamte neue
+Schraffurfläche rot. Der Musterursprung allein zählt dabei nicht als Änderung,
+wenn er aus der PDF-Mustermatrix oder der erkannten Strichfamilie hervorgeht.
 
 Der Elementtyp **Bemaßungen** ist standardmäßig vom Vergleich ausgeschlossen
 und bleibt in der Ausgabe. Erkennt PlanCheck eine Kette mit gerader

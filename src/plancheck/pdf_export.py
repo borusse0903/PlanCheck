@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from typing import Literal
 
 import pikepdf
+from shapely import from_wkt
 from shapely.geometry import LineString
 
 from .compare import ComparisonOptions, PageComparison, _analyze_pair, _compare_page
@@ -116,7 +117,7 @@ def _draw_mark_outline(item, color, old, opposite=None):
         width = max(width, _stroke_width(opposite) if opposite else width) + 0.65
     path = _vector(item)
     commands = ["q", _command("RG", *color), _command("w", width)]
-    if item.kind in {"line", "curve"} or (item.kind == "hatch" and item.fill_rule is None):
+    if item.kind in {"line", "curve"}:
         props = item.properties
         commands += [_command("J", props.get("line_cap") or 0), _command("j", props.get("line_join") or 0)]
         dash = props.get("dash_array_mm")
@@ -211,8 +212,20 @@ def _end_section_clip(item, sections):
     return [*commands, "W", "n"]
 
 
-def _append_overlay(pdf, page, page_model, index, marks, old_assets, new_assets, options, warnings):
-    if not marks:
+def _region_path(geometry):
+    if geometry.geom_type == "Polygon":
+        for ring in (geometry.exterior, *geometry.interiors):
+            points = ring.coords
+            yield _command("m", *points[0])
+            yield from (_command("l", *point) for point in points[1:-1])
+            yield "h"
+    elif hasattr(geometry, "geoms"):
+        for part in geometry.geoms:
+            yield from _region_path(part)
+
+
+def _append_overlay(pdf, page, page_model, index, marks, hatch_regions, old_assets, new_assets, options, warnings):
+    if not marks and not hatch_regions:
         return
     old_color, new_color = _color(options.old_color), _color(options.new_color)
     resources = pikepdf.Dictionary(
@@ -231,10 +244,7 @@ def _append_overlay(pdf, page, page_model, index, marks, old_assets, new_assets,
     prepared = []
     for old, item, opposite, replay_old, sections in marks:
         assets = old_assets if old else new_assets
-        # Inferred hatch vectors already consist of visible, clipped strokes.
-        variants = {()} if (item.kind == "hatch" and item.fill_rule is None) else {
-            assets.clips.get((index, ref), ()) for ref in item.object_paths
-        }
+        variants = {assets.clips.get((index, ref), ()) for ref in item.object_paths}
         if len(variants) == 1:
             clip = _clip_commands(next(iter(variants)))
         else:
@@ -258,8 +268,11 @@ def _append_overlay(pdf, page, page_model, index, marks, old_assets, new_assets,
                 content += ["q", *clip, "/PCTint gs", _command("cm", *_basis(item.quad)), f"{name} Do", "Q"]
 
     # Paint filled highlights first and every outline later, including old outlines.
+    for old, geometry in hatch_regions:
+        color = old_color if old else new_color
+        content += ["q", _command("rg", *color), "/PCTint gs", *_region_path(geometry), "f*", "Q"]
     for old, item, _, _, clip in prepared:
-        if item.fill_rule and item.kind in {"area", "hatch"}:
+        if item.kind == "area":
             color = old_color if old else new_color
             content += ["q", *clip, _command("rg", *color), "/PCTint gs", *_vector(item),
                         "f*" if item.fill_rule == "evenodd" else "f", "Q"]
@@ -328,6 +341,7 @@ def export_pdf_result(
         if collect_comparisons:
             comparisons.append(report)
         old_marks, new_marks = [], []
+        hatch_regions = []
         for change in report.changes:
             if change.category == "uncertain":
                 uncertain += 1
@@ -336,6 +350,18 @@ def export_pdf_result(
                 continue
             old = old_primitives[change.before_id] if change.category in _OLD else None
             new = new_primitives[change.after_id] if change.category in _NEW else None
+            if (old or new).kind == "hatch":
+                regions = []
+                for is_old, item, region, show in (
+                    (True, old, change.before_region_wkt, options.show_old_marks),
+                    (False, new, change.after_region_wkt, options.show_new_marks),
+                ):
+                    if item is not None and region != "" and show:
+                        geometry = item.comparison_geometry if region is None else from_wkt(region)
+                        regions.append((is_old, geometry))
+                marked += bool(regions)
+                hatch_regions.extend(regions)
+                continue
             show_old = old is not None and change.before_sections_mm != () and options.show_old_marks
             show_new = new is not None and change.after_sections_mm != () and options.show_new_marks
             marked += int(show_old or show_new)
@@ -350,7 +376,7 @@ def export_pdf_result(
                 new_requests.setdefault(index, set()).update(new.object_paths)
         warnings.extend(f"Seite {index + 1}, Alt: {value}" for value in report.before_warnings)
         warnings.extend(f"Seite {index + 1}, Neu: {value}" for value in report.after_warnings)
-        jobs.append((new_page or old_page, old_marks + new_marks))
+        jobs.append((new_page or old_page, old_marks + new_marks, hatch_regions))
 
     old_assets = read_assets(before, old_document, old_requests, image_requests, warnings)
     new_assets = read_assets(after, new_document, new_requests, {}, warnings)
@@ -368,13 +394,13 @@ def export_pdf_result(
         new_count = len(output.pages)
         if new_count != len(new_document.pages):
             raise ValueError("Die Ausgabegrundlage hat eine andere Seitenanzahl als Plan B.")
-        for index, (model, marks) in enumerate(jobs):
+        for index, (model, marks, hatch_regions) in enumerate(jobs):
             if index < new_count:
                 page = output.pages[index]
                 editor.rewrite_page(page, paints.get(index))
             else:
                 page = _blank_from_old(output, old_pdf.pages[index])
-            _append_overlay(output, page, model, index, marks, old_assets, new_assets, options, warnings)
+            _append_overlay(output, page, model, index, marks, hatch_regions, old_assets, new_assets, options, warnings)
         warnings.extend(sorted(editor.warnings))
         with NamedTemporaryFile(dir=destination.parent, suffix=".pdf", delete=False) as temporary:
             tmp = Path(temporary.name)

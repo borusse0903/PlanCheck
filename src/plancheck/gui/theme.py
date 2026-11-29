@@ -9,11 +9,13 @@ from PySide6.QtWidgets import QFrame, QToolButton
 
 INK = "#11171d"
 WHITE = "#ffffff"
+DIALOG_BACKGROUND = "#f0f3f6"
 RED = "#f20000"
 FONT = "Segoe UI"
 TITLE_HEIGHT = 50
 PDF_FIELD_HEIGHT = 55
-FOOTER_HEIGHT = 70
+FOOTER_HEIGHT = 81
+FOOTER_DIVIDER_HEIGHT = 1
 START_BUTTON_SIZE = 64
 START_BUTTON_HOVER_OPACITY = 0.6
 START_BUTTON_HOVER_DURATION_MS = 500
@@ -49,10 +51,19 @@ QToolButton[role="outline"] {{ background:transparent; color:white; border:1px s
 QToolButton[role="outline"]:hover {{ background:#424b55; }}
 QFrame#fileField {{ background:{LIGHT}; border:1px solid #b4becb; border-radius:11px; }}
 QLineEdit#filename {{ background:transparent; border:0; padding:0; font-size:20px; font-weight:650; }}
+/* The luminance picker paints its pointer margin using the child window color. */
+QColorDialog#changeColorDialog QWidget {{ background-color:{DIALOG_BACKGROUND}; }}
+QColorDialog#changeColorDialog QPushButton {{ background:{LIGHT}; }}
+QColorDialog#changeColorDialog QPushButton:hover {{ background:#e6ebf1; }}
+QColorDialog#changeColorDialog QLineEdit, QColorDialog#changeColorDialog QSpinBox {{
+    background:{WHITE}; color:{INK};
+}}
 QFrame#pill {{ background:{LIGHT}; border:1px solid #aeb7c2; border-radius:16px; }}
 QToolButton[role="pill"] {{ border-radius:14px; background:{LIGHT}; padding:1px; }}
 QLabel#zoom {{ font-size:20px; font-weight:750; }}
 QComboBox {{ background:{LIGHT}; border:1px solid #bcc5cf; border-radius:8px; min-height:30px; padding:2px 10px; font-weight:700; }}
+QComboBox#planColors {{ combobox-popup: 0; }}
+QComboBox#planColors QAbstractItemView {{ outline: 0; }}
 QComboBox::drop-down {{ border:0; width:25px; }}
 QComboBoxPrivateContainer {{ background:{WHITE}; }}
 QComboBox QAbstractItemView {{
@@ -77,7 +88,7 @@ QCheckBox {{ spacing:6px; }}
 QCheckBox::indicator {{ width:16px;height:16px;border:2px solid #29323b;border-radius:3px;background:white; }}
 QCheckBox::indicator:checked {{ background:#28333e;border-color:#28333e; }}
 QLabel#status {{ color:#eef1f4; font-size:13px; }}
-QDialog {{ background:#f0f3f6; }}
+QDialog {{ background:{DIALOG_BACKGROUND}; }}
 """
 
 
@@ -94,6 +105,36 @@ def tint(color):
 
 def application_icon():
     return QIcon(str(Path(__file__).with_name("assets") / "plancheck.ico"))
+
+
+def _stronger_asset(filename, size, *, fringe_opacity=0.22):
+    source = QPixmap(str(Path(__file__).with_name("assets") / filename))
+    if source.isNull():
+        return source
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    left, top = (size - source.width()) // 2, (size - source.height()) // 2
+    # Give the original contour a light one-pixel fringe at toolbar size.
+    painter.setOpacity(fringe_opacity)
+    for x, y in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        painter.drawPixmap(left + x, top + y, source)
+    painter.setOpacity(1)
+    painter.drawPixmap(left, top, source)
+    painter.end()
+    return pixmap
+
+
+def hand_tool_icon():
+    hand = QIcon()
+    for filename, state in (("hand.png", QIcon.State.Off), ("hand-active.png", QIcon.State.On)):
+        hand.addPixmap(_stronger_asset(filename, 25), QIcon.Mode.Normal, state)
+    return hand
+
+
+def pdf_file_pixmap():
+    pixmap = _stronger_asset("pdf.png", 28, fringe_opacity=0.36)
+    return icon("pdf", RED, 28).pixmap(28, 28) if pixmap.isNull() else pixmap
 
 
 def icon(name, color=INK, size=23):
@@ -181,6 +222,12 @@ def icon(name, color=INK, size=23):
         line((12, 3), (12, 17), (6, 11))
         line((12, 17), (18, 11))
         line((4, 21), (20, 21))
+    elif name == "eyedropper":
+        line((12, 5), (3, 5), (3, 17), (21, 17), (21, 12))
+        line((8, 21), (16, 21))
+        polygon((16, 5), (20, 2), (22, 4), (19, 8))
+        line((15, 6), (18, 9))
+        line((16, 7), (10, 13), (10, 15), (12, 15), (18, 9))
     elif name == "refresh":
         painter.drawArc(QRectF(4, 4, 16, 16), 28 * 16, 290 * 16)
         line((19, 3), (20, 9), (15, 9))
@@ -221,7 +268,7 @@ def button(symbol, label="", *, role="", color=INK, size=22, tip=""):
 class FooterBar(QFrame):
     def paintEvent(self, event):
         painter = QPainter(self)
-        gradient = QLinearGradient(0, 0, 0, self.height())
+        gradient = QLinearGradient(0, FOOTER_DIVIDER_HEIGHT, 0, self.height())
         for offset, color in ((0, "#747e89"), (.28, "#39434e"), (1, "#10171f")):
             gradient.setColorAt(offset, tint(color))
         painter.fillRect(self.rect(), gradient)
@@ -253,7 +300,7 @@ class Ribbon(QFrame):
         p.fillPath(red, tint("#e60000"))
 
 STYLESHEET += """
-QLabel#wordmark { font-size:34px; font-weight:800; }
+QLabel#wordmark { font-size:28px; font-weight:800; }
 QToolButton#compareButton { font-size:25px; padding:5px 14px; }
 QToolButton#saveResult { font-size:21px; padding:6px 19px; min-width:198px; }
 QToolButton#compareButton[compact="true"] { font-size:17px; padding:4px 5px; }

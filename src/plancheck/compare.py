@@ -8,6 +8,7 @@ from pathlib import Path
 
 from shapely.affinity import translate
 from shapely.geometry import Point, box
+from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 from .extract import analyze_pdf
@@ -54,6 +55,8 @@ class Change:
     candidate_after_ids: tuple[int, ...] = ()
     before_sections_mm: tuple[LineSection, ...] | None = None
     after_sections_mm: tuple[LineSection, ...] | None = None
+    before_region_wkt: str | None = None
+    after_region_wkt: str | None = None
 
 
 @dataclass(frozen=True)
@@ -235,13 +238,30 @@ def _match_change(category, i, j, old, new, offset, tolerance, sections=None):
         category == "geometry_changed" and _text_revision(old, new, offset, tolerance)
     ):
         category = "properties_changed"
+    old_region = new_region = None
+    if old.primitive.kind == "hatch" and category in {"geometry_changed", "properties_changed"}:
+        a, b = old.primitive.comparison_geometry, new.primitive.comparison_geometry
+        if category == "properties_changed":
+            old_region, new_region = "", b.wkt
+        else:
+            old_region = _hatch_difference(a, b, tolerance)
+            new_region = b.wkt if properties else _hatch_difference(b, a, tolerance)
     return Change(
         category, i, j, changed_properties=properties,
         displacement_mm=offset if category == "moved" else None,
         geometric_heuristic=category in ("moved", "geometry_changed"),
         before_sections_mm=sections[0] if sections is not None else None,
         after_sections_mm=sections[1] if sections is not None else None,
+        before_region_wkt=old_region, after_region_wkt=new_region,
     )
+
+
+def _hatch_difference(area, other, tolerance):
+    difference = area.difference(other)
+    limit = other.buffer(tolerance)
+    parts = difference.geoms if hasattr(difference, "geoms") else (difference,)
+    meaningful = [part for part in parts if part.difference(limit).area > 1e-10]
+    return unary_union(meaningful).wkt if meaningful else ""
 
 
 def _geometry_candidate(old, new, offset, tolerance):
@@ -594,6 +614,7 @@ class _Matcher:
 
     def compare(self):
         self._apply_stage("unchanged")
+        self._match_hatch_extents()
         self._match_line_ends()
         if self.options.max_move_mm > self.options.tolerance_mm:
             self._apply_stage("moved")
@@ -601,6 +622,45 @@ class _Matcher:
         self.changes.extend(Change("removed", i) for i in sorted(self.remaining_before))
         self.changes.extend(Change("added", after_id=j) for j in sorted(self.remaining_after))
         return tuple(self.changes)
+
+    def _match_hatch_extents(self):
+        targets = [j for j in sorted(self.remaining_after) if self.after[j].primitive.kind == "hatch"]
+        if not targets:
+            return
+        tree = STRtree([self.after[j].primitive.comparison_geometry for j in targets])
+        candidates = {}
+        incoming = defaultdict(int)
+        tolerance = self.options.tolerance_mm + 1e-6
+        for i in sorted(self.remaining_before):
+            old = self.before[i]
+            if old.primitive.kind != "hatch":
+                continue
+            area = old.primitive.comparison_geometry
+            matches = []
+            for index in tree.query(area):
+                j = targets[index]
+                new = self.after[j]
+                if (old.primitive.layer_name and new.primitive.layer_name
+                        and old.primitive.layer_name != new.primitive.layer_name):
+                    continue
+                other = new.primitive.comparison_geometry
+                if area.intersection(other).area < .65 * min(area.area, other.area):
+                    continue
+                offset = (new.center[0] - old.center[0], new.center[1] - old.center[1])
+                if hypot(*offset) > tolerance and _same_geometry(old, new, tolerance, offset):
+                    continue
+                matches.append(j)
+                incoming[j] += 1
+            if matches:
+                candidates[i] = sorted(matches)
+        for i, matches in candidates.items():
+            j = matches[0]
+            change = (_match_change("geometry_changed", i, j, self.before[i], self.after[j], (0, 0), tolerance)
+                      if len(matches) == incoming[j] == 1 else
+                      Change("uncertain", i, reason="ambiguous_hatch_extent", candidate_after_ids=tuple(matches)))
+            self.changes.append(change)
+            self.remaining_before.remove(i)
+            self.remaining_after.difference_update(matches)
 
     def _match_line_ends(self):
         tolerance = self.options.tolerance_mm + 1e-6
@@ -695,13 +755,13 @@ def _compare_page(before, after, options):
     kinds = frozenset(KINDS) - options.exclude
     # Keep joining/flattening precise even with a wider matching tolerance.
     normalization_tolerance = min(options.tolerance_mm, 0.1)
-    left, left_warnings = normalize_page(before, kinds, normalization_tolerance) if before else ([], [])
+    left, left_warnings = normalize_page(before, kinds, normalization_tolerance, ignore_colors=True) if before else ([], [])
     if before is not None and before is after:
         left_refs = _references(left)
         right, right_warnings, right_refs = left, left_warnings, left_refs
         changes = tuple(Change("unchanged", i, i) for i in range(len(left)))
     else:
-        right, right_warnings = normalize_page(after, kinds, normalization_tolerance) if after else ([], [])
+        right, right_warnings = normalize_page(after, kinds, normalization_tolerance, ignore_colors=True) if after else ([], [])
         left, right = (
             corroborate_patterns(left, right, options.tolerance_mm, options.max_move_mm),
             corroborate_patterns(right, left, options.tolerance_mm, options.max_move_mm),

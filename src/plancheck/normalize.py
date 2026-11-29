@@ -11,9 +11,10 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 
 from .dimensions import dimension_groups
-from .hatches import framed_hatches, hatch_strips
+from .hatches import framed_hatches, framed_pattern, hatch_strips
 from .line_patterns import recognize_line_patterns
 from .model import Affine, Page, PathElement, Point, Style, TextElement
+from .text_groups import group_text
 
 Kind = Literal["line", "curve", "area", "text", "image", "hatch", "dimension"]
 KINDS = ("line", "curve", "area", "text", "image", "hatch", "dimension")
@@ -35,6 +36,7 @@ class Primitive:
     text_origin: Point | None = None
     layer_name: str | None = None
     pattern_members: tuple["Primitive", ...] = ()
+    text_basis: tuple[float, float, float] | None = None
 
     @property
     def pattern_inferred(self):
@@ -652,7 +654,7 @@ def _apply_clip(item, mask):
     return replace(item, visible=visible)
 
 
-def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
+def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False):
     requested = kinds
     kinds = kinds | {"line", "text", "area", "hatch", "curve"}
     sheet = _sheet_transform(page)
@@ -676,7 +678,8 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
             if (len(element.object_path) == 1 and element.stroked and not element.style.fill_rule
                     and mask is not None and mask.geom_type == "Polygon" and not mask.is_empty):
                 x0, y0, x1, y1 = mask.bounds
-                if 1 <= min(x1 - x0, y1 - y0) <= max(x1 - x0, y1 - y0) <= 35 and mask.equals(box(*mask.bounds)):
+                if (1 <= min(x1 - x0, y1 - y0) <= 35 and max(x1 - x0, y1 - y0) <= 500
+                        and mask.equals(box(*mask.bounds))):
                     hatch_clips[element.object_path] = mask.bounds
             try:
                 for item in _path_primitives(page, sheet, element, kinds, tolerance):
@@ -686,6 +689,7 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
             except (ValueError, GEOSException) as error:
                 warnings.append(f"{element.object_path}: {error}")
         elif element.kind in kinds:
+            basis = None
             quad = tuple(sheet.apply(point) for point in element.quad)
             polygon = Polygon(quad)
             geometry = polygon if polygon.is_valid else polygon.convex_hull
@@ -698,7 +702,11 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
                     )
                 ):
                     continue
-                origin = sheet.apply((element.transform.e, element.transform.f))
+                matrix = sheet.compose(element.transform)
+                origin = (matrix.e, matrix.f)
+                scale = hypot(matrix.a, matrix.b)
+                if scale and element.font_size > 0:
+                    basis = (matrix.a / scale, matrix.b / scale, element.font_size * scale)
                 props = {
                     "text": element.text,
                     "font_name": element.font_name,
@@ -710,11 +718,21 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
                 origin = None
                 props = {"pixel_size": element.pixel_size, "pixel_digest": element.pixel_digest}
             clipped = _apply_clip(
-                Primitive(element.kind, geometry, (element.object_path,), props, quad, text_origin=origin, layer_name=element.layer_name),
+                Primitive(element.kind, geometry, (element.object_path,), props, quad,
+                          text_origin=origin, layer_name=element.layer_name, text_basis=basis),
                 mask,
             )
             if clipped is not None:
                 items.append(clipped)
+
+    if ignore_colors:
+        # Normalize before grouping so recolored fragments do not split an
+        # otherwise unchanged line, hatch or label. Opacity still matters.
+        for item in items:
+            for key in ("stroke_rgba", "fill_rgba"):
+                color = item.properties.get(key)
+                if color is not None:
+                    item.properties[key] = (0, 0, 0, color[3])
 
     strokes = list(_group_circles([item for item in items if item.kind in {"line", "curve"}], tolerance / 4))
     lines = _merge_lines([item for item in strokes if item.kind == "line"], tolerance / 4)
@@ -737,15 +755,13 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
     for members, geometry in framed_hatches(remaining, hatch_clips):
         framed.update(members)
         strokes = [remaining[i] for i in members]
-        x, y, _, _ = geometry.bounds
         segments = [tuple(sorted((stroke.comparison_geometry.coords[0], stroke.comparison_geometry.coords[-1])))
                     for stroke in strokes]
-        signature = tuple(sorted(tuple((round(a - x, 2), round(b - y, 2)) for a, b in segment)
-                                 for segment in segments))
+        signature = framed_pattern(strokes, geometry)
         paths = tuple(sorted({ref for stroke in strokes for ref in stroke.object_paths}))
         vector = tuple(command for a, b in segments for command in (("m", (a,)), ("l", (b,))))
         hatches.append(Primitive(
-            "hatch", geometry, paths, {"hatch_segments_mm": signature, **strokes[0].properties},
+            "hatch", geometry, paths, {**strokes[0].properties, "hatch_pattern": signature, "dash_phase_mm": None},
             vector=vector, layer_name=strokes[0].layer_name,
         ))
     remaining = [item for i, item in enumerate(remaining) if i not in framed]
@@ -767,6 +783,6 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float):
         result.extend(hatches)
     if "dimension" in requested:
         result.extend(dimensions)
-    result = list(_join_continuous_lines(recognize_line_patterns(result)))
+    result = list(_join_continuous_lines(recognize_line_patterns(group_text(result))))
     result.sort(key=lambda item: (item.kind, item.comparison_geometry.bounds, item.object_paths))
     return result, warnings

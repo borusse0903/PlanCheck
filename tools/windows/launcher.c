@@ -35,6 +35,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     }
     MessageBoxW(NULL, L"PlanCheck konnte nicht gestartet werden. Entpacke das ZIP vollstaendig "
                 L"und starte PlanCheck.exe aus dem entpackten Ordner.",
-                L"PlanCheck 0.6", MB_OK | MB_ICONERROR);
+                L"PlanCheck 0.7", MB_OK | MB_ICONERROR);
     return 1;
 }

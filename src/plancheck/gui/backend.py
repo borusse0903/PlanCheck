@@ -116,7 +116,7 @@ def render_region(path, index, size, region, scale, *, grayscale=False, selected
 
 @dataclass(frozen=True)
 class Preferences:
-    excluded: frozenset[str] = ComparisonOptions().exclude | {"image", "area", "text"}
+    excluded: frozenset[str] = (ComparisonOptions().exclude - {"hatch"}) | {"image", "area", "text"}
     hidden: frozenset[str] = frozenset()
     plan_mode: str = "original"
     new_color: str = DEFAULT_NEW_COLOR

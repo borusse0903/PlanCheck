@@ -99,18 +99,28 @@ aus dem Vergleich ausgeschlossen. Die Option kann für `line`, `curve`, `area`,
 `text` und `image` unabhängig gesetzt werden. Diese Filter bestimmen die
 Vergleichsmenge vor der Kandidatensuche. Der JSON-Export schreibt sämtliche
 Ergebnisse dieser Prüfung. Der bisherige Analyseaufruf bleibt verfügbar.
+Reine Änderungen der Strich-, Füll- oder Textfarbe in Vektorobjekten werden
+beim Vergleich ignoriert. Transparenz und Bildpixel bleiben Teil der Prüfung
+für die jeweils aktivierten Elementtypen.
 
 Explizite PDF-Musterfüllungen mit `/PatternType 1` bilden den Typ `hatch`.
-Standardmäßig bleiben sie im Ergebnis sichtbar und werden vom Vergleich
-ausgenommen. `--compare-hatches` aktiviert den Vergleich und
+Standardmäßig bleiben sie im Ergebnis sichtbar. In der Desktop-Oberfläche
+ist der Schraffurvergleich standardmäßig aktiv. In der Kommandozeile
+aktiviert `--compare-hatches` den Vergleich, und
 `--hide-excluded hatch` blendet ausgeschlossene Schraffuren auch im Export aus.
 Regelmäßige schmale Schraffurstreifen aus waagerechten oder senkrechten
 Strichen zwischen zwei Randlinien werden ebenfalls als `hatch` gruppiert.
 Gerahmte, rechteckig geclippte Materialmuster werden ebenfalls gruppiert.
 Die Randlinien bleiben separat. Andere Strichschraffuren bleiben Einzelgeometrie.
+Der Vergleich behandelt Umriss und Muster getrennt. Er markiert bei gleichem
+Muster die hinzugekommene Fläche rot und die entfallene Fläche gelb.
+Bei einer Musteränderung wird die gesamte neue Fläche rot markiert.
 Bei Kachelmustern berücksichtigt der Vergleich Zellstream, Zellgrenzen,
-Wiederholungsabstände und den linearen Teil der Mustermatrix. Anders
-segmentierte Zellstreams können dabei als Eigenschaftsänderung erscheinen.
+Wiederholungsabstände und den linearen Teil der Mustermatrix. Die Verschiebung
+des Musters in dieser Matrix bleibt ohne Auswirkung. Anders segmentierte
+Zellstreams können als Eigenschaftsänderung erscheinen. Bei erkannten
+gerahmten Strichmustern bewertet PlanCheck Richtungen, Abstände und
+durchgezogene beziehungsweise unterbrochene Linienfamilien.
 
 Bemaßungen (`dimension`) sind standardmäßig vom Vergleich ausgeschlossen
 und bleiben im Ausgabeplan. `--compare-dimensions` aktiviert den Vergleich,
@@ -349,7 +359,7 @@ und rendert die Ergebnis-PDFs erneut. Echte CAD-Paare können lokal in die
 Der [technische Qualitätsbericht](docs/qualitaetsbericht.md) enthält die
 Trefferauswertung, Performancewerte, Grenzen und Reproduktionsbefehle.
 
-## Desktop-Oberfläche PlanCheck 0.6
+## Desktop-Oberfläche PlanCheck 0.7
 
 ```powershell
 py -3.12 -m pip install -e ".[gui,test]"
@@ -362,4 +372,4 @@ den Abgleich mit den Vorlagen sowie die geprüften Plattformen.
 ## Portabler Windows-Build
 
 Der [Windows-Build-Leitfaden](docs/windows-build.md) beschreibt die
-verpackte Version PlanCheck 0.6, den reproduzierbaren Build und den Probelauf.
+verpackte Version PlanCheck 0.7, den reproduzierbaren Build und den Probelauf.

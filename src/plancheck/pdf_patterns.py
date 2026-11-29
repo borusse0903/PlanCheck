@@ -5,7 +5,17 @@ from io import BytesIO
 
 import pikepdf
 
+_COLOR_OPERATORS = {"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN"}
 
+def _pattern_digest(pattern):
+    commands = [
+        item for item in pikepdf.parse_content_stream(pattern)
+        if str(item.operator) not in _COLOR_OPERATORS
+        # Preserve nested patterns, which can change the hatch structure.
+        or (str(item.operator) in {"scn", "SCN"} and item.operands
+            and isinstance(item.operands[-1], pikepdf.Name))
+    ]
+    return sha256(pikepdf.unparse_content_stream(commands)).hexdigest()
 
 def tiling_pattern(resources, operands):
     if not operands or not isinstance(operands[-1], pikepdf.Name):
@@ -21,6 +31,7 @@ def tagged_tiling_patterns(pdf):
     from .pdf_content import instruction
 
     signatures = {}
+    digests = {}
     visited = set()
 
     def rewrite(owner, resources):
@@ -40,7 +51,7 @@ def tagged_tiling_patterns(pdf):
                 selected = None
             elif op == "scn":
                 pattern = tiling_pattern(resources, item.operands) if patterns else None
-                selected = (pattern, tuple(map(float, item.operands[:-1]))) if pattern is not None else None
+                selected = pattern
             elif op == "Do":
                 form = resources.get("/XObject", {}).get(str(item.operands[0]))
                 if form is not None and form.get("/Subtype") == pikepdf.Name.Form and form.objgen not in visited:
@@ -50,14 +61,15 @@ def tagged_tiling_patterns(pdf):
                 path_start = len(output)
             if op in {"f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "n"}:
                 if path_start is not None and selected is not None and op not in {"S", "s", "n"}:
-                    pattern, color = selected
+                    pattern = selected
                     tag = f"PCPattern{len(signatures)}"
+                    if pattern.objgen not in digests:
+                        digests[pattern.objgen] = _pattern_digest(pattern)
                     signatures[tag] = (
-                        sha256(pattern.read_bytes()).hexdigest(),
+                        digests[pattern.objgen],
                         tuple(map(float, pattern.get("/BBox", ()))),
                         tuple(map(float, pattern.get("/Matrix", (1, 0, 0, 1, 0, 0))))[:4],
                         float(pattern.get("/XStep", 0)), float(pattern.get("/YStep", 0)),
-                        int(pattern.get("/PaintType", 1)), color,
                     )
                     output.insert(path_start, instruction("BMC", pikepdf.Name("/" + tag)))
                     output.extend((item, instruction("EMC")))
