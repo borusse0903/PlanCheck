@@ -1,4 +1,4 @@
-Drittanbieter-Komponenten der Windows-Ausgabe von PlanCheck 0.8
+Drittanbieter-Komponenten der Windows-Ausgabe von PlanCheck 0.8.1
 
 Die mitgelieferten Lizenztexte befinden sich in runtime/LICENSE.txt und in
 runtime/Lib/site-packages in den jeweiligen .dist-info-Verzeichnissen und

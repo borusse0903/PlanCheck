@@ -633,7 +633,7 @@ def test_saved_filters_enable_hatch_once_and_keep_other_choices(tmp_path):
     assert load_preferences(settings) == choice
 
 
-@pytest.mark.parametrize("width", [880, 1440])
+@pytest.mark.parametrize("width", [880, 1440, 1701])
 def test_compare_button_aligns_with_pdf_fields(app, window, width):
     from PySide6.QtWidgets import QFrame
 
@@ -644,6 +644,10 @@ def test_compare_button_aligns_with_pdf_fields(app, window, width):
     for panel in panels:
         assert button.mapTo(window, QPoint()).y() == panel.mapTo(window, QPoint()).y()
         assert button.height() == panel.height()
+    assert button.mapTo(window, QPoint()).x() == window.layers.mapTo(window, QPoint()).x()
+    for panel, view in zip(panels, window.previews):
+        assert panel.mapTo(window, QPoint()).x() - view.mapTo(window, QPoint()).x() == 20
+        assert panel.width() == view.width() - 40
     swap = window.findChild(QToolButton, "swapPlans")
     left_gap = swap.mapTo(window, QPoint()).x() - (panels[0].mapTo(window, QPoint()).x() + panels[0].width())
     right_gap = panels[1].mapTo(window, QPoint()).x() - (swap.mapTo(window, QPoint()).x() + swap.width())

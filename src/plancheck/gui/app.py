@@ -40,7 +40,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.8")
+        self.setWindowTitle("PlanCheck 0.8.1")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -123,25 +123,20 @@ class Window(QMainWindow):
             field.browse.connect(partial(self.choose_file, index))
 
         field_inset = 20
-        reference = QHBoxLayout()
-        reference.setContentsMargins(field_inset, 0, 0, 0)
-        reference.setSpacing(6)
-        reference.addWidget(self.fields[0], 1)
+        for field in self.fields:
+            upload = QHBoxLayout()
+            upload.setContentsMargins(field_inset, 0, field_inset, 0)
+            upload.addWidget(field)
+            row.addLayout(upload, 1)
         swap = self.swap_button = theme.button("swap", role="plain", size=31, tip="Plan A und Plan B tauschen")
         swap.setParent(top)
         swap.setObjectName("swapPlans")
         swap.setFixedSize(34, theme.PDF_FIELD_HEIGHT)
         swap.clicked.connect(self.swap)
-        reference.addSpacing(reference.spacing() + swap.width())
-        row.addLayout(reference, 5)
-
-        comparison = QHBoxLayout()
-        comparison.setContentsMargins(field_inset, 0, field_inset, 0)
-        comparison.addWidget(self.fields[1])
-        row.addLayout(comparison, 5)
-
-        actions = QHBoxLayout()
-        actions.setContentsMargins(4, 0, 0, 0)
+        action_area = QWidget()
+        action_area.setFixedWidth(SIDEBAR_WIDTH)
+        actions = QHBoxLayout(action_area)
+        actions.setContentsMargins(0, 0, 0, 0)
         self.compare_button = shadow(theme.button("play", "\u00a0Vergleichen", role="red", color=theme.WHITE, size=26))
         self.compare_button.setObjectName("compareButton")
         self.compare_button.setAccessibleName("Vergleichen")
@@ -149,7 +144,7 @@ class Window(QMainWindow):
         self.compare_button.clicked.connect(self.start_comparison)
         actions.addWidget(self.compare_button, 0, Qt.AlignmentFlag.AlignBottom)
         actions.addStretch(1)
-        row.addLayout(actions, 3)
+        row.addWidget(action_area)
         top.installEventFilter(self)
         column.addWidget(top)
         body = QHBoxLayout()
@@ -264,7 +259,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.8\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.8.1\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -416,7 +411,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.8", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.8.1", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -1080,7 +1075,6 @@ class Window(QMainWindow):
             self.display_label.setVisible(self.width() >= 960)
             self.sync_label.setVisible(wide)
             self.filter_label.setVisible(wide)
-            self.compare_button.setFixedWidth(min(282, max(158, int(self.width() * .13))))
             for button in (self.compare_button, self.save_button, self.back_button):
                 compact = self.width() < 1240
                 if button.property("compact") != compact:
@@ -1088,6 +1082,8 @@ class Window(QMainWindow):
                     button.style().unpolish(button)
                     button.style().polish(button)
                     button.updateGeometry()
+            self.compare_button.setFixedWidth(max(self.compare_button.sizeHint().width(),
+                                                  min(282, int(self.width() * .13))))
             self._layout_result_footer()
         super().resizeEvent(event)
 
@@ -1111,7 +1107,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.8")
+    app.setApplicationVersion("0.8.1")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()
