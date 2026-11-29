@@ -201,7 +201,7 @@ class Canvas(QWidget):
             position = event.position()
             if rect.contains(position):
                 point = ((position.x() - rect.x()) / rect.width(), (position.y() - rect.y()) / rect.height())
-                self.picked.emit(point, self.sizes[self.index].width * 4 / rect.width())
+                self.picked.emit(point, self.sizes[self.index].width * 6 / rect.width())
             else:
                 self.picked.emit(None, 0.0)
 

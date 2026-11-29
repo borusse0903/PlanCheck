@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import pikepdf
 
+from .plan_frame import FRAME_MARK, detach_frames
+
 LayerId = tuple[int, int]
 UNASSIGNED_LAYER: LayerId = (-1, 0)
 _PATH = {"m", "l", "c", "v", "y", "h", "re"}
@@ -59,12 +61,13 @@ def _marked_instructions(owner, resources):
         layer = None
         if op in ("BDC", "BMC"):
             optional = op == "BDC" and item.operands[0] == pikepdf.Name.OC
+            protected = op == "BMC" and str(item.operands[0]) == "/" + FRAME_MARK
             if optional:
                 layer = item.operands[1]
                 if isinstance(layer, pikepdf.Name):
                     layer = properties.get(str(layer))
-            stack.append((optional, layer))
-            active += optional
+            stack.append((optional or protected, layer))
+            active += optional or protected
         elif op == "EMC":
             if not stack:
                 raise ValueError("Nicht ausgeglichene PDF-Markierung (EMC).")
@@ -110,6 +113,7 @@ def _has_unassigned_content(pdf):
 def write_layer_preview(source, destination, visibility, highlighted=frozenset(), plan_mode="original"):
     """Set optional-content visibility and highlight on a preview copy."""
     with pikepdf.open(source) as pdf:
+        detach_frames(pdf, source)
         if visibility.get(UNASSIGNED_LAYER) is False:
             _LayerPruner(pdf, {UNASSIGNED_LAYER}).run()
         visibility = {key: active for key, active in visibility.items() if key != UNASSIGNED_LAYER}
@@ -313,6 +317,7 @@ def write_without_layers(source, destination, removed):
     with pikepdf.open(source) as pdf:
         if not removed <= ({group.objgen for group in _groups(pdf)} | {UNASSIGNED_LAYER}):
             raise ValueError("Die ausgewählten PDF-Ebenen haben sich seit dem Laden geändert.")
+        detach_frames(pdf, source)
         _LayerPruner(pdf, removed).run()
         pdf.save(destination)
     return destination

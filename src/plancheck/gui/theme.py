@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QFrame, QToolButton
 
 INK = "#11171d"
@@ -21,6 +22,8 @@ START_BUTTON_HOVER_OPACITY = 0.6
 START_BUTTON_HOVER_DURATION_MS = 500
 FOOTER_TOOL_SIZE = 48
 LAYER_MASTER_RED = "#e60000"
+LAYER_RULE_RED = "#e90000"
+LAYER_RULE_HEIGHT = 5
 
 DARK = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #505a65,stop:.25 #303943,stop:1 #111820)"
 LIGHT = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #ffffff,stop:.6 #fcfcfd,stop:1 #dce1e7)"
@@ -218,6 +221,9 @@ def icon(name, color=INK, size=23):
         for i in range(count):
             angle = i * 2 * pi / count
             line((12 + 7 * cos(angle), 12 + 7 * sin(angle)), (12 + 10 * cos(angle), 12 + 10 * sin(angle)))
+    elif name == "arrow-left":
+        line((20, 12), (4, 12), (10, 6))
+        line((4, 12), (10, 18))
     elif name == "download":
         line((12, 3), (12, 17), (6, 11))
         line((12, 17), (18, 11))
@@ -281,41 +287,42 @@ class Ribbon(QFrame):
     def __init__(self):
         super().__init__()
         self.setFixedHeight(47)
+        self.svg = QSvgRenderer(str(Path(__file__).with_name("assets") / "sidebar-ribbon.svg"), self)
 
     def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
-        path = QPainterPath(QPointF(0, h))
-        path.quadTo(w*.48, h*.82, w, 0)
-        path.lineTo(w, h - 10)
-        path.quadTo(w, h, w - 11, h)
-        path.closeSubpath()
-        p.fillPath(path, tint("#121922"))
-        red = QPainterPath(QPointF(0, h))
-        red.quadTo(w*.47, h*.83, w, 0)
-        red.lineTo(w, h*.34)
-        red.quadTo(w*.58, h*.99, w*.28, h)
-        red.closeSubpath()
-        p.fillPath(red, tint("#e60000"))
+        # Match the card's fixed corner radius at every sidebar width.
+        clip = QPainterPath(QPointF(0, 0))
+        clip.lineTo(w, 0)
+        clip.lineTo(w, h - 10)
+        clip.quadTo(w, h, w - 11, h)
+        clip.lineTo(0, h)
+        clip.closeSubpath()
+        painter.setClipPath(clip)
+        self.svg.render(painter, QRectF(0, 0, w, h))
 
 STYLESHEET += """
 QLabel#wordmark { font-size:28px; font-weight:800; }
 QToolButton#compareButton { font-size:25px; padding:5px 14px; }
-QToolButton#saveResult { font-size:21px; padding:6px 19px; min-width:198px; }
+QToolButton#saveResult { font-size:21px; padding:6px 9px 6px 19px; }
+QToolButton#backToComparison { font-size:21px; padding:6px 14px; }
 QToolButton#compareButton[compact="true"] { font-size:17px; padding:4px 5px; }
-QToolButton#saveResult[compact="true"] { font-size:16px; padding:4px 6px; }
+QToolButton#saveResult[compact="true"] { font-size:16px; padding:4px 1px 4px 9px; }
+QToolButton#backToComparison[compact="true"] { font-size:16px; padding:4px 6px; }
 QFrame#divider { background:#e0e7ed; }
-QFrame#redRule { background:#e90000; }
 QFrame#markFilters { background:#f8fafb; border:1px solid #c3ccd6; border-radius:9px; }
 """
 
 STYLESHEET += f"""
 QToolButton#footerLogo {{ padding:0; border:0; border-radius:0; background:transparent; }}
-QToolButton#footerLogo:hover {{ background:transparent; }}
-QToolButton#footerLogo:pressed {{ background:#252d36; }}
+QToolButton#footerLogo:hover, QToolButton#footerLogo:pressed {{ background:transparent; }}
 QToolButton#footerLogo:focus {{ border:1px solid #a4bfdc; }}
-QMenu#startMenu {{ background:#f7f9fb; border:1px solid #aeb9c5; padding:5px; }}
-QMenu#startMenu::item {{ padding:8px 20px; }}
-QMenu#startMenu::item:selected {{ background:#dce4ee; color:{INK}; }}
+QFrame#redRule {{ background:{LAYER_RULE_RED}; }}
+QMenu#startMenu {{ background:{DARK}; border:0; border-bottom:{LAYER_RULE_HEIGHT}px solid {LAYER_RULE_RED}; border-top-left-radius:12px;
+    border-top-right-radius:12px; padding:6px 5px {4 + LAYER_RULE_HEIGHT}px; }}
+QMenu#startMenu::item {{ padding:8px 20px; color:white; }}
+QMenu#startMenu::item:selected {{ background:#59636e; border-radius:5px; }}
+QMenu#startMenu::item:disabled {{ color:#c1cbd5; }}
 """

@@ -18,6 +18,7 @@ from ..pdf_export import (
     DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR, PdfExportOptions, export_pdf_result, protect_pdf_inputs,
 )
 from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
+from ..plan_frame import source_frames
 
 from .picking import ObjectGroupSelection, LineSelection, highlight_object
 
@@ -35,13 +36,14 @@ class PageSize:
 class PlanInfo:
     sizes: tuple[PageSize, ...]
     layers: tuple[PdfLayer, ...]
+    has_frame: bool = False
 
 
 def inspect_plan(path):
     with pikepdf.open(path) as document:
         scales = tuple(float(page.obj.get("/UserUnit", 1)) for page in document.pages)
         layers = read_layers(document, include_unassigned=True)
-    return PlanInfo(page_sizes(path, scales), layers)
+    return PlanInfo(page_sizes(path, scales), layers, any(page.elements for page in source_frames(path).pages))
 
 
 def page_sizes(path, scales=None):

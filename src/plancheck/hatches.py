@@ -188,3 +188,106 @@ def framed_pattern(strokes, frame):
             patterns.update(explicit)
         signature.append((angle, pitch(carriers), tuple(sorted(styles)), tuple(sorted(patterns))))
     return tuple(signature), (pitch(x for x, _ in dots), pitch(y for _, y in dots)) if dots else ()
+
+
+def diagonal_hatches(items, excluded):
+    """Recover regular diagonal hatch strokes inside a drawn rectangle."""
+    horizontal = defaultdict(list)
+    vertical = {}
+    diagonal = []
+    for index, item in enumerate(items):
+        line = item.comparison_geometry
+        if item.kind != "line" or line.geom_type != "LineString":
+            continue
+        x0, y0, x1, y1 = line.bounds
+        dx, dy = x1 - x0, y1 - y0
+        x0, y0, x1, y1 = (round(value, 2) for value in line.bounds)
+        if dy < .003 and dx >= 1:
+            horizontal[item.layer_name, x0, x1].append((y0, line.bounds[1]))
+        elif dx < .003 and dy >= 1:
+            vertical[(item.layer_name, x0, y0, y1)] = line.bounds[0]
+        elif index not in excluded and min(dx, dy) > .003 and abs(dx - dy) < .01:
+            diagonal.append(index)
+    tree = STRtree([items[i].comparison_geometry for i in diagonal])
+    frames = []
+    for (layer, left, right), edges in horizontal.items():
+        if right - left > 500:
+            continue
+        edges = sorted(set(edges))
+        for index, (bottom, exact_bottom) in enumerate(edges):
+            for top, exact_top in edges[index + 1:]:
+                if not 1 <= top - bottom <= 500:
+                    continue
+                sides = [vertical.get((layer, x, bottom, top)) for x in (left, right)]
+                if None not in sides:
+                    frames.append((box(sides[0], exact_bottom, sides[1], exact_top), layer))
+
+    claimed = set()
+    for frame, layer in sorted(frames, key=lambda entry: entry[0].area):
+        search = frame.buffer(.015)
+        families = defaultdict(list)
+        for position in tree.query(search):
+            i = diagonal[position]
+            stroke = items[i]
+            if i in claimed or stroke.layer_name != layer or not search.covers(stroke.comparison_geometry):
+                continue
+            a, b = sorted(stroke.comparison_geometry.coords)
+            families[(b[1] > a[1], _stroke_style(stroke))].append(i)
+        matches = [members for (rising, _), members in families.items()
+                   if _is_diagonal_pattern(items, members, frame, rising)]
+        if len(matches) == 1:
+            members, = matches
+            claimed.update(members)
+            yield sorted(members), frame
+
+
+def _is_diagonal_pattern(items, members, frame, rising):
+    # The intercept identifies a diagonal carrier regardless of PDF segmentation.
+    direction = 1 if rising else -1
+    carriers = defaultdict(list)
+    for i in members:
+        a, b = sorted(items[i].comparison_geometry.coords)
+        offset = round(((a[1] + b[1]) - direction * (a[0] + b[0])) / 2, 2)
+        carriers[offset].append(i)
+    offsets = sorted(carriers)
+    gaps = [b - a for a, b in zip(offsets, offsets[1:])]
+    sparse = len(offsets) < 5
+    x0, y0, x1, y1 = frame.bounds
+    if len(offsets) < 3 or (sparse and max(x1 - x0, y1 - y0) > 15):
+        return False
+    pitch = median(gaps)
+    if any(abs(gap - pitch) > .045 for gap in gaps):
+        return False
+
+    solid, dashed = [], []
+    longest_dash = 0.
+    for position, offset in enumerate(offsets):
+        axis = LineString([(x, direction * x + offset) for x in (x0, x1)])
+        length = frame.intersection(axis).length
+        if length < 1.25 and not sparse:
+            continue
+        strokes = [items[i] for i in carriers[offset]]
+        intervals = sorted(sorted((x + direction * y) / (2 ** .5)
+                                  for x, y in stroke.comparison_geometry.coords) for stroke in strokes)
+        ink = 0.
+        end = intervals[0][0]
+        for lo, hi in intervals:
+            ink += max(0., hi - max(lo, end))
+            end = max(end, hi)
+        explicit = [stroke.properties["dash_array_mm"] for stroke in strokes
+                    if stroke.properties.get("dash_array_mm")]
+        if explicit or ink < length - .18:
+            dashed.append(position % 2)
+            mark = max(max(dash[::2]) for dash in explicit) if explicit else max(hi - lo for lo, hi in intervals)
+            longest_dash = max(longest_dash, mark)
+        else:
+            solid.append((position % 2, length))
+    if sparse:
+        # In a small swatch, a complete diagonal may shrink to a corner stub.
+        return not dashed and sum(length >= 1.25 for _, length in solid) >= 2
+    # A clipped dash can fill a short carrier end to end.
+    if not dashed:
+        return len(solid) >= 3
+    solid_parity = {parity for parity, length in solid if length > longest_dash + .18}
+    dashed_parity = set(dashed)
+    return len(dashed_parity) == len(solid_parity) == 1 and dashed_parity.isdisjoint(solid_parity)

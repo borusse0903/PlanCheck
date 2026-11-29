@@ -1,8 +1,8 @@
 """Normalisierung des PDF-Objektmodells in sichtbare Blattkoordinaten."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from math import dist, floor, hypot, isclose
+from math import atan2, degrees, dist, floor, hypot, isclose
 from typing import Literal
 
 from shapely.errors import GEOSException
@@ -11,13 +11,16 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 
 from .dimensions import dimension_groups
-from .hatches import framed_hatches, framed_pattern, hatch_strips
+from .hatches import diagonal_hatches, framed_hatches, framed_pattern, hatch_strips
 from .line_patterns import recognize_line_patterns
 from .model import Affine, Page, PathElement, Point, Style, TextElement
+from .plan_frame import detect_frame
 from .text_groups import group_text
 
 Kind = Literal["line", "curve", "area", "text", "image", "hatch", "dimension"]
 KINDS = ("line", "curve", "area", "text", "image", "hatch", "dimension")
+_LINE_JOIN_MM = .002
+_LINE_ANGLE_SINE = .00001
 ObjectPaths = tuple[tuple[int, ...], ...]
 VectorPath = tuple[tuple[str, tuple[Point, ...]], ...]
 
@@ -37,6 +40,7 @@ class Primitive:
     layer_name: str | None = None
     pattern_members: tuple["Primitive", ...] = ()
     text_basis: tuple[float, float, float] | None = None
+    partial_object_paths: tuple[tuple[int, ...], ...] = ()
 
     @property
     def pattern_inferred(self):
@@ -268,8 +272,8 @@ def _path_primitives(page, sheet, element, kinds, tolerance):
             )
 
 
-def _join_candidates(lines, tolerance, tangents=None, turn_limit=.02):
-    """Find mutually unique continuations without joining reversals or corners."""
+def _join_candidates(lines, tolerance, tangents=None, turn_limit=.02, *, endpoints_only=False):
+    """Find mutually unique endpoint connections, optionally requiring alignment."""
     buckets = defaultdict(list)
     endpoints = [(line.geometry.coords[0], line.geometry.coords[-1]) for line in lines]
     candidates = {}
@@ -307,17 +311,22 @@ def _join_candidates(lines, tolerance, tangents=None, turn_limit=.02):
                 tip, far = endpoints[target][target_side], endpoints[target][1 - target_side]
                 if dist(origin, tip) > tolerance:
                     continue
-                if tangents is None:
+                if endpoints_only:
+                    aligned = True
+                elif tangents is None:
                     a = (other[0] - origin[0], other[1] - origin[1])
                     b = (far[0] - tip[0], far[1] - tip[1])
-                    aligned = max(
-                        _point_segment_distance(origin, other, far),
-                        _point_segment_distance(tip, other, far),
-                    ) <= tolerance
+                    aligned = (
+                        abs(a[0] * b[1] - a[1] * b[0]) <= _LINE_ANGLE_SINE * hypot(*a) * hypot(*b)
+                        and max(
+                            _point_segment_distance(origin, other, far),
+                            _point_segment_distance(tip, other, far),
+                        ) <= tolerance
+                    )
                 else:
                     a, b = tangents[idx][side], tangents[target][target_side]
                     aligned = abs(a[0] * b[1] - a[1] * b[0]) <= turn_limit * hypot(*a) * hypot(*b)
-                if aligned and a[0] * b[0] + a[1] * b[1] < 0:
+                if aligned and (endpoints_only or a[0] * b[0] + a[1] * b[1] < 0):
                     found.append((target, target_side))
                     if multiplicity[target] > 1:
                         found.append((target, target_side))
@@ -330,7 +339,9 @@ def _join_candidates(lines, tolerance, tangents=None, turn_limit=.02):
     }
 
 
-def _merge_lines(lines, tolerance):
+def _merge_lines(lines):
+    # Joining ink uses PDF rounding precision, independent of comparison tolerance.
+    tolerance = _LINE_JOIN_MM
     groups = defaultdict(list)
     for line in lines:
         if line.visible is not None or line.properties.get("dash_array_mm") != ():
@@ -382,12 +393,12 @@ def is_exterior_wall(item):
     return len(words) >= 2 and words[0] == "wand" and words[1] in {"aussen", "auen"}
 
 
-def _join_continuous_lines(items):
+def _join_continuous_lines(items, *, across_layers=False):
     """Join contiguous solid strokes while keeping their paint breakpoints."""
     carriers = defaultdict(list)
     for item in items:
         if (item.kind != "line" or item.visible is not None or item.properties.get("line_type")
-                or item.properties.get("dash_array_mm") != () or item.geometry.length < .002):
+                or item.properties.get("dash_array_mm") != () or item.geometry.length < _LINE_JOIN_MM):
             yield item
             continue
         a, b = item.geometry.coords
@@ -396,7 +407,8 @@ def _join_continuous_lines(items):
             a, b = b, a
         length = dist(a, b)
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
-        key = along, item.layer_name, round(ux, 5), round(uy, 5), round((ux * a[1] - uy * a[0]) / .002)
+        layer = None if across_layers else item.layer_name
+        key = along, layer, round(ux, 5), round(uy, 5), round((ux * a[1] - uy * a[0]) / _LINE_JOIN_MM)
         carriers[key].append((a, b, item))
 
     def stroke_key(properties):
@@ -410,7 +422,7 @@ def _join_continuous_lines(items):
             yield from chain[0][2]
             return
         a, b = chain[0][0], chain[-1][1]
-        if any(_point_segment_distance(point, a, b) > .002
+        if any(_point_segment_distance(point, a, b) > _LINE_JOIN_MM
                for start, end, _ in chain for point in (start, end)):
             yield from (item for _, _, members in chain for item in members)
             return
@@ -423,12 +435,14 @@ def _join_continuous_lines(items):
             else:
                 spans.append((dist(a, start), stop, properties))
         refs = tuple(sorted({ref for _, _, members in chain for item in members for ref in item.object_paths}))
+        layers = {item.layer_name for _, _, members in chain for item in members}
         properties = chain[0][2][0].properties
         if len(spans) > 1:
             properties = {**properties, "stroke_spans_mm": tuple(
                 (round(start, 6), round(end, 6), style) for start, end, style in spans
             )}
-        yield replace(chain[0][2][0], geometry=LineString((a, b)), properties=properties, object_paths=refs)
+        yield replace(chain[0][2][0], geometry=LineString((a, b)), properties=properties, object_paths=refs,
+                      layer_name=next(iter(layers)) if len(layers) == 1 else None)
 
     for (along, *_), segments in carriers.items():
         chain = []
@@ -437,8 +451,8 @@ def _join_continuous_lines(items):
                 start, end, members = chain[-1]
                 color = item.properties.get("stroke_rgba")
                 overlap = (is_exterior_wall(item) and a[along] <= end[along]
-                           and _point_segment_distance(a, start, end) <= .002)
-                duplicate = dist(start, a) <= .002 and dist(end, b) <= .002
+                           and _point_segment_distance(a, start, end) <= _LINE_JOIN_MM)
+                duplicate = dist(start, a) <= _LINE_JOIN_MM and dist(end, b) <= _LINE_JOIN_MM
                 if ((overlap or duplicate)
                         and stroke_key(item.properties) == stroke_key(members[0].properties)
                         and color and color[-1] == 255):
@@ -447,7 +461,7 @@ def _join_continuous_lines(items):
                     members.append(item)
                     chain[-1] = (start, max(end, b, key=lambda point: point[along]), members)
                     continue
-                if dist(end, a) > .002:
+                if dist(end, a) > _LINE_JOIN_MM:
                     yield from joined(chain)
                     chain = []
             chain.append((a, b, [item]))
@@ -559,57 +573,109 @@ def _circle_properties(item):
     return properties
 
 
-def _merge_curves(curves, tolerance):
+def _endpoint_chains(group):
+    _, joins = _join_candidates(group, _LINE_JOIN_MM, endpoints_only=True)
+    visited = set()
+    starts = sorted(range(len(group)), key=lambda index: ((index, 0) in joins and (index, 1) in joins))
+    for index in starts:
+        if index in visited:
+            continue
+        entry = int((index, 0) in joins)
+        start = current = (index, entry)
+        chain = []
+        while current is not None and current[0] not in visited:
+            part, end = current
+            visited.add(part)
+            chain.append((group[part], end))
+            current = joins.get((part, 1 - end))
+        yield chain, current == start
+
+
+def _joined_curve(chain, closed, *, cloud=False):
+    coordinates, vector = [], []
+    for item, reverse in chain:
+        points = tuple(item.geometry.coords)
+        if reverse:
+            points = points[::-1]
+        if not vector:
+            vector.append(("m", (points[0],)))
+        elif coordinates[-1] != points[0]:
+            vector.append(("l", (points[0],)))
+        if cloud:
+            vector.append(("l", (points[-1],)))
+        else:
+            segments = _curve_segments(item)
+            if reverse:
+                segments = [segment[::-1] for segment in reversed(segments)]
+            vector.extend(("c", segment[1:]) for segment in segments)
+        coordinates.extend(points if not coordinates or coordinates[-1] != points[0] else points[1:])
+    if closed:
+        if coordinates[0] != coordinates[-1]:
+            coordinates.append(coordinates[0])
+        vector.append(("h", ()))
+    first = chain[0][0]
+    properties = {**first.properties, "revision_cloud": True} if cloud else first.properties
+    return replace(first, kind="curve", geometry=LineString(coordinates), vector=tuple(vector),
+                   object_paths=tuple(sorted({ref for item, _ in chain for ref in item.object_paths})),
+                   properties=properties)
+
+
+def _is_revision_cloud(points):
+    directions = [atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(points, points[1:])]
+    if points[0] == points[-1]:
+        directions.append(directions[0])
+    turns = [(degrees(b - a) + 180) % 360 - 180 for a, b in zip(directions, directions[1:])]
+    for sign in (-1, 1):
+        corners = [i for i, turn in enumerate(turns) if -165 <= sign * turn <= -65]
+        if len(corners) < 2:
+            continue
+        if all(sum(2 <= sign * turn <= 45 for turn in turns[a + 1:b]) >= 3
+               for a, b in zip(corners, corners[1:])):
+            smooth = sum(2 <= sign * turn <= 45 for turn in turns)
+            if smooth >= 6 and smooth >= .55 * sum(abs(turn) >= 2 for turn in turns):
+                return True
+    return False
+
+
+def _group_revision_clouds(items):
+    groups = defaultdict(list)
+    for item in items:
+        if (item.kind != "line" or item.visible is not None or item.properties.get("dash_array_mm") != ()
+                or item.geometry.length <= _LINE_JOIN_MM):
+            yield item
+            continue
+        key = (item.layer_name, tuple((name, round(value, 6) if isinstance(value, float) else value)
+                                      for name, value in item.properties.items()))
+        groups[key].append(item)
+    for group in groups.values():
+        for chain, closed in _endpoint_chains(group):
+            if len(chain) < 9:
+                yield from (item for item, _ in chain)
+                continue
+            points = [item.geometry.coords[end] for item, end in chain]
+            item, end = chain[-1]
+            points.append(points[0] if closed else item.geometry.coords[1 - end])
+            if _is_revision_cloud(points):
+                yield _joined_curve(chain, closed, cloud=True)
+            else:
+                yield from (item for item, _ in chain)
+
+
+def _merge_curves(curves):
     groups = defaultdict(list)
     for curve in curves:
         coords = curve.geometry.coords
         if (curve.visible is not None or curve.properties.get("dash_array_mm") != ()
-                or curve.properties.get("circle") or coords[0] == coords[-1]):
+                or curve.properties.get("circle") or curve.properties.get("revision_cloud")
+                or coords[0] == coords[-1]):
             yield curve
         else:
-            groups[(curve.layer_name, tuple(curve.properties.items()))].append(curve)
+            properties = tuple((name, round(value, 6) if isinstance(value, float) else value)
+                               for name, value in curve.properties.items())
+            groups[(curve.layer_name, properties)].append(curve)
     for group in groups.values():
-        if len(group) <= 1:
-            yield from group
-            continue
-        segments = [_curve_segments(curve) for curve in group]
-        tangents = [
-            (_tangent(item[0][0], *item[0][1:]), _tangent(item[-1][-1], *reversed(item[-1][:-1])))
-            for item in segments
-        ]
-        _, joins = _join_candidates(group, tolerance, tangents)
-        visited = set()
-        for index in range(len(group)):
-            if index in visited or ((index, 0) in joins and (index, 1) in joins):
-                continue
-            entry = int((index, 0) in joins)
-            chain, coords, path = [], [], []
-            current = (index, entry)
-            while current is not None and current[0] not in visited:
-                item, end = current
-                visited.add(item)
-                curve = group[item]
-                chain.extend(curve.object_paths)
-                points = tuple(curve.geometry.coords)
-                controls = [points[1:] for points in segments[item]]
-                if end:
-                    points = points[::-1]
-                    controls = [part[::-1][1:] for part in reversed(segments[item])]
-                if not path:
-                    path.append(("m", (points[0],)))
-                path.extend(("c", part) for part in controls)
-                coords.extend(points if not coords or coords[-1] != points[0] else points[1:])
-                current = joins.get((item, 1 - end))
-            if len(path) == len(group[index].vector) and not joins.get((index, 1 - entry)):
-                yield group[index]
-            else:
-                yield replace(
-                    group[index], geometry=LineString(coords), vector=tuple(path),
-                    object_paths=tuple(sorted(set(chain))),
-                )
-        for index, curve in enumerate(group):
-            if index not in visited:
-                yield curve
+        for chain, closed in _endpoint_chains(group):
+            yield chain[0][0] if len(chain) == 1 else _joined_curve(chain, closed)
 
 
 def _visible_color(color):
@@ -654,7 +720,8 @@ def _apply_clip(item, mask):
     return replace(item, visible=visible)
 
 
-def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False):
+def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False,
+                   join_across_layers=False):
     requested = kinds
     kinds = kinds | {"line", "text", "area", "hatch", "curve"}
     sheet = _sheet_transform(page)
@@ -662,7 +729,11 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
     warnings = []
     masks = {}
     hatch_clips = {}
+    frame_refs = (set(page.frame_paths) if page.frame_paths is not None
+                  else {element.object_path for element in detect_frame(page)})
     for element in page.elements:
+        if element.object_path in frame_refs:
+            continue
         if isinstance(element, PathElement):
             if not (
                 ("hatch" if element.tiling_pattern is not None else "area") in kinds and element.style.fill_rule
@@ -735,8 +806,9 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
                     item.properties[key] = (0, 0, 0, color[3])
 
     strokes = list(_group_circles([item for item in items if item.kind in {"line", "curve"}], tolerance / 4))
-    lines = _merge_lines([item for item in strokes if item.kind == "line"], tolerance / 4)
-    curves = _merge_curves([item for item in strokes if item.kind == "curve"], tolerance / 4)
+    strokes = list(_group_revision_clouds(strokes))
+    lines = _merge_lines([item for item in strokes if item.kind == "line"])
+    curves = _merge_curves([item for item in strokes if item.kind == "curve"])
     result = [item for item in items if item.kind not in {"line", "curve"}] + list(lines) + list(curves)
     grouped = set()
     dimensions = []
@@ -752,17 +824,23 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
     remaining = [item for i, item in enumerate(result) if i not in grouped]
     framed = set()
     hatches = []
-    for members, geometry in framed_hatches(remaining, hatch_clips):
+    references = Counter(ref for item in remaining for ref in item.object_paths)
+    bounded = list(framed_hatches(remaining, hatch_clips))
+    framed.update(i for members, _ in bounded for i in members)
+    bounded.extend(diagonal_hatches(remaining, framed))
+    for members, geometry in bounded:
         framed.update(members)
         strokes = [remaining[i] for i in members]
         segments = [tuple(sorted((stroke.comparison_geometry.coords[0], stroke.comparison_geometry.coords[-1])))
                     for stroke in strokes]
         signature = framed_pattern(strokes, geometry)
-        paths = tuple(sorted({ref for stroke in strokes for ref in stroke.object_paths}))
+        counts = Counter(ref for stroke in strokes for ref in stroke.object_paths)
+        paths = tuple(sorted(counts))
         vector = tuple(command for a, b in segments for command in (("m", (a,)), ("l", (b,))))
         hatches.append(Primitive(
             "hatch", geometry, paths, {**strokes[0].properties, "hatch_pattern": signature, "dash_phase_mm": None},
             vector=vector, layer_name=strokes[0].layer_name,
+            partial_object_paths=tuple(ref for ref in paths if counts[ref] != references[ref]),
         ))
     remaining = [item for i, item in enumerate(remaining) if i not in framed]
     grouped = set()
@@ -783,6 +861,6 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
         result.extend(hatches)
     if "dimension" in requested:
         result.extend(dimensions)
-    result = list(_join_continuous_lines(recognize_line_patterns(group_text(result))))
+    result = list(_join_continuous_lines(recognize_line_patterns(group_text(result)), across_layers=join_across_layers))
     result.sort(key=lambda item: (item.kind, item.comparison_geometry.bounds, item.object_paths))
     return result, warnings

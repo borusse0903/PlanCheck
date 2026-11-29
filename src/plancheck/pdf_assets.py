@@ -95,7 +95,7 @@ def read_assets(path, model, requested, image_requests, warnings):
     return result
 
 
-def grouped_paints(pdf, document, kinds):
+def grouped_paints(pdf, document, kinds, *, frames=None):
     """Map recognized page-level groups to their PDF paint instructions."""
     from collections import Counter
     from io import BytesIO
@@ -111,19 +111,24 @@ def grouped_paints(pdf, document, kinds):
     selected = {}
     originals = {}
     tagged_ops = {}
+    frames = frames or {}
     for index, model in enumerate(document.pages):
         inspected = kinds | {"line", "area"} if "curve" in kinds else kinds
-        primitives, _ = normalize_page(model, inspected, 0.1, ignore_colors=True)
-        if not primitives:
-            continue
+        if "hatch" in kinds:
+            inspected |= {"line", "curve", "area"}
+        primitives = normalize_page(model, inspected, 0.1, ignore_colors=True)[0] if kinds else ()
+        other_refs = {ref for item in primitives if item.kind != "hatch" for ref in item.object_paths}
         groups = {
             ref[0]: group.kind for group in primitives for ref in group.object_paths
             if group.kind == "dimension" or (group.kind == "hatch" and group.fill_rule is None)
+            if ref not in group.partial_object_paths or ref not in other_refs
         }
+        groups.update((item.object_path[0], "frame") for item in frames.get(index, ()))
         if "curve" in kinds:
             counts = Counter(ref for item in primitives for ref in item.object_paths)
             for group in primitives:
-                if (group.properties.get("circle") and any(op == "l" for op, _ in group.vector)
+                if (group.kind == "curve" and any(op == "l" for op, _ in group.vector)
+                        and (group.properties.get("circle") or group.properties.get("revision_cloud"))
                         and all(len(ref) == 1 and counts[ref] == 1 for ref in group.object_paths)):
                     groups.update((ref[0], "curve") for ref in group.object_paths)
         if not groups:
@@ -169,6 +174,7 @@ def grouped_paints(pdf, document, kinds):
             by_number = {}
             model = {element.object_path[0]: element for element in document.pages[index].elements
                      if len(element.object_path) == 1}
+            model.update((element.object_path[0], element) for element in frames.get(index, ()))
             page = tagged[index]
             try:
                 for address, obj in enumerate(page.get_objects(max_depth=1)):

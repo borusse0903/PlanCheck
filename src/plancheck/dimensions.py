@@ -57,7 +57,7 @@ def dimension_groups(items):
     texts = {}
     references = Counter(ref for item in items for ref in item.object_paths)
     for i, item in enumerate(items):
-        if any(len(ref) != 1 or references[ref] != 1 for ref in item.object_paths):
+        if any(len(ref) != 1 for ref in item.object_paths):
             continue
         if item.kind == "line" and item.visible is None and item.properties.get("dash_array_mm") == ():
             a, b = item.geometry.coords
@@ -83,6 +83,7 @@ def dimension_groups(items):
             a, b = b, a
         y = (a[across] + b[across]) / 2
         lo, hi = a[along], b[along]
+        layer = items[i].layer_name
 
         def search(start, end, depth):
             return box(y - depth, start, y + depth, end) if along else box(start, y - depth, end, y + depth)
@@ -90,7 +91,7 @@ def dimension_groups(items):
         ticks, supports = [], []
         for position in line_index.query(search(lo - 2.5, hi + 2.5, 0.08)):
             j = short[position]
-            if j == i:
+            if j == i or (layer and items[j].layer_name and items[j].layer_name != layer):
                 continue
             c, d, _, _ = lines[j]
             v, w = d[along] - c[along], d[across] - c[across]
@@ -117,6 +118,8 @@ def dimension_groups(items):
         for position in text_index.query(search(lo - margin, hi + margin, 3.15)):
             j = text_ids[position]
             item = items[j]
+            if layer and item.layer_name and item.layer_name != layer:
+                continue
             origin = item.text_origin
             p, q = item.quad[:2]
             if abs(p[across] - q[across]) <= .1 and abs(p[along] - q[along]) > .05:
@@ -135,6 +138,9 @@ def dimension_groups(items):
         if labels:
             members.update(j for _, tick, support in stations for j in (tick, support))
             points = tuple((y, pt) if along else (pt, y) for pt, _, _ in stations)
-            claims.append((members, points, tuple(labels)))
+            # A compound PDF path can only be highlighted or removed as a whole.
+            claimed_refs = Counter(ref for j in members for ref in items[j].object_paths)
+            if all(references[ref] == count for ref, count in claimed_refs.items()):
+                claims.append((members, points, tuple(labels)))
     ownership = Counter(i for members, _, _ in claims for i in members)
     yield from (group for group in claims if all(ownership[i] == 1 for i in group[0]))

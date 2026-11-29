@@ -65,7 +65,58 @@ def neighborhood(image, x, y, color, *, scale=4, width=4):
     return any(max(abs(a - b) for a, b in zip(pixel, color)) <= 4 for pixel in pixels(region))
 
 
+def test_plan_frame_survives_layer_and_line_filters_without_being_compared(tmp_path):
+    from plancheck import compare_pdfs
+    from plancheck.pdf_layers import UNASSIGNED_LAYER, read_layers, write_layer_preview, write_without_layers
+
+    def install_layer(pdf, page):
+        layer = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String("Zeichnung")))
+        page.Resources.Properties = pikepdf.Dictionary(Drawing=layer)
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array([layer]), D=pikepdf.Dictionary())
+
+    drawing = b"50 50 100 65 re S 90 10 m 90 16 l S"
+    before = make_pdf(tmp_path / "old-frame.pdf",
+                      b"5 10 190 140 re S 75 10 m 75 16 l S 75 150 m 75 144 l S " + drawing)
+    after = make_pdf(tmp_path / "new-frame.pdf",
+                     b"/OC /Drawing BDC 15 10 170 140 re S "
+                     b"70 10 m 70 16 l S 70 150 m 70 144 l S "
+                     b"15 80 m 9 80 l S 185 80 m 191 80 l S " + drawing + b" EMC",
+                     book=install_layer)
+    page, = compare_pdfs(before, after).pages
+    assert len(page.changes) == 5
+    assert {change.category for change in page.changes} == {"unchanged"}
+    with pikepdf.open(after) as pdf:
+        layer, = read_layers(pdf)
+
+    preview = tmp_path / "preview-frame.pdf"
+    write_layer_preview(after, preview, {layer.key: False, UNASSIGNED_LAYER: False}, plan_mode="gray")
+    assert neighborhood(render(preview), 15, 70, (187, 187, 190), width=1)
+    assert neighborhood(render(preview), 70, 14, (187, 187, 190), width=1)
+    assert neighborhood(render(preview), 189, 80, (187, 187, 190), width=1)
+    assert neighborhood(render(preview), 90, 14, WHITE, width=1)
+    assert neighborhood(render(preview), 50, 70, WHITE, width=1)
+
+    base = tmp_path / "without-layer.pdf"
+    write_without_layers(after, base, {layer.key})
+    output = tmp_path / "export-frame.pdf"
+    comparison = ComparisonOptions(exclude={"line"})
+    options = PdfExportOptions(hide_excluded={"line"})
+    for source in (after, base):
+        report = export_pdf_result(before, after, output, comparison, options, output_base=source)
+        assert report.marked_changes == 0
+        image = render(output)
+        assert neighborhood(image, 15, 70, (0, 0, 0), width=1)
+        assert neighborhood(image, 70, 14, (0, 0, 0), width=1)
+        assert neighborhood(image, 189, 80, (0, 0, 0), width=1)
+        assert neighborhood(image, 50, 70, WHITE, width=1)
+    frameless = make_pdf(tmp_path / "frameless.pdf", b"")
+    export_pdf_result(before, frameless, output, comparison, options)
+    assert neighborhood(render(output), 5, 70, (0, 0, 0), width=1)
+
+
 def test_change_colors_and_coincident_layers(tmp_path):
+    from plancheck.pdf_layers import read_layers, write_layer_preview
+
     before = make_pdf(tmp_path / "old.pdf", b"""
         2 w 10 20 m 40 20 l S
         10 45 m 42 45 l S
@@ -98,10 +149,22 @@ def test_change_colors_and_coincident_layers(tmp_path):
     ):
         assert neighborhood(image, x, y, color), (x, y, color)
     with pikepdf.open(output) as pdf:
+        layers = {layer.name: layer.key for layer in read_layers(pdf)}
+        assert set(layers) == {"- | Entfallen", "+ | Hinzugekommen"}
         assert not any(
             obj.get("/Subtype") == pikepdf.Name.Image
             for obj in pdf.objects if isinstance(obj, pikepdf.Stream)
         )
+    for name, hidden, retained in (
+        ("- | Entfallen", (20, 120, GOLD), (20, 145, RED)),
+        ("+ | Hinzugekommen", (20, 145, RED), (20, 120, GOLD)),
+    ):
+        preview = tmp_path / "filtered.pdf"
+        write_layer_preview(output, preview, {layers[name]: False})
+        filtered = render(preview)
+        assert not neighborhood(filtered, *hidden)
+        assert neighborhood(filtered, *retained)
+        assert neighborhood(filtered, 20, 20, (0, 0, 0))
 
 
 def test_recolored_vector_text_uses_original_ink_without_change_marks(tmp_path):
@@ -240,7 +303,7 @@ def test_bounded_stroke_hatch_export_filter(tmp_path):
 
 @pytest.mark.parametrize("mode, expected, pixel", [
     ("original", (0, 255, 0), (20, 190, 230)),
-    ("black", (0, 0, 0), (255, 255, 255)),
+    ("black", (182, 182, 182), (255, 255, 255)),
     ("grayscale", (182, 182, 182), (144, 144, 144)),
 ])
 def test_plan_modes_independent_of_custom_changes(tmp_path, mode, expected, pixel):
@@ -333,7 +396,7 @@ def test_clipping_and_curve_commands_are_retained(tmp_path):
     output = tmp_path / "result.pdf"
     export_pdf_result(before, after, output, options=PdfExportOptions(plan_mode="black"))
     rendered = render(output)
-    assert neighborhood(rendered, 20, 25, (0, 0, 0))
+    assert neighborhood(rendered, 20, 25, (182, 182, 182))
     assert neighborhood(rendered, 60, 25, WHITE)
     with pikepdf.open(output) as pdf:
         page = pdf.pages[0]
@@ -432,10 +495,14 @@ def test_overlay_inherits_transformed_form_clip(tmp_path):
         assert neighborhood(rendered, 75, y, WHITE)
 
 
-@pytest.mark.parametrize(("mode", "ink"), [("black", (0, 0, 0)), ("gray", (187, 187, 190))])
-def test_plan_colors_keep_white_and_near_white_label_backgrounds(tmp_path, mode, ink):
+@pytest.mark.parametrize(
+    ("mode", "ink", "fill", "light_fill"),
+    [("black", (0, 0, 0), 98, 204), ("gray", (187, 187, 190), 190, 230)],
+)
+def test_plan_colors_keep_white_and_near_white_label_backgrounds(tmp_path, mode, ink, fill, light_fill):
     source = make_pdf(tmp_path / "source.pdf", b"""
-        q .3 .4 .5 rg 5 15 120 75 re f Q
+        .3 .4 .5 rg 2 w 5 15 120 75 re B
+        q .8 g 95 55 20 20 re f Q
         q .996078 1 .996078 rg 15 25 30 40 re f Q
         q 0 0 0 0 k 55 25 30 40 re f Q
         BT /F1 24 Tf 21 35 Td (A) Tj 40 0 Td (1) Tj ET
@@ -445,7 +512,9 @@ def test_plan_colors_keep_white_and_near_white_label_backgrounds(tmp_path, mode,
     rendered = render(output)
     assert neighborhood(rendered, 18, 58, WHITE)
     assert neighborhood(rendered, 58, 58, WHITE)
-    assert neighborhood(rendered, 105, 45, ink)
+    assert neighborhood(rendered, 105, 45, (fill,) * 3)
+    assert neighborhood(rendered, 105, 65, (light_fill,) * 3)
+    assert neighborhood(rendered, 105, 15, ink)
     for label_area in ((20, 34, 37, 55), (60, 34, 77, 55)):
         x0, y0, x1, y1 = label_area
         glyph = rendered.crop((4 * x0, rendered.height - 4 * y1, 4 * x1, rendered.height - 4 * y0))
@@ -464,7 +533,7 @@ def test_black_plan_preserves_original_graphics_state_alpha(tmp_path):
     )
     output = tmp_path / "result.pdf"
     export_pdf_result(source, source, output, options=PdfExportOptions(plan_mode="black"))
-    assert neighborhood(render(output), 30, 40, (127, 127, 127))
+    assert neighborhood(render(output), 30, 40, (137, 137, 137))
     with pikepdf.open(output) as pdf:
         assert float(pdf.pages[0].Resources.ExtGState.Faint.ca) == 0.5
 

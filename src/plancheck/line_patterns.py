@@ -88,22 +88,23 @@ def _fit(spans):
         if period == 2 and len(lengths) < 4:
             continue
         ink = [median(lengths[j::period]) for j in range(period)]
-        if period == 2 and not (min(ink) <= .25 and max(ink) >= 4 * min(ink) and max(ink) > .25):
+        # Alternating strokes can both have a visible length. Require two
+        # distinct lengths as well as the repeating gaps checked below.
+        if period == 2 and abs(ink[0] - ink[1]) <= 2 * _PATTERN_TOLERANCE:
             continue
         by_position = [all_gaps[(j + 1) % period::period] for j in range(period)]
         typical_gaps = [median(group) for group in by_position]
-        if any(sum(abs(gap - average) <= _PATTERN_TOLERANCE for gap in group) < len(group) * .88
+        if any(any(abs(gap - average) > _PATTERN_TOLERANCE for gap in group)
                for group, average in zip(by_position, typical_gaps)):
             continue
-        hits = sum(abs(length - ink[i % period]) <= _PATTERN_TOLERANCE for i, length in enumerate(lengths))
-        if hits < max(len(lengths) - 2, len(lengths) * .88):
+        if any(abs(length - ink[i % period]) > _PATTERN_TOLERANCE for i, length in enumerate(lengths)):
             continue
         if any(length <= .25 for length in ink) and min(all_gaps) <= .15:
             continue
         end_lengths = [spans[0][1] - spans[0][0], spans[-1][1] - spans[-1][0]]
         expected = (ink[-1], ink[(len(spans) - 2) % period])
         # A clipped endpoint may be shorter, but must not be an unrelated long stroke.
-        if any(length > limit + max(all_gaps) + .05 for length, limit in zip(end_lengths, expected)):
+        if any(length > limit + _PATTERN_TOLERANCE for length, limit in zip(end_lengths, expected)):
             continue
         # Make dots points at their centre, preserving the period.
         gaps = []
@@ -163,12 +164,12 @@ def recognize_line_patterns(items):
         a, b = item.geometry.coords
         dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
         parallel = int(dy > dx)
-        if min(dx, dy) > .003 or max(dx, dy) < .003:
+        if min(dx, dy) > max(dx, dy) * .00001 or min(dx, dy) > .002 or max(dx, dy) < .003:
             result.append(item)
             continue
         fixed = (a[1 - parallel] + b[1 - parallel]) / 2
         key = (
-            parallel, round(fixed / .01), item.layer_name, item.properties.get("stroke_rgba"),
+            parallel, round(fixed / .002), item.layer_name, item.properties.get("stroke_rgba"),
             round(item.properties.get("stroke_width_mm") or 0, 5), item.properties.get("line_cap"),
         )
         lo, hi = sorted((a[parallel], b[parallel]))

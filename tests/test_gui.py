@@ -143,6 +143,27 @@ def test_picking_fragmented_text_keeps_adjacent_columns_separate(app, tmp_path):
         assert selection.object_paths == group.object_paths
 
 
+def test_picking_connected_curves_includes_corner_but_stops_at_gap(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import LineSelection, pick_element
+
+    path = tmp_path / "curve-chain.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(
+            b"1 w 10 20 m 20 30 30 30 40 20 c S "
+            b"40 20 m 40 30 50 40 60 40 c S "
+            b"60.1 40 m 65 40 75 50 80 60 c S"
+        )
+        pdf.save(path)
+    first, _ = pick_element(path, 0, (.25, .725), .2)
+    second, _ = pick_element(path, 0, (.4625, .6625), .2)
+    separate, _ = pick_element(path, 0, (.700125, .5375), .2)
+    assert isinstance(first, LineSelection)
+    assert second == first
+    assert separate == (2,)
+
+
 def test_picking_one_chord_highlights_circle_without_leader(app, tmp_path):
     from math import cos, sin, tau
 
@@ -167,6 +188,85 @@ def test_picking_one_chord_highlights_circle_without_leader(app, tmp_path):
     assert image.pixelColor(20 * 4, 50 * 4).name() == "#000000"
 
 
+def test_picking_compound_stroke_highlights_only_the_contiguous_straight_line(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import LineSelection, pick_element
+
+    path = tmp_path / "compound.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(b"1 w 10 40 m 25 40 l 40 40 l 40 65 l 60 40 m 80 40 l S")
+        pdf.save(path)
+    selection, _ = pick_element(path, 0, (.2, .6), .4)
+    assert isinstance(selection, LineSelection)
+    image = render_region(path, 0, PageSize(100, 100, 1), (0, 0, 100, 100), 4, selected=selection)
+    assert image.pixelColor(35 * 4, 60 * 4).name() == "#e60000"
+    assert image.pixelColor(40 * 4, 50 * 4).name() == "#000000"
+    assert image.pixelColor(70 * 4, 60 * 4).name() == "#000000"
+
+
+def test_picking_near_parallel_strokes_uses_distance_before_paint_order(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import pick_element
+
+    path = tmp_path / "parallel.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(b".2 w 10 40 m 90 40 l S 10 44 m 90 44 l S")
+        pdf.save(path)
+
+    assert pick_element(path, 0, (.5, .59), 6) == ((0,), None)
+    assert pick_element(path, 0, (.5, .57), 6) == ((1,), None)
+    assert pick_element(path, 0, (.5, .65), 6) == ((0,), None)
+    assert pick_element(path, 0, (.5, .67), 6) is None
+
+
+def test_concrete_hatch_selects_both_diagonal_styles_within_one_swatch(app, tmp_path):
+    from math import hypot
+
+    import pikepdf
+    from shapely.geometry import LineString, box
+
+    from plancheck.gui.picking import LineSelection, pick_element
+
+    path = tmp_path / "concrete.pdf"
+    commands = [".4 w 10 20 38 10 re 10 40 38 10 re 10 60 9 5 re S"]
+    strokes, sample_points = [], []
+    for y in (20, 40):
+        frame = box(10, y, 48, y + 10)
+        for index, x in enumerate(range(4, 48, 4)):
+            line = LineString(((x, y), (x + 10, y + 10))).intersection(frame)
+            if line.geom_type != "LineString":
+                continue
+            a, b = line.coords
+            parts = [(a, b)]
+            if index % 2 and hypot(b[0] - a[0], b[1] - a[1]) > 4:
+                parts = [(a, line.interpolate(.4, normalized=True).coords[0]),
+                         (line.interpolate(.6, normalized=True).coords[0], b)]
+            strokes.extend(parts)
+            if y == 20 and x in (4, 12, 16, 44):
+                u, v = parts[0]
+                sample_points.append(((u[0] + v[0]) / 2, (u[1] + v[1]) / 2))
+    commands += [f"{a[0]} {a[1]} m {b[0]} {b[1]} l" for a, b in strokes]
+    commands += ["10 62.8 m 12.8 60 l 13.3 65 m 18.3 60 l 18.8 65 m 19 64.8 l"]
+    commands += ["60 60 m 70 70 l S"]
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(" ".join(commands).encode())
+        pdf.save(path)
+
+    selections = [pick_element(path, 0, (x / 100, 1 - y / 100), .2)[0] for x, y in sample_points]
+    selected = selections[0]
+    assert isinstance(selected, LineSelection)
+    assert all(selection == selected for selection in selections)
+    assert len(selected.segments) == len(strokes) // 2
+    assert all(20 - 1e-4 <= y <= 30 + 1e-4 for segment in selected.segments for _, y in segment)
+    masonry = pick_element(path, 0, (.158, .375), .2)[0]
+    assert isinstance(masonry, LineSelection)
+    assert len(masonry.segments) == 3
+    assert all(60 - 1e-4 <= y <= 65 + 1e-4 for segment in masonry.segments for _, y in segment)
+
+
 def test_picking_round_dot_selects_framed_hatch(app, tmp_path):
     import pikepdf
     from plancheck.gui.picking import ObjectGroupSelection, pick_element
@@ -184,12 +284,15 @@ def test_picking_round_dot_selects_framed_hatch(app, tmp_path):
     assert len(selected.object_paths) == 12
 
 
-def test_picking_dimension_marks_its_members_without_parallel_chain(app, tmp_path):
+@pytest.mark.parametrize("compound", [False, True])
+def test_picking_dimension_marks_its_members_without_parallel_chain(app, tmp_path, compound):
     import pikepdf
     from plancheck.gui.picking import ObjectGroupSelection, pick_element
 
     path = tmp_path / "dimensions.pdf"
     commands = ["0.8 w"]
+    if compound:
+        commands.append("/OC /Dimensions BDC")
     for y in (60, 76):
         for a, b in ((25, 61), (61, 97)):
             commands.append(f"{a} {y} m {b} {y} l S")
@@ -198,14 +301,24 @@ def test_picking_dimension_marks_its_members_without_parallel_chain(app, tmp_pat
                     commands.append(f"BT /F 6 Tf {x} {y + 2} Td ({text}) Tj ET")
             else:
                 commands.append(f"BT /F 6 Tf {a + 12} {y + 2} Td (3,60) Tj ET")
-        for x in (25, 61, 97):
-            commands += [f"{x} {y - 3} m {x} {y + 4} l S",
-                         f"{x - 2} {y - 2} m {x + 2} {y + 2} l S"]
+        marks = [mark for x in (25, 61, 97) for mark in (
+            f"{x} {y - 3} m {x} {y + 4} l", f"{x - 2} {y - 2} m {x + 2} {y + 2} l",
+        )]
+        commands.extend([" ".join(marks) + " S"] if compound else [mark + " S" for mark in marks])
+    if compound:
+        commands += ["EMC /OC /Grid BDC", "25 56 m 25 65 l S EMC"]
     with pikepdf.Pdf.new() as pdf:
         page = pdf.add_blank_page(page_size=(160, 120))
         page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F=pikepdf.Dictionary(
             Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Courier,
         )))
+        if compound:
+            layers = pikepdf.Dictionary({f"/{name}": pdf.make_indirect(pikepdf.Dictionary(
+                Type=pikepdf.Name.OCG, Name=pikepdf.String(name),
+            )) for name in ("Dimensions", "Grid")})
+            page.Resources.Properties = layers
+            pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array(list(layers.values())),
+                                                       D=pikepdf.Dictionary())
         page.Contents = pdf.make_stream("\n".join(commands).encode())
         pdf.save(path)
 
@@ -216,9 +329,11 @@ def test_picking_dimension_marks_its_members_without_parallel_chain(app, tmp_pat
     neighbor = select(45, 76)
     assert isinstance(selected, ObjectGroupSelection)
     assert isinstance(neighbor, ObjectGroupSelection)
-    assert len(neighbor.object_paths) == 12
-    assert len(selected.object_paths) == 10
-    assert selected == select(82, 60) == select(25, 59) == select(39, 64)
+    assert len(neighbor.object_paths) == (7 if compound else 12)
+    assert len(selected.object_paths) == (5 if compound else 10)
+    assert selected == select(82, 60) == select(61, 59) == select(39, 64)
+    if compound:
+        assert select(25, 56.5) not in (selected, neighbor)
     assert set(selected.object_paths).isdisjoint(neighbor.object_paths)
     image = render_region(path, 0, PageSize(160, 120, 1), (0, 0, 160, 120), 4, selected=selected)
     assert image.pixelColor(82 * 4, 60 * 4).name() == "#e60000"
@@ -307,10 +422,18 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
 
     start = window.findChild(QToolButton, "footerLogo")
     menu = start.findChild(QMenu, "startMenu")
+    window.layer_visibility[0]["test"] = False
+    window.layer_removed[1].add("test")
+    window.layer_excluded.add("test")
+    window.highlighted_layers.add("test")
     click(start)
     wait(app, menu.isVisible)
     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[0]).center())
-    assert window.paths == [a, b] and window.stack.currentIndex() == 0
+    assert window.paths == window.plans == [None, None] and window.stack.currentIndex() == 0
+    assert all(preview.canvas.path is None for preview in window.previews)
+    assert not any(window.layer_visibility) and not any(window.layer_removed)
+    assert not window.layer_excluded and not window.highlighted_layers
+    assert not window.compare_button.isEnabled()
 
 
 def test_plan_colors_popup_opens_below_field(app, window):
@@ -590,8 +713,9 @@ def test_start_menu_opens_above_full_height_button(app, window, monkeypatch):
     monkeypatch.setattr(QMessageBox, "about", lambda *args: calls.append(args[1]))
     click(button)
     wait(app, menu.isVisible)
-    assert menu.geometry().bottom() < button.mapToGlobal(QPoint(0, 0)).y()
-    actions = [action for action in menu.actions() if not action.isSeparator()]
+    assert menu.pos().x() == window.mapToGlobal(QPoint(8, 0)).x()
+    assert menu.geometry().bottom() + 1 == window.mapToGlobal(QPoint(0, window.height() - 81)).y()
+    actions = menu.actions()
     assert [action.text() for action in actions] == [
         "Neuer Vergleich", "Einstellungen", "Über PlanCheck", "Beenden",
     ]
@@ -712,7 +836,10 @@ def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_pa
     assert [layer.name for layer in inspect_plan(window.result_file).layers] == ["Wände", "Ohne Ebenenzuordnung"]
     assert len(analyze_pdf(window.result_file).pages[0].elements) == 2
 
-    window.back()
+    click(window.findChild(QToolButton, "backToComparison"))
+    assert window.stack.currentIndex() == 0
+    assert not window.findChild(Check, "layerCompare_0").isChecked()
+    assert all(not inspect_plan(canvas.path).layers[0].visible for canvas in canvases)
     click(window.findChild(QToolButton, "layerDelete_0"))
     assert all(window.layer_removed)
     assert not window.findChild(Check, "layerCompare_0").isEnabled()
@@ -786,7 +913,7 @@ def test_layer_master_eye_tracks_and_toggles_both_plans(app, window):
     assert window.layer_visibility == [{}, {}]
 
 
-@pytest.mark.parametrize("mode, expected", [("black", (0, 0, 0)), ("gray", (187, 187, 190)), ("grayscale", (54, 54, 54))])
+@pytest.mark.parametrize("mode, expected", [("black", (54, 54, 54)), ("gray", (190, 190, 190)), ("grayscale", (54, 54, 54))])
 def test_plan_color_setting_updates_both_loaded_previews(app, window, tmp_path, monkeypatch, mode, expected):
     from dataclasses import replace
     from types import SimpleNamespace
@@ -874,10 +1001,10 @@ def test_pointer_selects_only_clicked_element_and_indicates_layer(app, window, t
     wait(app, lambda: canvas.selected is None)
     assert window.element_selection is None
 
-@pytest.mark.parametrize("dotted", [False, True])
-def test_pointer_highlights_entire_patterned_line(app, window, tmp_path, dotted):
+@pytest.mark.parametrize(("length", "second", "short_length"), [(.2, 6, .2), (5, 8, .2), (5, 8, 1)])
+def test_pointer_highlights_entire_patterned_line(app, window, tmp_path, length, second, short_length):
     import pikepdf
-    from plancheck.gui.picking import LineSelection
+    from plancheck.gui.picking import LineSelection, pick_element
 
     source = tmp_path / "achse.pdf"
     with pikepdf.Pdf.new() as pdf:
@@ -885,9 +1012,8 @@ def test_pointer_highlights_entire_patterned_line(app, window, tmp_path, dotted)
         parts = ["1 J .5 w 168 65 m 168 105 l S"]
         for i in range(9):
             x = 20 + i * 12
-            length, second = (.2, 6) if dotted else (5, 8)
             parts.extend((f"{x} 85 m {x + length} 85 l S",
-                          f"{x + second} 85 m {x + second + .2} 85 l S"))
+                          f"{x + second} 85 m {x + second + short_length} 85 l S"))
         page.Contents = pdf.make_stream("\n".join(parts).encode())
         pdf.save(source)
     window.set_file(0, source)
@@ -895,11 +1021,13 @@ def test_pointer_highlights_entire_patterned_line(app, window, tmp_path, dotted)
     wait(app, lambda: canvas.image is not None)
     original = canvas.image
     rect = canvas._rect()
-    pos = QPoint(round(rect.x() + (26 if dotted else 28) * rect.width() / 200),
+    pos = QPoint(round(rect.x() + (20 + second) * rect.width() / 200),
                  round(rect.y() + 75 * rect.height() / 160))
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=pos)
     wait(app, lambda: isinstance(canvas.selected, LineSelection) and canvas.image != original)
     assert len(canvas.selected.segments) == 18
+    first, _ = pick_element(source, 0, ((20 + length / 2) / 200, 75 / 160), .2)
+    assert first == canvas.selected
     colors = canvas.image
     left, top, width, height = canvas.image_region
 
@@ -909,5 +1037,8 @@ def test_pointer_highlights_entire_patterned_line(app, window, tmp_path, dotted)
 
     for x in (20, 116):
         assert color_at(x, 85).red() > 200 and color_at(x, 85).green() < 30
-    assert color_at(168, 85).red() < 80
+    # The thin crossing line can cover only a fraction of a pixel at this pane width.
+    crossing = [color_at(x, 85) for x in (167, 168, 169)]
+    assert all(color.red() == color.green() == color.blue() for color in crossing)
+    assert min(color.red() for color in crossing) < 240
     assert color_at(30, 85).red() > 230 and color_at(30, 85).green() > 230

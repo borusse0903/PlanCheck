@@ -17,9 +17,10 @@ from PySide6.QtWidgets import (
 from . import theme
 from .backend import LayerSelection, build_result, inspect_plan, save_result
 from ..pdf_layer_highlight import HIGHLIGHT_RED
+from ..extract import UNRESOLVED_LAYER_VISIBILITY
 from ..pdf_layers import write_layer_preview
 from .jobs import Jobs
-from .picking import pick_element
+from .picking import FrameSelection, pick_element
 from .preview import Preview
 from .resize_edges import make_resize_edges, position_resize_edges
 from .settings import SettingsDialog, load_preferences, store_preferences
@@ -27,6 +28,8 @@ from .widgets import Check, Dropdown, FileField, Sidebar, StartButton, Switch, T
 from .window_shadow import apply_window_shadow
 
 TITLES = ("Plan A (Referenz)", "Plan B (Vergleich)")
+RESULT_SIDE_MARGIN = 13
+SIDEBAR_WIDTH = 440
 CHANGE_LABELS = {
     "moved": "verschoben",
     "geometry_changed": "Geometrie",
@@ -37,7 +40,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.7")
+        self.setWindowTitle("PlanCheck 0.8")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -81,6 +84,8 @@ class Window(QMainWindow):
         self.stack.addWidget(self._input_view())
         self.stack.addWidget(self._result_view())
         root.addWidget(self._footer())
+        self.shell.ensurePolished()
+        self.setMinimumWidth(max(self.minimumWidth(), self.stack.minimumSizeHint().width()))
         self.resize_edges = make_resize_edges(self)
         self.variant_timer = QTimer(self, interval=120, singleShot=True)
         self.variant_timer.timeout.connect(self._preview_variant)
@@ -154,7 +159,7 @@ class Window(QMainWindow):
         preview_row = QHBoxLayout(preview_area)
         preview_row.setContentsMargins(0, 0, 0, 0)
         preview_row.setSpacing(body.spacing())
-        body.addWidget(preview_area, 10)
+        body.addWidget(preview_area, 1)
         self.previews = [shadow(Preview(self.jobs, title)) for title in TITLES]
         for index, preview in enumerate(self.previews):
             preview.canvas.setObjectName(f"preview{'A' if index == 0 else 'B'}")
@@ -170,8 +175,8 @@ class Window(QMainWindow):
         self.layer_master_eye.setFixedSize(28, 28)
         self.layer_master_eye.clicked.connect(self._toggle_all_layer_previews)
         self.layers = shadow(Sidebar("Layer", "layers", footer_control=self.layer_master_eye))
-        self.layers.setMinimumWidth(211)
-        body.addWidget(self.layers, 3)
+        self.layers.setFixedWidth(SIDEBAR_WIDTH)
+        body.addWidget(self.layers)
         column.addLayout(body, 1)
         return page
 
@@ -191,15 +196,15 @@ class Window(QMainWindow):
     def _result_view(self):
         page = QWidget(objectName="resultView")
         body = QHBoxLayout(page)
-        body.setContentsMargins(13, 59, 13, 36)
+        body.setContentsMargins(RESULT_SIDE_MARGIN, 59, RESULT_SIDE_MARGIN, 36)
         body.setSpacing(16)
         self.result = shadow(Preview(self.jobs, "Ergebnis – Zusammengeführter Plan"))
         self.result.canvas.setObjectName("resultPreview")
         self.result.canvas.failed.connect(self._preview_error)
-        body.addWidget(self.result, 14)
+        body.addWidget(self.result, 1)
         self.changes = shadow(Sidebar("Abweichungen (0)", "play", result=True))
-        self.changes.setMinimumWidth(235)
-        body.addWidget(self.changes, 5)
+        self.changes.setFixedWidth(SIDEBAR_WIDTH)
+        body.addWidget(self.changes)
         return page
 
     def _start_button(self):
@@ -211,9 +216,10 @@ class Window(QMainWindow):
         button.setAccessibleName("PlanCheck-Startmenü")
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         menu = QMenu(button, objectName="startMenu")
+        menu.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         new = menu.addAction("Neuer Vergleich", self._new_comparison)
         settings = menu.addAction("Einstellungen", self.configure)
-        menu.addSeparator()
         menu.addAction("Über PlanCheck", self._about)
         menu.addAction("Beenden", self.close)
 
@@ -222,25 +228,55 @@ class Window(QMainWindow):
             settings.setEnabled(not self.comparing and not self.saving)
             menu.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
             button.setDown(True)
-            menu.popup(button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+            # Qt sizes both vertical menu margins from the top padding.
+            height = menu.sizeHint().height() + theme.LAYER_RULE_HEIGHT
+            menu.setMinimumHeight(height)
+            top = self.height() - theme.FOOTER_HEIGHT - height
+            anchor = self.mapToGlobal(QPoint(8, top))
+            menu.popup(anchor)
+            menu.move(anchor)
 
         button.clicked.connect(open_menu)
         menu.aboutToHide.connect(lambda: button.setDown(False))
         return button
 
     def _new_comparison(self):
-        if self.stack.currentIndex():
-            self.back()
-        else:
-            self.choose_file(0)
+        if self.comparing or self.saving or self.closing:
+            return
+        self.back()
+        self.pick_revision += 1
+        self.element_selection = None
+        self.layer_excluded.clear()
+        self.highlighted_layers.clear()
+        for index, preview in enumerate(self.previews):
+            self.path_revisions[index] += 1
+            self.layer_preview_revision[index] += 1
+            self.paths[index] = self.plans[index] = None
+            self.layer_visibility[index].clear()
+            self.layer_removed[index].clear()
+            self.fields[index].set_path(None)
+            preview.canvas.set_document(None)
+        self.show_new.setChecked(True)
+        self.show_old.setChecked(True)
+        self.findChild(QToolButton, "mode_pointer").setChecked(True)
+        self._update_layer_rows()
+        self._update_actions()
+        self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.7\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.8\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
         bar.setFixedHeight(theme.FOOTER_HEIGHT)
-        row = QHBoxLayout(bar)
+        self.footer_bar = bar
+        footer = QVBoxLayout(bar)
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(0)
+        primary = QWidget()
+        primary.setFixedHeight(theme.FOOTER_HEIGHT)
+        footer.addWidget(primary)
+        row = QHBoxLayout(primary)
         row.setContentsMargins(8, theme.FOOTER_DIVIDER_HEIGHT, 8, 0)
         row.setSpacing(10)
         row.addWidget(self._start_button(), 0, Qt.AlignmentFlag.AlignVCenter)
@@ -307,7 +343,7 @@ class Window(QMainWindow):
         self.result_controls = QWidget()
         filters = QHBoxLayout(self.result_controls)
         filters.setContentsMargins(10, 0, 0, 0)
-        filters.setSpacing(11)
+        filters.setSpacing(row.spacing())
         self.filter_label = tag("Änderungen anzeigen:", "toolbar")
         filters.addWidget(self.filter_label)
         result_button_height = 48
@@ -333,6 +369,14 @@ class Window(QMainWindow):
             options_row.addWidget(label)
             options_row.addSpacing(7)
         filters.addWidget(options)
+        self._add_section_gap(filters)
+        filters.addWidget(divider())
+        self._add_section_gap(filters)
+        self.back_button = shadow(theme.button("arrow-left", "Vergleichsansicht", size=24))
+        self.back_button.setObjectName("backToComparison")
+        self.back_button.setMinimumHeight(result_button_height)
+        self.back_button.clicked.connect(self.back)
+        filters.addWidget(self.back_button)
         row.addWidget(self.result_controls)
         self.result_controls.hide()
 
@@ -347,8 +391,17 @@ class Window(QMainWindow):
         self.save_button = shadow(theme.button("download", "Ergebnis (PDF)", size=24))
         self.save_button.setObjectName("saveResult")
         self.save_button.setMinimumHeight(result_button_height)
+        self.save_button.setSizePolicy(QSizePolicy.Policy.Fixed, self.save_button.sizePolicy().verticalPolicy())
         self.save_button.clicked.connect(self.choose_result)
         row.addWidget(self.save_button)
+
+        self.compact_result_footer = QWidget()
+        self.compact_result_footer.setFixedHeight(60)
+        self.compact_result_footer.hide()
+        compact = QHBoxLayout(self.compact_result_footer)
+        compact.setContentsMargins(8, 0, 8, 10)
+        compact.addStretch()
+        footer.addWidget(self.compact_result_footer)
         return bar
 
     def _add_section_gap(self, row):
@@ -363,7 +416,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.7", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.8", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -421,7 +474,7 @@ class Window(QMainWindow):
                 self.plans[index] = info
                 canvas = self.previews[index].canvas
                 canvas.set_document(path, info.sizes, grayscale=self.prefs.plan_mode != "original")
-                if self.prefs.plan_mode != "original" or any(
+                if info.has_frame or self.prefs.plan_mode != "original" or any(
                     layer.filter_key in self.highlighted_layers for layer in info.layers
                 ):
                     self._refresh_layer_preview(index)
@@ -494,7 +547,8 @@ class Window(QMainWindow):
             values = [self.layer_visibility[index].get(layer.key, layer.visible) for index, layer in members]
             visible = all(values)
             icon = "eye" if visible else "eye-mixed" if any(values) else "eye-off"
-            picked = self.element_selection is not None and self.element_selection[3] == key
+            picked = (self.element_selection is not None and self.element_selection[3] == key
+                      and not isinstance(self.previews[self.element_selection[0]].canvas.selected, FrameSelection))
             eye = theme.button(
                 "eye-mixed" if picked else icon, role="plain",
                 color=HIGHLIGHT_RED if selected or picked else theme.INK,
@@ -680,7 +734,7 @@ class Window(QMainWindow):
         highlighted = frozenset(layer.key for layer in info.layers if layer.filter_key in self.highlighted_layers)
         mode = self.prefs.plan_mode
         grayscale = mode in ("black", "grayscale") and not highlighted
-        if not visibility and not highlighted and mode == "original":
+        if not info.has_frame and not visibility and not highlighted and mode == "original":
             canvas.set_document(source, info.sizes, preserve=True)
             if on_ready is not None:
                 on_ready()
@@ -807,9 +861,11 @@ class Window(QMainWindow):
             self._build_change_list()
             self._show_screen(True)
             self._update_actions()
-            if self.report.warnings:
-                self._set_status(f"{len(self.report.warnings)} Hinweise zur Auswertung")
-                self.status.setToolTip("\n".join(self.report.warnings))
+            visible_warnings = [warning for warning in self.report.warnings
+                                if not warning.endswith(UNRESOLVED_LAYER_VISIBILITY)]
+            if visible_warnings:
+                self._set_status(f"{len(visible_warnings)} Hinweise zur Auswertung")
+                self.status.setToolTip("\n".join(visible_warnings))
             else:
                 self._set_status()
 
@@ -944,6 +1000,28 @@ class Window(QMainWindow):
         self.stack.setCurrentIndex(int(result))
         self.display_controls.setVisible(not result)
         self.result_controls.setVisible(result)
+        margins = self.footer_row.contentsMargins()
+        self.footer_row.setContentsMargins(
+            margins.left(), margins.top(), RESULT_SIDE_MARGIN if result else 8, margins.bottom(),
+        )
+        self._layout_result_footer()
+
+    def _layout_result_footer(self):
+        compact = self.compact_result_footer.layout()
+        stacked = compact.indexOf(self.result_controls) >= 0
+        required = self.footer_row.minimumSize().width()
+        if stacked:
+            required += self.result_controls.minimumSizeHint().width() + self.footer_row.spacing()
+        result = bool(self.stack.currentIndex())
+        wrap = result and required > self.width()
+        if wrap != stacked:
+            if wrap:
+                compact.insertWidget(0, self.result_controls)
+            else:
+                self.footer_row.insertWidget(self.footer_row.indexOf(self.status), self.result_controls)
+            self.result_controls.setVisible(result)
+        self.compact_result_footer.setVisible(wrap)
+        self.footer_bar.setFixedHeight(theme.FOOTER_HEIGHT + (self.compact_result_footer.height() if wrap else 0))
 
     def back(self):
         if self.comparing or not self.stack.currentIndex():
@@ -996,19 +1074,21 @@ class Window(QMainWindow):
                 for gap in self.section_gaps:
                     gap.changeSize(extra_gap, 0)
                 self.display_controls.layout().invalidate()
+                self.result_controls.layout().invalidate()
                 self.footer_row.invalidate()
             wide = self.width() >= 1080
             self.display_label.setVisible(self.width() >= 960)
             self.sync_label.setVisible(wide)
             self.filter_label.setVisible(wide)
             self.compare_button.setFixedWidth(min(282, max(158, int(self.width() * .13))))
-            self.save_button.setFixedWidth(min(310, max(193, int(self.width() * .185))))
-            for button in (self.compare_button, self.save_button):
+            for button in (self.compare_button, self.save_button, self.back_button):
                 compact = self.width() < 1240
                 if button.property("compact") != compact:
                     button.setProperty("compact", compact)
                     button.style().unpolish(button)
                     button.style().polish(button)
+                    button.updateGeometry()
+            self._layout_result_footer()
         super().resizeEvent(event)
 
     def closeEvent(self, event):
@@ -1031,7 +1111,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.7")
+    app.setApplicationVersion("0.8")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

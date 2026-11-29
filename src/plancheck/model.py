@@ -120,6 +120,7 @@ class Page:
     user_unit: float
     elements: tuple[PathElement | TextElement | ImageElement, ...]
     warnings: tuple[str, ...]
+    frame_paths: tuple[tuple[int, ...], ...] | None = None
 
 
 @dataclass(frozen=True)

@@ -53,6 +53,7 @@ class _State:
     matrix: Affine = Affine()
     stroke_space: str = "/DeviceGray"
     fill_space: str = "/DeviceGray"
+    fill_gray: float | None = 0.0
     patterned_fill: bool = False
     text_render_mode: int = 0
 
@@ -137,7 +138,7 @@ class ContentEditor:
         self._inline_count = 0
 
     def rewrite_page(self, page, grouped_paints=None):
-        if self.mode == "original" and not self.hidden:
+        if self.mode == "original" and not self.hidden and not grouped_paints:
             return
         resources = pikepdf.Dictionary(page.resources)
         page.Resources = resources
@@ -171,7 +172,7 @@ class ContentEditor:
             space = self._space(args[0], resources)
             updated = replace(state, **{field: space})
             if field == "fill_space":
-                updated = replace(updated, patterned_fill=False)
+                updated = replace(updated, patterned_fill=False, fill_gray=0.0 if space in _DEVICE_SPACE else None)
             color = instruction("RG" if op.isupper() else "rg", *PLAN_GRAY) if (
                 self.mode == "gray" and space != "/Pattern"
             ) else None
@@ -190,6 +191,9 @@ class ContentEditor:
             and self.mode in {"black", "gray"}
             and _paper_white(space, args)
         )
+        if field == "fill_space" and self.mode in {"black", "gray"}:
+            fill_gray = (1.0 if paper_white else _gray(space, args)) if space in _DEVICE_SPACE else None
+            new_state = replace(new_state, fill_gray=fill_gray)
         if self.mode == "gray":
             color = (1, 1, 1) if paper_white and not op.isupper() else PLAN_GRAY
             return instruction("RG" if op.isupper() else "rg", *color), new_state
@@ -259,7 +263,7 @@ class ContentEditor:
         inherited = source_resources is None
         if inherited:
             source_resources = resources
-        key = (obj.objgen, state.stroke_space, state.fill_space, state.patterned_fill)
+        key = (obj.objgen, state.stroke_space, state.fill_space, state.fill_gray, state.patterned_fill)
         if not inherited and key in self._forms:
             return self._forms[key]
         self._active.add(obj.objgen)
@@ -293,6 +297,16 @@ class ContentEditor:
                 kinds.add("line")
         evenodd = "*" if "*" in op else ""
         close = op in {"s", "b", "b*"}
+        fill_color = []
+        restore_color = []
+        if fill and self.mode in {"black", "gray"} and state.fill_gray is not None:
+            shade = state.fill_gray
+            if self.mode == "gray":
+                shade = max(max(PLAN_GRAY), (shade + 1) / 2)
+                restore_color = [instruction("rg", *((1, 1, 1) if state.fill_gray == 1 else PLAN_GRAY))]
+            else:
+                restore_color = [instruction("g", float(state.fill_gray == 1))]
+            fill_color = [instruction("g", shade)]
         if kinds & visible and kinds - visible:
             filtered_commands = commands
             if close:
@@ -301,7 +315,10 @@ class ContentEditor:
             clip_operators = [item for item in block if str(item.operator) in {"W", "W*"}]
             if clip_operators:
                 block = [item for item in block if str(item.operator) not in {"W", "W*"}]
-            result = [*block, instruction(f"f{evenodd}" if fill else "n"), *stroke_parts, instruction("S")]
+            result = [
+                *block, *fill_color, instruction(f"f{evenodd}" if fill else "n"),
+                *restore_color, *stroke_parts, instruction("S"),
+            ]
             if clip_operators:
                 clip_path = _filtered_stroke(_path_parts(commands), {"line", "curve"}, matrix)
                 result.extend([*clip_path, *clip_operators, instruction("n")])
@@ -318,7 +335,7 @@ class ContentEditor:
             operator = "n"
         if operator == "n" and not clipped:
             return [item for item in block if str(item.operator) not in _PATH]
-        return [*block, instruction(operator)]
+        return [*block, *fill_color, instruction(operator), *restore_color]
 
     def _rewrite(self, stream, resources, state, grouped_paints=None):
         grouped_paints = grouped_paints or {}
@@ -342,7 +359,8 @@ class ContentEditor:
             if op in _PAINT and commands:
                 if number in grouped_paints:
                     output.extend(path)
-                    output.append(instruction("n") if grouped_paints[number] in self.hidden else item)
+                    kind = grouped_paints[number]
+                    output.append(instruction("n") if kind == "frame" or kind in self.hidden else item)
                 else:
                     output.extend(self._paint(path, commands, op, clipped, state))
                 path, commands, clipped = [], [], False
@@ -370,7 +388,7 @@ class ContentEditor:
                 obj = original_objects.get(name)
                 if obj is None:
                     raise ValueError(f"Unbekanntes PDF-XObject {name}")
-                key = name, state.stroke_space, state.fill_space
+                key = name, state.stroke_space, state.fill_space, state.fill_gray, state.patterned_fill
                 if key not in names:
                     clone = self._xobject(obj, resources, state)
                     if clone is None:

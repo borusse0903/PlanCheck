@@ -1,6 +1,7 @@
 """Objektanalyse mit PDFium und Auslesen der Seiteneinheit mit pikepdf."""
 
 from ctypes import c_float, c_int, c_uint, c_ulong
+from dataclasses import replace
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
@@ -17,8 +18,10 @@ from .model import (
 )
 
 from .pdf_patterns import tagged_tiling_patterns
+from .plan_frame import detect_frame
 
 _pdfium_lock = Lock()
+UNRESOLVED_LAYER_VISIBILITY = "PDF-Ebenensichtbarkeit für eine komplexe Markierung nicht aufgelöst"
 
 _PATH_COMMANDS = {
     raw.FPDF_SEGMENT_MOVETO: ("move", 1),
@@ -211,7 +214,7 @@ def _layer_info(obj, layers, details):
         if visible is False:
             return False, None
         if visible is None:
-            details.add("PDF-Ebenensichtbarkeit für eine komplexe Markierung nicht aufgelöst")
+            details.add(UNRESOLVED_LAYER_VISIBILITY)
         if name:
             selected = name
     return True, selected
@@ -255,6 +258,7 @@ def _walk(
 def analyze_pdf(
     source: str | Path, *, password: str | None = None, max_form_depth: int = 32,
     image_digests: bool = False, include_clips: bool = True, page_index: int | None = None,
+    include_hidden_layers: bool = False,
 ) -> Document:
     """Analysiert alle Seiten in unrotierten PDF-Seitenkoordinaten."""
     if max_form_depth < 0:
@@ -263,6 +267,8 @@ def analyze_pdf(
     pages = []
     with pikepdf.open(path, password=password or "", attempt_recovery=False) as structure:
         layers, layer_notes = _layout_layers(structure)
+        if include_hidden_layers and layers is not None:
+            layers = {name: True for name in layers}
         tagged, patterns = tagged_tiling_patterns(structure)
         with _pdfium_lock, pdfium.PdfDocument(tagged or path, password=password) as document:
             if len(structure.pages) != len(document):
@@ -283,10 +289,19 @@ def analyze_pdf(
                         patterns=patterns,
                     ))
                     warnings.extend(sorted(layer_details))
-                    pages.append(Page(
+                    model = Page(
                         index + 1, page.get_bbox(), page.get_rotation(), unit,
                         elements, tuple(warnings),
-                    ))
+                    )
+                    if layers and any(active is False for active in layers.values()):
+                        # A frame may have one edge on a layer that is off by default.
+                        all_elements = tuple(_walk(
+                            page, textpage, max_form_depth, [], False, True,
+                            dict.fromkeys(layers, True), set(), patterns=patterns,
+                        ))
+                        frame = detect_frame(replace(model, elements=all_elements))
+                        model = replace(model, frame_paths=tuple(element.object_path for element in frame))
+                    pages.append(model)
                 finally:
                     page.close()
     return Document(tuple(pages))

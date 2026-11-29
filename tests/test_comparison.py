@@ -131,6 +131,30 @@ def test_complete_contour_resolves_when_no_edge_is_unique(tmp_path):
     assert sum(change.category == "added" for change in page.changes) == 3
 
 
+@pytest.mark.parametrize(("offset", "category"), [(0, "unchanged"), (5, "moved")])
+def test_layer_transfer_of_one_line_segment(tmp_path, offset, category):
+    def create(filename, content):
+        path = tmp_path / filename
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page()
+            layers = pikepdf.Dictionary({f"/{key}": pdf.make_indirect(pikepdf.Dictionary(
+                Type=pikepdf.Name.OCG, Name=pikepdf.String(name),
+            )) for key, name in (("W", "Wände"), ("S", "Stützen"))})
+            pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array(list(layers.values())),
+                                                       D=pikepdf.Dictionary())
+            page.Resources.Properties = layers
+            page.Contents = pdf.make_stream(content.encode())
+            pdf.save(path)
+        return path
+
+    old = create("old.pdf", "/OC /S BDC 10 50 m 80 50 l S EMC")
+    y = 50 + offset
+    new = create("new.pdf", f"/OC /S BDC 10 {y} m 40 {y} l S EMC /OC /W BDC 40 {y} m 80 {y} l S EMC")
+    page, = compare_pdfs(old, new).pages
+    change, = page.changes
+    assert change.category == category
+
+
 def test_move_prefers_mutual_same_layer_match(tmp_path):
     def create(name, content):
         path = tmp_path / name
@@ -158,12 +182,12 @@ def test_move_prefers_mutual_same_layer_match(tmp_path):
 
 
 def _segmented_axis(tmp_path, name, *, phase=0, y=60, trim=140, split=False, reverse=False,
-                    dots=False, break_axis=False):
+                    dots=False, break_axis=False, short_length=.2):
     pieces = []
     for index in range(10):
         base = 20 + 12 * index + phase
         spans = [(base, base + .2), (base + 6, base + 6.2)] if dots else [
-            (base, base + 5), (base + 8, base + 8.2),
+            (base, base + 5), (base + 8, base + 8 + short_length),
         ]
         for left, right in spans:
             if left >= trim or (break_axis and 56 <= left < 104):
@@ -199,6 +223,27 @@ def test_straight_pattern_is_compared_as_one_line(tmp_path, variant, category):
         assert page.after_elements[0].properties["line_type"] == "dotted"
 
 
+def test_faceted_revision_cloud_is_one_curve_and_keeps_open_ends(tmp_path):
+    from math import cos, pi, sin
+    from plancheck.normalize import normalize_page
+
+    points = [(20 + 20 * arc + 10 * cos(pi * (1 - step / 8)),
+               60 + 10 * sin(pi * (1 - step / 8)))
+              for arc in range(3) for step in range(0 if arc == 0 else 1, 9)]
+    stream = "1 0 1 RG " + " ".join(
+        f"{a[0]:.6f} {a[1]:.6f} m {b[0]:.6f} {b[1]:.6f} l S"
+        for a, b in zip(points, points[1:])
+    )
+    source = _pdf(tmp_path / "cloud.pdf", stream.encode())
+    page, = analyze_pdf(source).pages
+    elements, _ = normalize_page(page, frozenset({"line", "curve"}), .1)
+    cloud, = elements
+    assert cloud.kind == "curve"
+    assert cloud.properties["revision_cloud"]
+    assert len(cloud.object_paths) == 24
+    assert not cloud.geometry.is_closed
+
+
 def test_pattern_gap_does_not_join_disconnected_axes(tmp_path):
     before = _segmented_axis(tmp_path, "before.pdf")
     after = _segmented_axis(tmp_path, "after.pdf", break_axis=True)
@@ -213,6 +258,17 @@ def test_explicit_and_segmented_axis_have_same_pattern(tmp_path):
     page, = compare_pdfs(before, after).pages
     change, = page.changes
     assert change.category == "unchanged"
+
+
+def test_alternating_long_and_short_dashes_compare_as_one_line(tmp_path):
+    before = _segmented_axis(tmp_path, "before.pdf", short_length=1)
+    after = _segmented_axis(tmp_path, "after.pdf", short_length=1, reverse=True, split=True)
+    page, = compare_pdfs(before, after).pages
+    change, = page.changes
+    assert change.category == "unchanged"
+    line, = page.before_elements
+    assert line.kind == "line" and line.properties["line_type"] == "dashed"
+    assert len(line.properties["pattern_mm"]) == 2
 
 
 def test_duplicate_geometry_at_same_position_is_unchanged(tmp_path):
@@ -391,13 +447,25 @@ def test_contiguous_stroke_width_changes_remain_one_line(tmp_path):
 
 
 def test_continuous_stroke_join_does_not_fill_a_gap(tmp_path):
-    source = _pdf(tmp_path / "input.pdf", b"1 w 10 40 m 40 40 l S 2 w 41 40 m 80 40 l S")
+    source = _pdf(tmp_path / "input.pdf", b"1 w 10 40 m 40 40 l S 41 40 m 80 40 l S")
+    page, = compare_pdfs(source, source).pages
+    assert len(page.before_elements) == 2
+
+
+def test_connected_strokes_with_a_small_angle_stay_separate(tmp_path):
+    source = _pdf(tmp_path / "bend.pdf", b"10 40 m 40 40 l S 40 40 m 80 40.05 l S")
     page, = compare_pdfs(source, source).pages
     assert len(page.before_elements) == 2
 
 
 def _regular_dashes(count, *, start=20):
     return "".join(f"{x} 60 m {x + 4} 60 l S\n" for x in range(start, start + count * 6, 6))
+
+
+def test_periodic_run_does_not_include_an_unrelated_long_end_stroke(tmp_path):
+    source = _pdf(tmp_path / "dashed.pdf", (_regular_dashes(12) + "92 60 m 97 60 l S").encode())
+    page, = compare_pdfs(source, source).pages
+    assert sorted(len(item.object_paths) for item in page.before_elements) == [1, 12]
 
 
 @pytest.mark.parametrize("reverse", [False, True])

@@ -60,7 +60,7 @@ class TitleBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.7</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.8</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -192,7 +192,7 @@ class Sidebar(QFrame):
         column.addWidget(header)
         if not result:
             line = QFrame(objectName="redRule")
-            line.setFixedHeight(5)
+            line.setFixedHeight(theme.LAYER_RULE_HEIGHT)
             column.addWidget(line)
         scroll = self.scroll = QScrollArea()
         scroll.verticalScrollBar().setObjectName("sidebarScrollBar")

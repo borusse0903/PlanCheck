@@ -755,13 +755,17 @@ def _compare_page(before, after, options):
     kinds = frozenset(KINDS) - options.exclude
     # Keep joining/flattening precise even with a wider matching tolerance.
     normalization_tolerance = min(options.tolerance_mm, 0.1)
-    left, left_warnings = normalize_page(before, kinds, normalization_tolerance, ignore_colors=True) if before else ([], [])
+    left, left_warnings = normalize_page(
+        before, kinds, normalization_tolerance, ignore_colors=True, join_across_layers=True,
+    ) if before else ([], [])
     if before is not None and before is after:
         left_refs = _references(left)
         right, right_warnings, right_refs = left, left_warnings, left_refs
         changes = tuple(Change("unchanged", i, i) for i in range(len(left)))
     else:
-        right, right_warnings = normalize_page(after, kinds, normalization_tolerance, ignore_colors=True) if after else ([], [])
+        right, right_warnings = normalize_page(
+            after, kinds, normalization_tolerance, ignore_colors=True, join_across_layers=True,
+        ) if after else ([], [])
         left, right = (
             corroborate_patterns(left, right, options.tolerance_mm, options.max_move_mm),
             corroborate_patterns(right, left, options.tolerance_mm, options.max_move_mm),

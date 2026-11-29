@@ -18,6 +18,7 @@ from .extract import analyze_pdf
 from .normalize import KINDS, Kind, _sheet_transform
 from .pdf_assets import grouped_paints, read_assets
 from .pdf_content import ContentEditor
+from .plan_frame import append_frame, detect_frame, source_frames
 
 DEFAULT_NEW_COLOR = "#D32F2F"
 DEFAULT_OLD_COLOR = "#FFC000"
@@ -224,7 +225,26 @@ def _region_path(geometry):
             yield from _region_path(part)
 
 
-def _append_overlay(pdf, page, page_model, index, marks, hatch_regions, old_assets, new_assets, options, warnings):
+def _change_layer(pdf, old):
+    name = "- | Entfallen" if old else "+ | Hinzugekommen"
+    layer = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String(name)))
+    if "/OCProperties" not in pdf.Root:
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array(), D=pikepdf.Dictionary())
+    properties = pdf.Root.OCProperties
+    if "/D" not in properties:
+        properties.D = pikepdf.Dictionary()
+    defaults = properties.D
+    if "/Order" not in defaults:
+        defaults.Order = pikepdf.Array(properties.OCGs)
+    if "/ON" not in defaults:
+        defaults.ON = pikepdf.Array()
+    properties.OCGs.append(layer)
+    defaults.Order.append(layer)
+    defaults.ON.append(layer)
+    return layer
+
+
+def _append_overlay(pdf, page, page_model, index, marks, hatch_regions, old_assets, new_assets, options, warnings, layers):
     if not marks and not hatch_regions:
         return
     old_color, new_color = _color(options.old_color), _color(options.new_color)
@@ -239,8 +259,17 @@ def _append_overlay(pdf, page, page_model, index, marks, hatch_regions, old_asse
             )
         ),
         XObject=pikepdf.Dictionary(),
+        Properties=pikepdf.Dictionary(),
     )
     content = []
+
+    def paint(old, commands):
+        name = "/PCRemoved" if old else "/PCAdded"
+        if old not in layers:
+            layers[old] = _change_layer(pdf, old)
+        resources.Properties[name] = layers[old]
+        content.extend([f"/OC {name} BDC", *commands, "EMC"])
+
     prepared = []
     for old, item, opposite, replay_old, sections in marks:
         assets = old_assets if old else new_assets
@@ -259,25 +288,25 @@ def _append_overlay(pdf, page, page_model, index, marks, hatch_regions, old_asse
         if not old or not replay_old:
             continue
         if item.kind == "text":
-            content.extend(["q", *clip, *_old_text(item, old_color), "Q"])
+            paint(old, ["q", *clip, *_old_text(item, old_color), "Q"])
         if item.kind == "image":
             asset = old_assets.images.get((index, item.object_paths[0]))
             if asset is not None:
                 name = f"/PCImage{len(resources.XObject)}"
                 resources.XObject[name] = _image_stream(pdf, asset)
-                content += ["q", *clip, "/PCTint gs", _command("cm", *_basis(item.quad)), f"{name} Do", "Q"]
+                paint(old, ["q", *clip, "/PCTint gs", _command("cm", *_basis(item.quad)), f"{name} Do", "Q"])
 
     # Paint filled highlights first and every outline later, including old outlines.
     for old, geometry in hatch_regions:
         color = old_color if old else new_color
-        content += ["q", _command("rg", *color), "/PCTint gs", *_region_path(geometry), "f*", "Q"]
+        paint(old, ["q", _command("rg", *color), "/PCTint gs", *_region_path(geometry), "f*", "Q"])
     for old, item, _, _, clip in prepared:
         if item.kind == "area":
             color = old_color if old else new_color
-            content += ["q", *clip, _command("rg", *color), "/PCTint gs", *_vector(item),
-                        "f*" if item.fill_rule == "evenodd" else "f", "Q"]
+            paint(old, ["q", *clip, _command("rg", *color), "/PCTint gs", *_vector(item),
+                        "f*" if item.fill_rule == "evenodd" else "f", "Q"])
     for old, item, opposite, _, clip in prepared:
-        content.extend(["q", *clip, *_draw_mark_outline(item, old_color if old else new_color, old, opposite), "Q"])
+        paint(old, ["q", *clip, *_draw_mark_outline(item, old_color if old else new_color, old, opposite), "Q"])
     if not content:
         return
 
@@ -380,6 +409,13 @@ def export_pdf_result(
 
     old_assets = read_assets(before, old_document, old_requests, image_requests, warnings)
     new_assets = read_assets(after, new_document, new_requests, {}, warnings)
+
+    def old_frame(index):
+        model = old_document.pages[index]
+        if model.frame_paths:
+            return source_frames(before).pages[index].elements
+        return detect_frame(model) if model.frame_paths is None else ()
+
     with pikepdf.open(base) as output, pikepdf.open(before) as old_pdf:
         editor = ContentEditor(output, options.plan_mode, options.hide_excluded)
         paints = {}
@@ -388,19 +424,34 @@ def export_pdf_result(
                                         ("curve", {"line", "curve"}))
             if affected & options.hide_excluded
         )
-        if grouped_kinds:
-            output_document = new_document if base == after else analyze_pdf(base)
-            paints = grouped_paints(output, output_document, grouped_kinds)
+        output_document = new_document if base == after else analyze_pdf(base)
+        if "/OCProperties" in output.Root:
+            frames = {index: page.elements for index, page in enumerate(source_frames(base).pages) if page.elements}
+        else:
+            frames = {index: frame for index, page in enumerate(output_document.pages) if (frame := detect_frame(page))}
+        if grouped_kinds or frames:
+            paints = grouped_paints(output, output_document, grouped_kinds, frames=frames)
         new_count = len(output.pages)
         if new_count != len(new_document.pages):
             raise ValueError("Die Ausgabegrundlage hat eine andere Seitenanzahl als Plan B.")
+        change_layers = {}
         for index, (model, marks, hatch_regions) in enumerate(jobs):
             if index < new_count:
                 page = output.pages[index]
                 editor.rewrite_page(page, paints.get(index))
+                frame = frames.get(index)
+                if not frame and index < len(old_document.pages):
+                    old_model = old_document.pages[index]
+                    if (old_model.bounds, old_model.rotation, old_model.user_unit) == (
+                            model.bounds, model.rotation, model.user_unit):
+                        frame = old_frame(index)
             else:
                 page = _blank_from_old(output, old_pdf.pages[index])
-            _append_overlay(output, page, model, index, marks, hatch_regions, old_assets, new_assets, options, warnings)
+                frame = old_frame(index)
+            _append_overlay(output, page, model, index, marks, hatch_regions, old_assets, new_assets,
+                            options, warnings, change_layers)
+            if frame:
+                append_frame(output, page, frame, options.plan_mode)
         warnings.extend(sorted(editor.warnings))
         with NamedTemporaryFile(dir=destination.parent, suffix=".pdf", delete=False) as temporary:
             tmp = Path(temporary.name)

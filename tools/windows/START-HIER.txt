@@ -1,4 +1,4 @@
-PlanCheck 0.7 – portabler Windows-x64-Build
+PlanCheck 0.8 – portabler Windows-x64-Build
 
 1. Das ZIP vollständig entpacken.
 2. PlanCheck.exe im entpackten Ordner starten.

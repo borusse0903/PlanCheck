@@ -1,0 +1,206 @@
+"""Detect an unambiguous sheet border independently of PDF layers."""
+
+from collections import Counter, defaultdict
+from dataclasses import replace
+from functools import lru_cache
+from itertools import product
+from math import hypot
+from pathlib import Path
+
+import pikepdf
+
+from .model import PathElement
+
+FRAME_MARK = "PlanCheckSheetBorder"
+
+
+def _solid_stroke(element):
+    return (isinstance(element, PathElement) and len(element.object_path) == 1
+            and element.stroked and not element.clip_paths and not element.style.fill_rule
+            and element.style.dash_array == () and element.style.stroke_rgba is not None
+            and element.style.stroke_rgba[-1] == 255)
+
+
+def _sides(element, bounds, epsilon):
+    if not _solid_stroke(element):
+        return ()
+    sides = []
+    start = cursor = None
+    for segment in element.segments:
+        if segment.kind == "move":
+            start = cursor = segment.points[0]
+            continue
+        if segment.kind != "line" or cursor is None:
+            return ()
+        end = segment.points[0]
+        for a, b in ((cursor, end), (end, start)) if segment.closes_subpath else ((cursor, end),):
+            dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+            if max(dx, dy) <= epsilon:
+                continue
+            axis = int(dy > dx)
+            fixed = (a[1 - axis] + b[1 - axis]) / 2
+            low, high = bounds[1 - axis], bounds[3 - axis]
+            span = high - low
+            if min(dx, dy) > epsilon or not low < fixed < high:
+                return ()
+            side = int(fixed > (low + high) / 2)
+            margin = min(fixed - low, high - fixed)
+            if not 2 * epsilon < margin <= .15 * span:
+                return ()
+            lo, hi = sorted((a[axis], b[axis]))
+            sides.append((axis, side, fixed, lo, hi))
+        cursor = start if segment.closes_subpath else end
+    return sides
+
+
+def detect_frame(page):
+    """Return the complete stroke objects of a unique inset rectangle."""
+    epsilon = .15 * 72 / (25.4 * page.user_unit)
+    buckets = defaultdict(list)
+    source = {}
+    for element in page.elements:
+        sides = _sides(element, page.bounds, epsilon)
+        if sides:
+            source[element.object_path] = element, len(sides)
+        for axis, side, fixed, lo, hi in sides:
+            buckets[axis, side, round(fixed / epsilon)].append((lo, hi, fixed, element.object_path))
+
+    edges = defaultdict(list)
+    for (axis, side, _), parts in buckets.items():
+        groups = []
+        for part in sorted(parts):
+            if groups and part[0] <= groups[-1][1] + epsilon:
+                group = groups[-1]
+                group[1] = max(group[1], part[1])
+                group[3].append(part[3])
+            else:
+                groups.append([part[0], part[1], part[2], [part[3]]])
+        span = page.bounds[axis + 2] - page.bounds[axis]
+        edges[axis, side].extend(group for group in groups if group[1] - group[0] >= .76 * span)
+
+    def joins(first, second):
+        return abs(first[0] - second[2]) <= epsilon and abs(second[0] - first[2]) <= epsilon
+
+    matches = {}
+    for bottom, top, left, right in product(*(edges[key] for key in ((0, 0), (0, 1), (1, 0), (1, 1)))):
+        if not (joins(bottom, left)
+                and abs(bottom[1] - right[2]) <= epsilon and abs(right[0] - bottom[2]) <= epsilon
+                and abs(top[0] - left[2]) <= epsilon and abs(left[1] - top[2]) <= epsilon
+                and abs(top[1] - right[2]) <= epsilon and abs(right[1] - top[2]) <= epsilon):
+            continue
+        refs = Counter(ref for edge in (bottom, top, left, right) for ref in edge[3])
+        paths = tuple(sorted(refs))
+        if all(refs[ref] == source[ref][1] for ref in paths):
+            matches[paths] = tuple(source[ref][0] for ref in paths)
+    if len(matches) != 1:
+        return ()
+    frame, = matches.values()
+    return (*frame, *_fold_marks(page, frame, epsilon))
+
+
+def _fold_marks(page, frame, epsilon):
+    points = [point for element in frame for segment in element.segments for point in segment.points]
+    limits = [(min(p[axis] for p in points), max(p[axis] for p in points)) for axis in (0, 1)]
+    refs = {element.object_path for element in frame}
+    layers = {element.layer_name for element in frame} | {None}
+    marks = defaultdict(list)
+    points_per_mm = 72 / (25.4 * page.user_unit)
+    for element in page.elements:
+        if (not _solid_stroke(element) or element.object_path in refs
+                or element.layer_name not in layers or len(element.segments) != 2
+                or element.segments[1].closes_subpath
+                or tuple(segment.kind for segment in element.segments) != ("move", "line")):
+            continue
+        a, b = (segment.points[0] for segment in element.segments)
+        dx, dy = (abs(u - v) for u, v in zip(a, b))
+        if min(dx, dy) > epsilon:
+            continue
+        axis = int(dy > dx)
+        fixed = (a[1 - axis] + b[1 - axis]) / 2
+        lo, hi = sorted((a[axis], b[axis]))
+        low, high = limits[1 - axis]
+        if not low + epsilon < fixed < high - epsilon or not .3 <= (hi - lo) / points_per_mm <= 8:
+            continue
+        for side, edge in enumerate(limits[axis]):
+            if abs(lo - edge) <= epsilon or abs(hi - edge) <= epsilon:
+                inward = ((lo + hi) / 2 > edge) == (side == 0)
+                marks[axis, side].append((fixed, hi - lo, inward, element))
+
+    # Opposite marks with the same position and length distinguish folds from
+    # short drafting strokes that happen to touch the frame.
+    matched = {}
+    for axis in (0, 1):
+        for position, length, inward, element in marks[axis, 0]:
+            for other_position, other_length, other_inward, opposite in marks[axis, 1]:
+                if (inward == other_inward and abs(position - other_position) <= epsilon
+                        and abs(length - other_length) <= epsilon
+                        and element.style.stroke_rgba == opposite.style.stroke_rgba):
+                    matched[element.object_path] = element
+                    matched[opposite.object_path] = opposite
+    return tuple(matched[ref] for ref in sorted(matched))
+
+
+def frame_stream(elements, plan_mode):
+    """Recreate opaque frame strokes outside all optional content and clips."""
+    from .pdf_content import PLAN_GRAY, _gray, instruction
+
+    commands = [instruction("q"), instruction("BMC", pikepdf.Name("/" + FRAME_MARK))]
+    for element in elements:
+        style = element.style
+        matrix = element.transform
+        width = (style.stroke_width or 0) * hypot(matrix.a, matrix.b)
+        color = tuple(value / 255 for value in style.stroke_rgba[:3])
+        if plan_mode == "gray":
+            color = PLAN_GRAY
+        elif plan_mode in {"black", "grayscale"}:
+            shade = 0 if plan_mode == "black" else _gray("/DeviceRGB", color)
+            color = (shade,) * 3
+        commands.extend((instruction("RG", *color), instruction("w", width),
+                         instruction("J", style.line_cap or 0), instruction("j", style.line_join or 0)))
+        for segment in element.segments:
+            commands.append(instruction("m" if segment.kind == "move" else "l", *segment.points[0]))
+            if segment.closes_subpath:
+                commands.append(instruction("h"))
+        commands.append(instruction("S"))
+    commands.extend((instruction("EMC"), instruction("Q")))
+    return commands
+
+
+def append_frame(pdf, page, elements, plan_mode="original"):
+    from .pdf_content import instruction
+
+    content = list(pikepdf.parse_content_stream(page)) if "/Contents" in page.obj else []
+    commands = [instruction("q"), *content, instruction("Q"), *frame_stream(elements, plan_mode)]
+    page.Contents = pdf.make_stream(pikepdf.unparse_content_stream(commands))
+
+
+def detach_frames(pdf, source):
+    from .pdf_assets import grouped_paints
+    from .pdf_content import instruction
+
+    model = source_frames(source)
+    frames = {i: page.elements for i, page in enumerate(model.pages) if page.elements}
+    if not frames:
+        return
+    paints = grouped_paints(pdf, model, frozenset(), frames=frames)
+    for index, frame in frames.items():
+        page = pdf.pages[index]
+        page.Contents = pdf.make_stream(pikepdf.unparse_content_stream([
+            instruction("n") if number in paints.get(index, {}) else item
+            for number, item in enumerate(pikepdf.parse_content_stream(page))
+        ]))
+        append_frame(pdf, page, frame)
+
+
+def source_frames(source):
+    path = Path(source)
+    stat = path.stat()
+    return _source_frames(path, stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=8)
+def _source_frames(path, modified, size):
+    from .extract import analyze_pdf
+
+    document = analyze_pdf(path, include_hidden_layers=True)
+    return replace(document, pages=tuple(replace(page, elements=detect_frame(page)) for page in document.pages))
