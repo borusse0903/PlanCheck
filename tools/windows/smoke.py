@@ -1,5 +1,6 @@
 """Run using the packaged runtime on Windows to verify GUI and Vektor-PDF export."""
 
+from importlib.metadata import version
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -25,6 +26,7 @@ def wait(predicate, window):
 
 
 def main(directory):
+    title = f"PlanCheck {version('plancheck')}"
     source = directory / "Beispiele"
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -32,7 +34,7 @@ def main(directory):
         app.setStyle("Fusion")
         settings = QSettings(str(root / "qa.ini"), QSettings.Format.IniFormat)
         window = Window(settings)
-        assert window.windowTitle() == "PlanCheck 0.8.1"
+        assert window.windowTitle() == title
         assert not window.windowIcon().isNull()
         window.show()
         try:
@@ -58,7 +60,7 @@ def main(directory):
                         bitmap.close()
                 finally:
                     page.close()
-            print(f"PlanCheck 0.8.1: {app.platformName()} GUI, Vorschauen, Vergleich und Vektor-PDF OK")
+            print(f"{title}: {app.platformName()} GUI, Vorschauen, Vergleich und Vektor-PDF OK")
         finally:
             for dialog in list(window.dialogs):
                 dialog.close()

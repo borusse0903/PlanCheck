@@ -47,6 +47,7 @@ $keyBytes = $null
 $importAttempted = $false
 $trustAttempted = $false
 
+$verified = @()
 try {
     try {
         $null = New-Item -Path $temp -ItemType Directory
@@ -99,6 +100,7 @@ try {
             throw "Signature verification failed for $($file.Name) (status: $($signature.Status))."
         }
         Write-Host "Verified $($file.Name): Valid, signer $thumbprint, timestamp present."
+        $verified += "- $($file.Name) — Authenticode Valid, thumbprint $thumbprint, RFC 3161 timestamp present."
     }
 }
 finally {
@@ -112,4 +114,9 @@ finally {
             Remove-Item -LiteralPath $personalPath -DeleteKey -Force
         }
     }
+}
+
+if ($env:GITHUB_STEP_SUMMARY) {
+    @('### Windows signature verification', '') + $verified |
+        Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
 }
