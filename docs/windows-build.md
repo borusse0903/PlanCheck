@@ -1,13 +1,13 @@
-# PlanCheck 0.8.1 für Windows x64
+# PlanCheck für Windows x64
 
-Die Testversion ist ein portables ZIP. Nach vollständigem Entpacken
+Die Windows-Ausgabe ist ein portables ZIP. Nach vollständigem Entpacken
 startet `PlanCheck.exe` die Anwendung mit der mitgelieferten Python-Laufzeit.
-Der Ordner `Beispiele` enthält ein synthetisches Planpaar. Das Programm ist
-unsigniert. Die separate SHA-256-Datei ermöglicht die Prüfung der ZIP-Datei.
+Der Ordner `Beispiele` enthält ein synthetisches Planpaar. Die separate
+SHA-256-Datei ermöglicht die Prüfung der ZIP-Datei.
 
 ## Build nachbauen
 
-Voraussetzungen sind Python mit pip und Zig 0.15.2. Der Build kann auch unter
+Voraussetzungen sind Python ab 3.11 mit pip und Zig 0.15.2. Der Build kann auch unter
 Linux erzeugt werden. Die Windows-Abhängigkeiten werden aus festgelegten
 Wheels installiert. Das Skript prüft ihre SHA-256-Digests und den vom
 NuGet-Paketserver veröffentlichten SHA-512-Digest für CPython.
@@ -16,7 +16,7 @@ NuGet-Paketserver veröffentlichten SHA-512-Digest für CPython.
 python tools/windows/build.py --zig /pfad/zu/zig
 ```
 
-Das ZIP und die Prüfsumme liegen danach in `dist`. Beim Bauen wird der für
+Das lokal erstellte, unsignierte ZIP und die Prüfsumme liegen danach in `dist`. Beim Bauen wird der für
 PlanCheck unbenutzte Qt-QML-Ordner ausgelassen. Archivpfade dürfen inklusive
 des äußeren PlanCheck-Ordners höchstens 160 Zeichen lang sein. Damit
 bleibt Spielraum für den Zielordner beim Entpacken im Windows-Explorer. Mit `--wheelhouse` und
@@ -39,8 +39,44 @@ speichert die Ergebnis-PDF und rendert sie mit PDFium zur Kontrolle
 der beiden Änderungsfarben. Für die Abnahme auf dem Zielrechner gehören
 auch das Starten per Doppelklick und ein Test mit eigenen CAD-PDFs dazu.
 
-## Prüfungen bei der Veröffentlichung
+## GitHub-Build und Veröffentlichung
 
-Das Buildskript prüft ZIP-Integrität, Prüfsumme, x64-Architektur, Icon und
-Archivpfade. Der Release-Workflow führt vor dem Veröffentlichen zusätzlich
-den GUI-Probelauf unter Windows aus.
+Der Workflow [PlanCheck Windows release](../.github/workflows/windows-release.yml)
+baut die portable Ausgabe auf Linux und übergibt den entpackten Paketinhalt
+als kurzlebiges Staging-Artefakt für die Übergabe an einen
+Windows-Runner. Die Versionsnummer stammt aus `pyproject.toml`. Ein Push
+eines passenden Tags (zum Beispiel `v0.8.2`) kann einen Release auslösen,
+wenn sein Commit in `main` enthalten ist. Ein manueller Lauf auf `main` oder
+ein Push auf `main` mit Änderungen am Workflow oder an `tools/windows`
+erzeugt ein signiertes Test-Artefakt ohne GitHub-Release. Pull Requests
+starten den Signierworkflow nicht. Schreibzugriff auf `main` und die
+Erstellung von Release-Tags sollten auf Release-Verantwortliche beschränkt
+sein.
+
+Der Windows-Runner verwendet `CODE_SIGNING_PFX` und
+`CODE_SIGNING_PASSWORD` ausschließlich im Signierschritt. Er importiert den
+privaten Schlüssel ohne Exportfreigabe in den persönlichen Zertifikatsspeicher
+des Runner-Benutzers. Der öffentliche Teil des selbstsignierten Zertifikats
+wird für die Prüfung vorübergehend als vertrauenswürdige Stammzertifizierungsstelle
+hinterlegt. Das Skript entfernt die temporäre PFX-Datei, das importierte
+Zertifikat samt privatem Schlüssel und den temporären Vertrauenseintrag.
+
+SignTool signiert die selbst erzeugten EXE- und gegebenenfalls MSI-Dateien
+außerhalb der mitgelieferten Laufzeit mit SHA-256 und einem RFC-3161-Zeitstempel
+von DigiCert. Das aktuelle Paket enthält als eigene EXE
+`PlanCheck.exe` und wird ohne Installer ausgeliefert. Für jede signierte
+Datei erwartet der Workflow den Authenticode-Status `Valid`, einen
+Zeitstempel und den Thumbprint
+`68CEE60ACC07E3A03A48DEF96A79E603B20F4294` des Zertifikats von
+Horn und Horn Ingenieure.
+
+Erst nach erfolgreicher Prüfung werden ZIP und Prüfsumme erstellt. Der
+Windows-Probelauf prüft das entpackte ZIP und den PDF-Export. Bei einem
+Fehler stoppt der Workflow vor der Veröffentlichung. Das bereits veröffentlichte
+ZIP eines älteren Releases bleibt wie veröffentlicht verfügbar.
+
+Auf Arbeitsplatzrechnern hängt der Windows-Vertrauensstatus vom lokalen
+Zertifikatsspeicher ab. Für den Status `Valid` muss das Unternehmen den
+öffentlichen Teil des selbstsignierten Zertifikats als vertrauenswürdig
+hinterlegen. Der Start der portablen Anwendung erfordert weiterhin
+keine Installation und keine Administratorrechte.

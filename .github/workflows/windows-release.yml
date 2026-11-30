@@ -1,108 +1,166 @@
-name: PlanCheck 0.8.1 Windows release
+name: PlanCheck Windows release
 
 on:
   push:
-    tags: [v0.8.1]
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-release.yml'
+      - 'tools/windows/**'
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: plancheck-release-v0.8.1
+  group: plancheck-windows-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.repository == 'borusse0903/PlanCheck'
+    if: >-
+      github.repository == 'borusse0903/PlanCheck' &&
+      (github.ref == 'refs/heads/main' ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      package: ${{ steps.stage.outputs.package }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/v0.8.1
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Cross-build Windows x64 from v0.8.1
+      - name: Check the release source and version
         run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main
+            version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+      - name: Cross-build and stage the portable app
+        id: stage
+        run: |
+          set -euo pipefail
           python -m pip install ziglang==0.15.2
           zig="$(python -c 'from pathlib import Path; import ziglang; print(Path(ziglang.__file__).with_name("zig"))')"
-          python tools/windows/build.py --zig "$zig" --out "$RUNNER_TEMP/plancheck-release"
-          cd "$RUNNER_TEMP/plancheck-release"
-          sha256sum -c PlanCheck-0.8.1-windows-x64-portabel.zip.sha256
+          package="$(python tools/windows/build.py --package-name)"
+          python tools/windows/build.py --zig "$zig" --out "$RUNNER_TEMP/staged" --stage-only
+          tar -C "$RUNNER_TEMP/staged" -cf "$RUNNER_TEMP/windows-staging.tar" "$package"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: plancheck-v0.8.1-windows-x64
-          path: ${{ runner.temp }}/plancheck-release/PlanCheck-0.8.1-windows-x64-portabel.zip*
+          name: windows-staging
+          path: ${{ runner.temp }}/windows-staging.tar
+          retention-days: 1
           if-no-files-found: error
-          compression-level: 0
 
-  smoke-test:
+  sign-and-test:
     runs-on: windows-2022
     needs: build
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      PACKAGE_NAME: ${{ needs.build.outputs.package }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/v0.8.1
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: plancheck-v0.8.1-windows-x64
-          path: ${{ runner.temp }}/release
+          name: windows-staging
+          path: ${{ runner.temp }}
+      - name: Extract the staged build
+        shell: pwsh
+        run: |
+          $staging = Join-Path $env:RUNNER_TEMP 'staged'
+          $null = New-Item -Path $staging -ItemType Directory
+          tar.exe -xf "$env:RUNNER_TEMP/windows-staging.tar" -C $staging
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Sign and verify PlanCheck binaries
+        shell: pwsh
+        env:
+          CODE_SIGNING_PFX: ${{ secrets.CODE_SIGNING_PFX }}
+          CODE_SIGNING_PASSWORD: ${{ secrets.CODE_SIGNING_PASSWORD }}
+        run: ./tools/windows/sign.ps1 -BuildDirectory "$env:RUNNER_TEMP/staged/$env:PACKAGE_NAME"
+      - name: Package the signed build and write its SHA-256 checksum
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP "staged/$env:PACKAGE_NAME"
+          $release = Join-Path $env:RUNNER_TEMP 'release'
+          $null = New-Item -Path $release -ItemType Directory
+          $name = "$env:PACKAGE_NAME.zip"
+          $archive = Join-Path $release $name
+          [IO.Compression.ZipFile]::CreateFromDirectory($app, $archive, 'Optimal', $true)
+          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$archive.sha256" -Value "$digest  $name" -Encoding ascii
       - name: Test the packaged Windows runtime and PDF export
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          $name = 'PlanCheck-0.8.1-windows-x64-portabel'
-          $archive = Join-Path $env:RUNNER_TEMP "release/$name.zip"
+          $archive = Join-Path $env:RUNNER_TEMP "release/$env:PACKAGE_NAME.zip"
           $expected = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) {
               throw 'SHA-256 mismatch'
           }
           $staging = Join-Path $env:RUNNER_TEMP 'pc'
           Expand-Archive -Path $archive -DestinationPath $staging
-          $app = Join-Path $staging $name
+          $app = Join-Path $staging $env:PACKAGE_NAME
+          if ((Get-FileHash "$app/PlanCheck.exe").Hash -ne
+              (Get-FileHash "$env:RUNNER_TEMP/staged/$env:PACKAGE_NAME/PlanCheck.exe").Hash) {
+              throw 'Packaged launcher does not match the verified launcher.'
+          }
           & "$app/runtime/python.exe" -I -B tools/windows/smoke.py "$app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed-release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          compression-level: 0
 
   publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    needs: smoke-test
+    needs: [build, sign-and-test]
     timeout-minutes: 15
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      PACKAGE_NAME: ${{ needs.build.outputs.package }}
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: plancheck-v0.8.1-windows-x64
+          name: windows-signed-release
       - name: Publish the verified ZIP and checksum
         run: |
           set -euo pipefail
-          zip=PlanCheck-0.8.1-windows-x64-portabel.zip
+          tag="$GITHUB_REF_NAME"
+          zip="$PACKAGE_NAME.zip"
           sha256sum -c "$zip.sha256"
-          if ! gh release view v0.8.1 --json tagName >/dev/null; then
-            gh release create v0.8.1 --verify-tag --draft --title 'PlanCheck 0.8.1' \
-              --notes 'Korrigierter portabler Windows-x64-Build der Version 0.8. Uploadfelder folgen der Breite der Planansichten, die Tauschpfeile sind über dem Zwischenraum zentriert und der Vergleichen-Button fluchtet mit dem Layer-Feld. ZIP vollständig entpacken und PlanCheck.exe starten.'
+          if ! gh release view "$tag" --json tagName >/dev/null; then
+            gh release create "$tag" --verify-tag --draft --title "PlanCheck ${tag#v}" \
+              --notes 'Signierter portabler Windows-x64-Build. ZIP vollständig entpacken und PlanCheck.exe starten.'
           fi
-          if [ "$(gh release view v0.8.1 --json isDraft --jq .isDraft)" = false ]; then
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false ]; then
             mkdir verified
-            gh release download v0.8.1 --pattern "$zip*" --dir verified
+            gh release download "$tag" --pattern "$zip*" --dir verified
             (cd verified && sha256sum -c "$zip.sha256")
             exit 0
           fi
-          release_api="$(gh release view v0.8.1 --json apiUrl --jq .apiUrl)"
-          gh release upload v0.8.1 "$zip" "$zip.sha256" --clobber
+          release_api="$(gh release view "$tag" --json apiUrl --jq .apiUrl)"
+          gh release upload "$tag" "$zip" "$zip.sha256" --clobber
           for asset in "$zip" "$zip.sha256"; do
             expected="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
             actual="$(gh api "$release_api" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
             test "$actual" = "$expected"
           done
-          gh release edit v0.8.1 --draft=false
-          gh release view v0.8.1 --json assets --jq '.assets[].url'
+          gh release edit "$tag" --draft=false
+          gh release view "$tag" --json assets --jq '.assets[].url'

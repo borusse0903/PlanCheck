@@ -1,4 +1,4 @@
-"""Build the portable, offline PlanCheck 0.8.1 release for Windows x64."""
+"""Build the portable, offline PlanCheck release for Windows x64."""
 
 import argparse
 from base64 import b64decode
@@ -10,12 +10,13 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import tomllib
 from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = "0.8.1"
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 PYTHON = "3.13.17"
 PYTHON_DIGEST = "DmZ5KLtPGVc8bNiPZRM7LgeyQ6XHFvM1tWqma7nsb4IyglbSLDop4joCdqxcam14YhH+q1JIkK0eVmKRlsaynA=="
 PYTHON_URL = f"https://api.nuget.org/v3-flatcontainer/python/{PYTHON}/python.{PYTHON}.nupkg"
@@ -62,7 +63,7 @@ def install_packages(target, work, wheelhouse):
         "-r", str(HERE / "requirements-win-x64.txt"))
     wheel_dist = work / "plancheck-wheel"
     pip("wheel", "--no-deps", "-w", str(wheel_dist), str(ROOT))
-    wheel, = wheel_dist.glob("plancheck-0.8.1-*.whl")
+    wheel, = wheel_dist.glob("plancheck-*.whl")
     with ZipFile(wheel) as package:
         package.extractall(target)
     # PlanCheck uses Qt Widgets. QML resources include deep development paths
@@ -122,7 +123,7 @@ def verify(directory):
         raise ValueError("PlanCheck-Icon fehlt oder weicht von der Vorlage ab")
 
 
-def build(out, zig, python_package, wheelhouse, unpacked):
+def build(out, zig, python_package, wheelhouse, unpacked, stage_only):
     out.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="plancheck-windows-", dir=out) as temp:
         work = Path(temp)
@@ -143,6 +144,9 @@ def build(out, zig, python_package, wheelhouse, unpacked):
             path = ROOT / f"examples/pdf-export/form-instanz-{revision}.pdf"
             shutil.copy2(path, examples / f"Plan-{revision}.pdf")
         verify(directory)
+        if stage_only:
+            directory.rename(out / NAME)
+            return
         if unpacked:
             shutil.copytree(directory, unpacked)
         target = out / f"{NAME}.zip"
@@ -165,5 +169,11 @@ if __name__ == "__main__":
     parser.add_argument("--python-package", type=Path, help="Cached NuGet Python distribution")
     parser.add_argument("--wheelhouse", type=Path, help="Cache of the locked Windows wheels")
     parser.add_argument("--unpacked", type=Path, help="Optional path for an additional unpacked copy")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--stage-only", action="store_true", help="Build without creating a release ZIP")
+    modes.add_argument("--package-name", action="store_true", help="Print the versioned package name")
     args = parser.parse_args()
-    build(args.out.resolve(), args.zig, args.python_package, args.wheelhouse, args.unpacked)
+    if args.package_name:
+        print(NAME)
+        sys.exit(0)
+    build(args.out.resolve(), args.zig, args.python_package, args.wheelhouse, args.unpacked, args.stage_only)
