@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $thumbprint = '68CEE60ACC07E3A03A48DEF96A79E603B20F4294'
 $personalPath = "Cert:\CurrentUser\My\$thumbprint"
-$rootPath = "Cert:\CurrentUser\Root\$thumbprint"
+$rootPath = "Cert:\LocalMachine\Root\$thumbprint"
 
 if (-not $env:CODE_SIGNING_PFX -or -not $env:CODE_SIGNING_PASSWORD) {
     throw 'Both Windows signing secrets are required.'
@@ -76,9 +76,12 @@ try {
     }
 
     if ($needsTrust) {
+        # CurrentUser Root can show a Windows confirmation dialog. The hosted
+        # Windows runner can update LocalMachine Root without interaction.
+        Write-Host 'Temporarily trusting the public signing certificate on the Windows runner.'
         $publicCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
             $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
-        $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+        $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
         try {
             $store.Open('ReadWrite')
             $trustAttempted = $true
@@ -91,6 +94,7 @@ try {
     }
 
     foreach ($file in $targets) {
+        Write-Host "Signing $($file.Name) with a DigiCert RFC 3161 timestamp."
         & $signTool sign /s My /sha1 $thumbprint /fd SHA256 /tr 'http://timestamp.digicert.com' /td SHA256 $file.FullName
         if ($LASTEXITCODE -ne 0) { throw "SignTool failed for $($file.Name)." }
 

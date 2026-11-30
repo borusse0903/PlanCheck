@@ -58,7 +58,7 @@ Der Windows-Runner verwendet `CODE_SIGNING_PFX` und
 privaten Schlüssel ohne Exportfreigabe in den persönlichen Zertifikatsspeicher
 des Runner-Benutzers. Der öffentliche Teil des selbstsignierten Zertifikats
 wird für die Prüfung vorübergehend als vertrauenswürdige Stammzertifizierungsstelle
-hinterlegt. Das Skript entfernt die temporäre PFX-Datei, das importierte
+im Systemspeicher des temporären Runners hinterlegt. Das Skript entfernt die temporäre PFX-Datei, das importierte
 Zertifikat samt privatem Schlüssel und den temporären Vertrauenseintrag.
 
 SignTool signiert die selbst erzeugten EXE- und gegebenenfalls MSI-Dateien

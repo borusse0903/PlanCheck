@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: plancheck-windows-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
   build:
@@ -82,6 +82,7 @@ jobs:
           tar.exe -xf "$env:RUNNER_TEMP/windows-staging.tar" -C $staging
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Sign and verify PlanCheck binaries
+        timeout-minutes: 5
         shell: pwsh
         env:
           CODE_SIGNING_PFX: ${{ secrets.CODE_SIGNING_PFX }}
