@@ -114,6 +114,29 @@ def test_plan_frame_survives_layer_and_line_filters_without_being_compared(tmp_p
     assert neighborhood(render(output), 5, 70, (0, 0, 0), width=1)
 
 
+def test_double_plan_frame_survives_missing_outer_side_and_compound_fold_marks(tmp_path):
+    from plancheck import compare_pdfs
+    from plancheck.plan_frame import source_frames
+
+    inner = b"10 5 185 150 re S "
+    folds = b"60 0 m 60 5 l 100 160 m 99 155 l 0 80 m 5 80 l S "
+    drawing = b"50 50 m 100 50 l S "
+    before = make_pdf(tmp_path / "old.pdf", inner + folds + drawing + b"0 0 200 160 re S")
+    after = make_pdf(tmp_path / "new.pdf", inner + folds + drawing + b"0 0 m 0 160 l 200 160 l 200 0 l S")
+    assert len(source_frames(after).pages[0].elements) == 3
+    page, = compare_pdfs(before, after).pages
+    change, = page.changes
+    assert change.category == "unchanged"
+    output = tmp_path / "output.pdf"
+    options = PdfExportOptions(hide_excluded={"line"})
+    report = export_pdf_result(before, after, output, ComparisonOptions(exclude={"line"}), options)
+    assert report.marked_changes == 0
+    image = render(output)
+    assert neighborhood(image, 60, 2, (0, 0, 0), width=1)
+    assert neighborhood(image, 10, 70, (0, 0, 0), width=1)
+    assert neighborhood(image, 80, 50, WHITE, width=1)
+
+
 def test_change_colors_and_coincident_layers(tmp_path):
     from plancheck.pdf_layers import read_layers, write_layer_preview
 
@@ -200,6 +223,57 @@ def test_only_changed_line_ends_are_marked(tmp_path, old_line, new_line, old_mar
     assert not neighborhood(image, 40, 70, GOLD)
     assert all(neighborhood(image, x, 70, GOLD) for x in old_marks)
     assert all(neighborhood(image, x, 70, RED) for x in new_marks)
+
+
+def test_elongated_edge_reassigned_to_another_layer_marks_only_extension(tmp_path):
+    def make_edge(path, layer_name, end):
+        def install_layer(pdf, page):
+            layer = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String(layer_name)))
+            page.Resources.Properties = pikepdf.Dictionary(Edge=layer)
+            pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array([layer]), D=pikepdf.Dictionary())
+
+        return make_pdf(path, (f"/OC /Edge BDC 2 w 65 20 m 65 {end} l S EMC "
+                               f"1 w 65 {end} m 65 135 l S").encode(), book=install_layer)
+
+    before = make_edge(tmp_path / "before.pdf", "Stützen", 75)
+    after = make_edge(tmp_path / "after.pdf", "Wände", 95)
+    output = tmp_path / "out.pdf"
+    report = export_pdf_result(before, after, output, collect_comparisons=True)
+    change, = (change for change in report.page_comparisons[0].changes if change.after_sections_mm)
+    assert change.before_sections_mm == () and len(change.after_sections_mm) == 1
+    assert report.marked_changes == 1
+    image = render(output)
+    assert neighborhood(image, 65, 55, (0, 0, 0))
+    assert neighborhood(image, 65, 85, RED)
+    assert GOLD not in pixels(image)
+
+
+def test_short_paint_tail_and_overdraw_do_not_recolor_shared_carrier(tmp_path):
+    common = b"1 w 10 70 m 140 70 l S"
+    before = make_pdf(tmp_path / "before.pdf", common + b" .5 w 140 70 m 141 70 l S")
+    after = make_pdf(tmp_path / "after.pdf", common + b" 25 70 m 75 70 l S")
+    output = tmp_path / "out.pdf"
+    report = export_pdf_result(before, after, output)
+    assert report.marked_changes == report.uncertain_changes == 0
+    assert render(output).tobytes() == render(after).tobytes()
+
+
+def test_short_thicker_end_does_not_recolor_the_identical_continuation(tmp_path):
+    def install_layer(pdf, page):
+        layer = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name="Wand"))
+        page.Resources.Properties = pikepdf.Dictionary(W=layer)
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array([layer]), D=pikepdf.Dictionary())
+
+    before = make_pdf(tmp_path / "before.pdf", b"1 w 20 70 m 140 70 l S")
+    after = make_pdf(tmp_path / "after.pdf", b"/OC /W BDC 2 w 20 70 m 25 70 l S EMC 1 w 25 70 m 140 70 l S",
+                     book=install_layer)
+    output = tmp_path / "out.pdf"
+    report = export_pdf_result(before, after, output)
+    assert report.marked_changes == 1 and report.uncertain_changes == 0
+    image = render(output)
+    assert neighborhood(image, 22, 70, RED)
+    assert neighborhood(image, 90, 70, (0, 0, 0))
+    assert GOLD not in pixels(image)
 
 
 def test_shortening_dashed_line_keeps_phase_and_respects_filters(tmp_path):

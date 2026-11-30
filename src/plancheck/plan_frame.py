@@ -21,10 +21,10 @@ def _solid_stroke(element):
             and element.style.stroke_rgba[-1] == 255)
 
 
-def _sides(element, bounds, epsilon):
+def _straight_segments(element):
     if not _solid_stroke(element):
         return ()
-    sides = []
+    segments = []
     start = cursor = None
     for segment in element.segments:
         if segment.kind == "move":
@@ -33,28 +33,36 @@ def _sides(element, bounds, epsilon):
         if segment.kind != "line" or cursor is None:
             return ()
         end = segment.points[0]
-        for a, b in ((cursor, end), (end, start)) if segment.closes_subpath else ((cursor, end),):
-            dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
-            if max(dx, dy) <= epsilon:
-                continue
-            axis = int(dy > dx)
-            fixed = (a[1 - axis] + b[1 - axis]) / 2
-            low, high = bounds[1 - axis], bounds[3 - axis]
-            span = high - low
-            if min(dx, dy) > epsilon or not low < fixed < high:
-                return ()
-            side = int(fixed > (low + high) / 2)
-            margin = min(fixed - low, high - fixed)
-            if not 2 * epsilon < margin <= .15 * span:
-                return ()
-            lo, hi = sorted((a[axis], b[axis]))
-            sides.append((axis, side, fixed, lo, hi))
+        segments.append((cursor, end))
+        if segment.closes_subpath:
+            segments.append((end, start))
         cursor = start if segment.closes_subpath else end
+    return segments
+
+
+def _sides(element, bounds, epsilon):
+    sides = []
+    for a, b in _straight_segments(element):
+        dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+        if max(dx, dy) <= epsilon:
+            continue
+        axis = int(dy > dx)
+        fixed = (a[1 - axis] + b[1 - axis]) / 2
+        low, high = bounds[1 - axis], bounds[3 - axis]
+        span = high - low
+        if min(dx, dy) > epsilon or not low < fixed < high:
+            return ()
+        side = int(fixed > (low + high) / 2)
+        margin = min(fixed - low, high - fixed)
+        if not 2 * epsilon < margin <= .15 * span:
+            return ()
+        lo, hi = sorted((a[axis], b[axis]))
+        sides.append((axis, side, fixed, lo, hi))
     return sides
 
 
 def detect_frame(page):
-    """Return the complete stroke objects of a unique inset rectangle."""
+    """Return the complete stroke objects of the sheet border and its fold marks."""
     epsilon = .15 * 72 / (25.4 * page.user_unit)
     buckets = defaultdict(list)
     source = {}
@@ -92,15 +100,90 @@ def detect_frame(page):
         paths = tuple(sorted(refs))
         if all(refs[ref] == source[ref][1] for ref in paths):
             matches[paths] = tuple(source[ref][0] for ref in paths)
-    if len(matches) != 1:
+    if len(matches) == 1:
+        frame, = matches.values()
+    elif len(matches) == 2:
+        first, second = sorted(matches.values(), key=lambda group: _frame_area(_limits(group)))
+        inside, outside = _limits(first), _limits(second)
+        max_band = 30 * 72 / (25.4 * page.user_unit)
+        if not all(epsilon < a - c <= max_band and epsilon < d - b <= max_band
+                   for (a, b), (c, d) in zip(inside, outside)):
+            return ()
+        frame = first
+    else:
         return ()
-    frame, = matches.values()
-    return (*frame, *_fold_marks(page, frame, epsilon))
+    outer, folds = _border_band(page, frame, epsilon)
+    elements = {item.object_path: item for item in (*frame, *outer, *folds, *_fold_marks(page, frame, epsilon))}
+    return tuple(elements.values())
+
+
+def _limits(elements):
+    points = [point for item in elements for segment in item.segments for point in segment.points]
+    return [(min(p[axis] for p in points), max(p[axis] for p in points)) for axis in (0, 1)]
+
+
+def _frame_area(limits):
+    (left, right), (bottom, top) = limits
+    return (right - left) * (top - bottom)
+
+
+def _border_band(page, inner, epsilon):
+    points_per_mm = 72 / (25.4 * page.user_unit)
+    max_band = 30 * points_per_mm
+    limits = _limits(inner)
+    refs = {item.object_path for item in inner}
+    outer, folds = [], []
+    outside = {}
+    for element in page.elements:
+        if element.object_path in refs:
+            continue
+        pieces = [(a, b) for a, b in _straight_segments(element) if hypot(b[0] - a[0], b[1] - a[1]) > epsilon]
+        if not pieces:
+            continue
+        roles = set()
+        edges = []
+        mark_spans = []
+        for a, b in pieces:
+            dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+            axis = int(dy > dx)
+            across = 1 - axis
+            lo, hi = sorted((a[axis], b[axis]))
+            fixed = (a[across] + b[across]) / 2
+            if (min(dx, dy) <= epsilon
+                    and lo <= limits[axis][0] + epsilon and hi >= limits[axis][1] - epsilon
+                    and any(epsilon < sign * (fixed - edge) <= max_band
+                            for sign, edge in zip((-1, 1), limits[across]))
+                    and page.bounds[across] - epsilon <= fixed <= page.bounds[across + 2] + epsilon):
+                roles.add("edge")
+                edges.append((across, int(fixed > limits[across][1]), fixed))
+            elif (hi - lo <= max_band and min(dx, dy) <= (hi - lo) / 2
+                  and limits[across][0] + epsilon < min(a[across], b[across])
+                  and max(a[across], b[across]) < limits[across][1] - epsilon
+                  and ((page.bounds[axis] - epsilon <= lo < hi <= limits[axis][0] + epsilon)
+                       or (limits[axis][1] - epsilon <= lo < hi <= page.bounds[axis + 2] + epsilon))):
+                roles.add("fold")
+                mark_spans.append((axis, int(lo >= limits[axis][1] - epsilon), lo, hi))
+            else:
+                break
+        else:
+            if "edge" in roles:
+                outer.append(element)
+                for axis, side, fixed in edges:
+                    key = axis, side
+                    previous = outside.get(key, fixed)
+                    outside[key] = max(fixed, previous) if side else min(fixed, previous)
+            else:
+                folds.append((element, mark_spans))
+    # A missing outer edge leaves the sheet edge as the limit of the margin.
+    return outer, [element for element, spans in folds if all(
+        hi <= outside.get((axis, side), page.bounds[axis + 2]) + epsilon if side
+        else lo >= outside.get((axis, side), page.bounds[axis]) - epsilon
+        for axis, side, lo, hi in spans
+    )]
 
 
 def _fold_marks(page, frame, epsilon):
-    points = [point for element in frame for segment in element.segments for point in segment.points]
-    limits = [(min(p[axis] for p in points), max(p[axis] for p in points)) for axis in (0, 1)]
+    limits = _limits(frame)
     refs = {element.object_path for element in frame}
     layers = {element.layer_name for element in frame} | {None}
     marks = defaultdict(list)

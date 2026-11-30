@@ -124,13 +124,13 @@ def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None):
                 radius = width.value / 2 * max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
                 distance = _stroke_distance(geometry, segments, point, raw.FPDFPageObj_GetLineCap(obj))
                 if distance <= radius + tolerance:
-                    found = (max(0.0, distance - radius), distance, path, name, radius + tolerance)
+                    found = (False, max(0.0, distance - radius), distance, path, name, radius + tolerance)
                 elif fill.value and geometry.contains(point):
-                    found = (0.0, 0.0, path, name, None)
+                    found = (True, 0.0, 0.0, path, name, None)
                 else:
                     continue
             elif fill.value and geometry.contains(point):
-                found = (0.0, 0.0, path, name, None)
+                found = (True, 0.0, 0.0, path, name, None)
             else:
                 continue
         elif obj.type in (raw.FPDF_PAGEOBJ_TEXT, raw.FPDF_PAGEOBJ_IMAGE):
@@ -139,12 +139,14 @@ def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None):
             quad = QPolygonF([QPointF(*parent.apply(vertex)) for vertex in obj.get_quad_points()])
             if not quad.containsPoint(point, Qt.FillRule.OddEvenFill):
                 continue
-            found = (0.0, 0.0, path, name, None)
+            found = (False, 0.0, 0.0, path, name, None)
         else:
             continue
-        if (best is None or found[0] < best[0]
-                or (found[0] == best[0] and found[4] is not None and best[4] is not None
-                    and found[1] < best[1])):
+        # Fill interiors are a fallback. Keep paint order on equal hits,
+        # except that competing strokes are ranked by centerline distance.
+        if (best is None or found[:2] < best[:2]
+                or (found[:2] == best[:2] and found[5] is not None and best[5] is not None
+                    and found[2] < best[2])):
             best = found
     return best
 
@@ -253,7 +255,7 @@ def pick_element(source, index, position, tolerance):
             page.close()
     if hit is None:
         return None
-    _, _, path, layer, stroke_limit = hit
+    _, _, _, path, layer, stroke_limit = hit
     stat = source.stat()
     lines, objects = _group_selections(source, index, stat.st_mtime_ns, stat.st_size)
     if stroke_limit is not None:

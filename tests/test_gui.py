@@ -205,20 +205,22 @@ def test_picking_compound_stroke_highlights_only_the_contiguous_straight_line(ap
     assert image.pixelColor(70 * 4, 60 * 4).name() == "#000000"
 
 
-def test_picking_near_parallel_strokes_uses_distance_before_paint_order(app, tmp_path):
+@pytest.mark.parametrize("with_fill", [False, True])
+def test_picking_near_parallel_strokes_uses_distance_before_paint_order(app, tmp_path, with_fill):
     import pikepdf
     from plancheck.gui.picking import pick_element
 
     path = tmp_path / "parallel.pdf"
     with pikepdf.Pdf.new() as pdf:
         page = pdf.add_blank_page(page_size=(100, 100))
-        page.Contents = pdf.make_stream(b".2 w 10 40 m 90 40 l S 10 44 m 90 44 l S")
+        fill = b".8 g 5 20 90 60 re f " if with_fill else b""
+        page.Contents = pdf.make_stream(fill + b".2 w 10 40 m 90 40 l S 10 44 m 90 44 l S")
         pdf.save(path)
 
-    assert pick_element(path, 0, (.5, .59), 6) == ((0,), None)
-    assert pick_element(path, 0, (.5, .57), 6) == ((1,), None)
-    assert pick_element(path, 0, (.5, .65), 6) == ((0,), None)
-    assert pick_element(path, 0, (.5, .67), 6) is None
+    assert pick_element(path, 0, (.5, .59), 6) == ((int(with_fill),), None)
+    assert pick_element(path, 0, (.5, .57), 6) == ((1 + int(with_fill),), None)
+    assert pick_element(path, 0, (.5, .65), 6) == ((int(with_fill),), None)
+    assert pick_element(path, 0, (.5, .67), 6) == (((0,), None) if with_fill else None)
 
 
 def test_concrete_hatch_selects_both_diagonal_styles_within_one_swatch(app, tmp_path):

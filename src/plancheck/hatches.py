@@ -4,7 +4,9 @@ from collections import Counter, defaultdict
 from math import atan2, cos, degrees, radians, sin
 from statistics import median
 
+from shapely import set_precision
 from shapely.geometry import LineString, box
+from shapely.ops import polygonize, unary_union
 from shapely.strtree import STRtree
 
 _ALIGNMENT = .04
@@ -138,7 +140,7 @@ def _stroke_style(item):
     return (props.get("stroke_rgba"), round(props.get("stroke_width_mm") or 0, 4), props.get("line_cap"))
 
 
-def framed_pattern(strokes, frame):
+def framed_pattern(strokes, frame, verified_styles=None):
     """Describe the visible line families without their absolute phase."""
     families = defaultdict(list)
     dots = []
@@ -147,7 +149,10 @@ def framed_pattern(strokes, frame):
         if a == b:
             dots.append(a)
             continue
-        angle = round(degrees(atan2(b[1] - a[1], b[0] - a[0])), 1) % 180
+        if verified_styles:
+            angle = 45 if (b[1] - a[1]) * (b[0] - a[0]) > 0 else 135
+        else:
+            angle = round(degrees(atan2(b[1] - a[1], b[0] - a[0])), 1) % 180
         families[angle].append((a, b, stroke.properties.get("dash_array_mm") or ()))
 
     def pitch(values):
@@ -186,8 +191,60 @@ def framed_pattern(strokes, frame):
             explicit = {tuple(round(v, 3) for v in dash) for _, _, dash in intervals if dash}
             styles.add("dashed" if broken or explicit else "solid")
             patterns.update(explicit)
-        signature.append((angle, pitch(carriers), tuple(sorted(styles)), tuple(sorted(patterns))))
+        styles = verified_styles if verified_styles and len(families) == 1 else tuple(sorted(styles))
+        signature.append((angle, pitch(carriers), styles, tuple(sorted(patterns))))
     return tuple(signature), (pitch(x for x, _ in dots), pitch(y for _, y in dots)) if dots else ()
+
+
+def masonry_hatches(items, excluded):
+    """Find diagonal hatches in closed masonry outlines, including wall junctions."""
+    outlines, diagonals = defaultdict(list), defaultdict(list)
+    for index, item in enumerate(items):
+        geometry = item.comparison_geometry
+        if (item.kind != "line" or geometry.geom_type != "LineString"
+                or "mauerwerk" not in (item.layer_name or "").casefold()
+                or item.properties.get("dash_array_mm") != ()):
+            continue
+        x0, y0, x1, y1 = geometry.bounds
+        dx, dy = x1 - x0, y1 - y0
+        if min(dx, dy) < .005 and max(dx, dy) > .05:
+            outlines[item.layer_name].append(set_precision(geometry, .003))
+        elif index not in excluded and min(dx, dy) > .02 and abs(dx - dy) < .015:
+            diagonals[item.layer_name].append(index)
+
+    for layer, indices in diagonals.items():
+        tree = STRtree([items[index].comparison_geometry for index in indices])
+        for region in polygonize(unary_union(outlines[layer])):
+            if region.area < 1:
+                continue
+            boundary = region.boundary.buffer(.025)
+            search = region.buffer(.015)
+            families = defaultdict(list)
+            for position in tree.query(search):
+                index = indices[position]
+                item = items[index]
+                geometry = item.comparison_geometry
+                if not search.covers(geometry):
+                    continue
+                a, b = sorted(geometry.coords)
+                direction = 1 if b[1] > a[1] else -1
+                if boundary.covers(geometry.boundary):
+                    families[direction, _stroke_style(item)].append(
+                        (round((a[1] - direction * a[0]) / (2 ** .5), 2), index)
+                    )
+            matches = []
+            for members in families.values():
+                carriers = sorted({offset for offset, _ in members})
+                gaps = [b - a for a, b in zip(carriers, carriers[1:])]
+                if len(gaps) < 2:
+                    continue
+                pitch = min(gaps)
+                if (pitch >= .25 and sum(abs(gap - pitch) <= .04 for gap in gaps) >= 2
+                        and all(abs(gap - round(gap / pitch) * pitch) <= .06 for gap in gaps)):
+                    matches.append([index for _, index in members])
+            if len(matches) == 1:
+                members, = matches
+                yield sorted(members), region, ("solid",)
 
 
 def diagonal_hatches(items, excluded):
@@ -233,15 +290,15 @@ def diagonal_hatches(items, excluded):
                 continue
             a, b = sorted(stroke.comparison_geometry.coords)
             families[(b[1] > a[1], _stroke_style(stroke))].append(i)
-        matches = [members for (rising, _), members in families.items()
-                   if _is_diagonal_pattern(items, members, frame, rising)]
+        matches = [(members, styles) for (rising, _), members in families.items()
+                   if (styles := _diagonal_styles(items, members, frame, rising))]
         if len(matches) == 1:
-            members, = matches
+            (members, styles), = matches
             claimed.update(members)
-            yield sorted(members), frame
+            yield sorted(members), frame, styles
 
 
-def _is_diagonal_pattern(items, members, frame, rising):
+def _diagonal_styles(items, members, frame, rising):
     # The intercept identifies a diagonal carrier regardless of PDF segmentation.
     direction = 1 if rising else -1
     carriers = defaultdict(list)
@@ -253,18 +310,18 @@ def _is_diagonal_pattern(items, members, frame, rising):
     gaps = [b - a for a, b in zip(offsets, offsets[1:])]
     sparse = len(offsets) < 5
     x0, y0, x1, y1 = frame.bounds
-    if len(offsets) < 3 or (sparse and max(x1 - x0, y1 - y0) > 15):
-        return False
+    if len(offsets) < 2 or (sparse and max(x1 - x0, y1 - y0) > 15):
+        return ()
     pitch = median(gaps)
     if any(abs(gap - pitch) > .045 for gap in gaps):
-        return False
+        return ()
 
     solid, dashed = [], []
     longest_dash = 0.
     for position, offset in enumerate(offsets):
         axis = LineString([(x, direction * x + offset) for x in (x0, x1)])
         length = frame.intersection(axis).length
-        if length < 1.25 and not sparse:
+        if length < 1.25:
             continue
         strokes = [items[i] for i in carriers[offset]]
         intervals = sorted(sorted((x + direction * y) / (2 ** .5)
@@ -282,12 +339,14 @@ def _is_diagonal_pattern(items, members, frame, rising):
             longest_dash = max(longest_dash, mark)
         else:
             solid.append((position % 2, length))
-    if sparse:
-        # In a small swatch, a complete diagonal may shrink to a corner stub.
-        return not dashed and sum(length >= 1.25 for _, length in solid) >= 2
+    if sparse and not dashed:
+        # A small column can show only two complete diagonals after clipping.
+        return ("solid",) if len(solid) >= 2 else ()
     # A clipped dash can fill a short carrier end to end.
     if not dashed:
-        return len(solid) >= 3
+        return ("solid",) if len(solid) >= 3 else ()
     solid_parity = {parity for parity, length in solid if length > longest_dash + .18}
     dashed_parity = set(dashed)
-    return len(dashed_parity) == len(solid_parity) == 1 and dashed_parity.isdisjoint(solid_parity)
+    if len(dashed_parity) == len(solid_parity) == 1 and dashed_parity.isdisjoint(solid_parity):
+        return "dashed", "solid"
+    return ()

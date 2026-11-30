@@ -59,7 +59,7 @@ def _intervals(segments):
 
 
 def _runs(spans):
-    if len(spans) < 5:
+    if len(spans) < 4:
         return
     gaps = [b[0] - a[1] for a, b in zip(spans, spans[1:])]
     common = Counter(round(gap / .02) for gap in gaps if gap > .07)
@@ -81,11 +81,11 @@ def _runs(spans):
 def _fit(spans):
     # Endpoint strokes may be clipped. Fit the periodic lengths on the interior.
     lengths = [hi - lo for lo, hi, _ in spans][1:-1]
-    if len(lengths) < 3:
+    if len(lengths) < 2:
         return None
     all_gaps = [b[0] - a[1] for a, b in zip(spans, spans[1:])]
     for period in (1, 2):
-        if period == 2 and len(lengths) < 4:
+        if period == 2 and len(lengths) < 3:
             continue
         ink = [median(lengths[j::period]) for j in range(period)]
         # Alternating strokes can both have a visible length. Require two
@@ -103,6 +103,13 @@ def _fit(spans):
             continue
         end_lengths = [spans[0][1] - spans[0][0], spans[-1][1] - spans[-1][0]]
         expected = (ink[-1], ink[(len(spans) - 2) % period])
+        if period == 2 and len(lengths) == 3:
+            # Two matching dots bracket a full dash. Both end dashes must
+            # closely match it as well, allowing for clipping at the ends.
+            if not (ink[0] <= .25 < ink[1] and all(
+                abs(length - ink[1]) <= 3 * _PATTERN_TOLERANCE for length in end_lengths
+            )):
+                continue
         # A clipped endpoint may be shorter, but must not be an unrelated long stroke.
         if any(length > limit + _PATTERN_TOLERANCE for length, limit in zip(end_lengths, expected)):
             continue
@@ -148,6 +155,18 @@ def _fit_runs(spans):
                 yield uniform, pairs
 
 
+def _carriers(segments):
+    """Group nearly axial segments without splitting them at coordinate bin boundaries."""
+    group = []
+    for entry in sorted(segments, key=lambda item: item[0]):
+        if group and entry[0] - group[0][0] > .002:
+            yield group
+            group = []
+        group.append(entry)
+    if group:
+        yield group
+
+
 def recognize_line_patterns(items):
     result = []
     carriers = defaultdict(list)
@@ -164,18 +183,21 @@ def recognize_line_patterns(items):
         a, b = item.geometry.coords
         dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
         parallel = int(dy > dx)
-        if min(dx, dy) > max(dx, dy) * .00001 or min(dx, dy) > .002 or max(dx, dy) < .003:
+        if min(dx, dy) > max(dx, dy) * .00012 or min(dx, dy) > .002 or max(dx, dy) < .003:
             result.append(item)
             continue
         fixed = (a[1 - parallel] + b[1 - parallel]) / 2
         key = (
-            parallel, round(fixed / .002), item.layer_name, item.properties.get("stroke_rgba"),
+            parallel, item.layer_name, item.properties.get("stroke_rgba"),
             round(item.properties.get("stroke_width_mm") or 0, 5), item.properties.get("line_cap"),
         )
         lo, hi = sorted((a[parallel], b[parallel]))
-        carriers[key].append((lo, hi, item))
+        carriers[key].append((fixed, lo, hi, item))
 
-    for (parallel, *_), segments in carriers.items():
+    for parallel, segments in (
+        (key[0], [(lo, hi, item) for _, lo, hi, item in cluster])
+        for key, candidates in carriers.items() for cluster in _carriers(candidates)
+    ):
         used = set()
         for spans, pairs in _fit_runs(_intervals(segments)):
             members = [item for _, _, items in spans for item in items]
@@ -241,6 +263,8 @@ def corroborate_patterns(left, right, tolerance, max_move):
     index = STRtree([item.geometry for item in patterns])
     fragments = [item for item in right if item.kind == "line" and not item.properties.get("pattern_mm")]
     fragment_index = STRtree([item.geometry for item in fragments])
+    own_fragments = [item for item in left if item.kind == "line" and not item.properties.get("pattern_mm")]
+    own_index = STRtree([item.geometry for item in own_fragments])
     result = []
     for item in left:
         if not item.pattern_inferred:
@@ -264,11 +288,19 @@ def corroborate_patterns(left, right, tolerance, max_move):
             if overlap < .65 * min(b[along] - a[along], d[along] - c[along]) or nearest_end > radius:
                 continue
             if abs(a[across] - c[across]) <= tolerance or same_pattern(item.properties, other.properties):
-                result.append(item)
+                if (other.pattern_inferred and same_pattern(item.properties, other.properties)
+                        and (_has_local_fragments(item, fragment_index, fragments, along, tolerance,
+                                                  outside=other.geometry.bounds[along::2])
+                             or _has_local_fragments(other, own_index, own_fragments, along, tolerance,
+                                                     outside=item.geometry.bounds[along::2]))):
+                    result.extend(item.pattern_members)
+                else:
+                    result.append(item)
                 break
         else:
             marks = len(item.vector) // 2
-            if marks >= 8 and not _has_local_fragments(item, fragment_index, fragments, along, tolerance):
+            confirmed_pattern = marks >= 8 or (marks == 5 and item.properties.get("line_type") == "dash_dot")
+            if confirmed_pattern and not _has_local_fragments(item, fragment_index, fragments, along, tolerance):
                 result.append(item)
             else:
                 result.extend(item.pattern_members)
@@ -276,7 +308,7 @@ def corroborate_patterns(left, right, tolerance, max_move):
     return result
 
 
-def _has_local_fragments(item, index, fragments, axis, tolerance):
+def _has_local_fragments(item, index, fragments, axis, tolerance, *, outside=None):
     """Keep a fragment-by-fragment comparison if the other plan shows partial ink."""
     lo, hi = item.geometry.bounds[axis::2]
     across = item.geometry.bounds[1 - axis]
@@ -291,5 +323,12 @@ def _has_local_fragments(item, index, fragments, axis, tolerance):
                 and 0 < end - start <= mark_limit
                 and side_b - side_a <= .01
                 and min(end, hi) > max(start, lo)):
+            if outside is not None and (
+                abs(side_a - across) > .01
+                or other.properties.get("stroke_width_mm") != item.properties.get("stroke_width_mm")
+                or max(min(end, outside[0]) - max(start, lo),
+                       min(end, hi) - max(start, outside[1])) <= tolerance
+            ):
+                continue
             return True
     return False

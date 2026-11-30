@@ -1,13 +1,13 @@
 """Räumlich indizierter, konservativer Vergleich normalisierter Blattelemente."""
 
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 from math import dist, hypot, isclose, isfinite
 from pathlib import Path
 
 from shapely.affinity import translate
-from shapely.geometry import Point, box
+from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
@@ -166,7 +166,8 @@ def _text_revision(old, new, offset, tolerance):
 
 def _line_end_sections(old, new, tolerance):
     """Find changed ends of two overlapping straight lines on one carrier."""
-    if old.layer_name and new.layer_name and old.layer_name != new.layer_name:
+    cross_layer = old.layer_name and new.layer_name and old.layer_name != new.layer_name
+    if bool(old.properties.get("pattern_mm")) != bool(new.properties.get("pattern_mm")):
         return None
     old_line, new_line = old.comparison_geometry, new.comparison_geometry
     if any(line.geom_type != "LineString" or len(line.coords) != 2 for line in (old_line, new_line)):
@@ -177,7 +178,8 @@ def _line_end_sections(old, new, tolerance):
     if min(length, new_length) == 0 or abs(new_length - length) <= tolerance:
         return None
     dx, dy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
-    if any(abs((x - a[0]) * dy - (y - a[1]) * dx) > min(.1, tolerance) for x, y in (c, d)):
+    carrier_tolerance = min(.002 if cross_layer else .1, tolerance)
+    if any(abs((x - a[0]) * dy - (y - a[1]) * dx) > carrier_tolerance for x, y in (c, d)):
         return None
     if abs((d[0] - c[0]) * dy - (d[1] - c[1]) * dx) > .002 * new_length:
         return None
@@ -201,11 +203,46 @@ def _line_end_sections(old, new, tolerance):
     return (old_sections, new_sections) if old_sections or new_sections else None
 
 
+def _same_overlapping_stroke_style(old, new):
+    """Compare paint spans on the common carrier, omitting tolerated end differences."""
+    a, b = old.geometry.coords
+    length = old.geometry.length
+    if not length:
+        return False
+    dx, dy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+    c, d = new.geometry.coords
+    if any(abs((x - a[0]) * dy - (y - a[1]) * dx) > .002 for x, y in (c, d)):
+        return False
+    origin = (c[0] - a[0]) * dx + (c[1] - a[1]) * dy
+    direction = 1 if (d[0] - c[0]) * dx + (d[1] - c[1]) * dy > 0 else -1
+
+    def spans(item, origin, direction):
+        paint = item.properties.get("stroke_spans_mm") or (
+            (0, item.geometry.length, tuple(item.properties.items())),
+        )
+        for start, end, style in paint:
+            lo, hi = sorted((origin + direction * start, origin + direction * end))
+            yield lo, hi, dict(style)
+
+    overlaps = [
+        (style_a, style_b)
+        for lo_a, hi_a, style_a in spans(old, 0, 1)
+        for lo_b, hi_b, style_b in spans(new, origin, direction)
+        if min(hi_a, hi_b) - max(lo_a, lo_b) > .002
+    ]
+    return bool(overlaps) and all(not _changed_properties(a, b) for a, b in overlaps)
+
+
 def _match_change(category, i, j, old, new, offset, tolerance, sections=None):
     left = old.primitive.properties
     right = new.primitive.properties
     properties = _changed_properties(left, right)
-    if "stroke_spans_mm" in properties and left.get("stroke_spans_mm") and right.get("stroke_spans_mm"):
+    if (category == "unchanged" and old.primitive.kind == "line"
+            and "stroke_spans_mm" in properties
+            and old.primitive.visible is None and new.primitive.visible is None
+            and _same_overlapping_stroke_style(old.primitive, new.primitive)):
+        properties = ()
+    elif "stroke_spans_mm" in properties and left.get("stroke_spans_mm") and right.get("stroke_spans_mm"):
         a, b = left["stroke_spans_mm"], right["stroke_spans_mm"]
         if len(a) == len(b) and all(
             abs(end_a - end_b) <= tolerance and style_a == style_b
@@ -621,7 +658,59 @@ class _Matcher:
         self._apply_stage("geometry_changed")
         self.changes.extend(Change("removed", i) for i in sorted(self.remaining_before))
         self.changes.extend(Change("added", after_id=j) for j in sorted(self.remaining_after))
-        return tuple(self.changes)
+        return self._coincident_ink()
+
+    def _coincident_ink(self):
+        """Suppress redundant marks on fully coincident, opaque straight strokes."""
+        def solid(item):
+            color = item.properties.get("stroke_rgba")
+            return (item.kind == "line" and item.visible is None and color and color[-1] == 255
+                    and item.properties.get("dash_array_mm") == ()
+                    and not item.properties.get("line_type") and not item.properties.get("stroke_spans_mm"))
+
+        retained = {True: [], False: []}
+        extensions = []
+        for change in self.changes:
+            if change.category == "unchanged":
+                for old, records, identifier in ((True, self.before, change.before_id),
+                                                  (False, self.after, change.after_id)):
+                    item = records[identifier].primitive
+                    if solid(item):
+                        retained[old].append(item)
+            elif ((change.after_sections_mm or change.category == "added")
+                  and not change.changed_properties):
+                item = self.after[change.after_id].primitive
+                if solid(item):
+                    sections = change.after_sections_mm or (tuple(item.geometry.coords),)
+                    extensions.extend((LineString(section), item.properties.get("stroke_width_mm") or 0)
+                                      for section in sections)
+        retained_trees = {old: STRtree([item.geometry for item in items]) for old, items in retained.items()}
+        extension_tree = STRtree([line for line, _ in extensions])
+        result = []
+        for change in self.changes:
+            if change.category in {"added", "removed"}:
+                old = change.category == "removed"
+                item = (self.before[change.before_id] if old else self.after[change.after_id]).primitive
+                if solid(item) and any(
+                    retained[old][j].geometry.covers(item.geometry)
+                    and not _changed_properties(item.properties, retained[old][j].properties)
+                    for j in retained_trees[old].query(item.geometry)
+                ):
+                    continue
+            if change.before_sections_mm and not change.changed_properties:
+                item = self.before[change.before_id].primitive
+                if solid(item):
+                    width = item.properties.get("stroke_width_mm") or 0
+                    old_sections = []
+                    for section in change.before_sections_mm:
+                        line = LineString(section)
+                        if not any(extensions[j][1] >= width
+                                   and extensions[j][0].buffer(.002).covers(line)
+                                   for j in extension_tree.query(line.buffer(.002))):
+                            old_sections.append(section)
+                    change = replace(change, before_sections_mm=tuple(old_sections))
+            result.append(change)
+        return tuple(result)
 
     def _match_hatch_extents(self):
         targets = [j for j in sorted(self.remaining_after) if self.after[j].primitive.kind == "hatch"]
@@ -680,9 +769,20 @@ class _Matcher:
                 sections = _line_end_sections(old, self.after[j].primitive, tolerance)
                 if sections is not None:
                     matches[j] = sections
-                    incoming[j] += 1
             if matches:
+                # A short, differently styled end piece may occupy the same
+                # carrier as the unchanged continuation of the original line.
+                compatible = {
+                    j: sections for j, sections in matches.items()
+                    if not _changed_properties(old.properties, self.after[j].primitive.properties)
+                    and min(old.geometry.length, self.after[j].primitive.geometry.length)
+                    >= .8 * max(old.geometry.length, self.after[j].primitive.geometry.length)
+                }
+                if len(compatible) == 1:
+                    matches = compatible
                 candidates[i] = matches
+                for j in matches:
+                    incoming[j] += 1
         anchored = self._wall_end_matches(candidates)
         reserved_targets = set(anchored.values())
         for i, matches in candidates.items():

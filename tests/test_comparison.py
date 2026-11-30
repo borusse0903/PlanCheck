@@ -244,6 +244,39 @@ def test_faceted_revision_cloud_is_one_curve_and_keeps_open_ends(tmp_path):
     assert not cloud.geometry.is_closed
 
 
+@pytest.mark.parametrize("regular", [True, False])
+def test_three_dashes_and_two_dots_form_one_line_only_with_regular_gaps(tmp_path, regular):
+    spans = [(10, 18.2), (22.45, 22.73), (26.98, 35.48),
+             (39.73 if regular else 41, 40.01 if regular else 41.28), (44.26, 52.46)]
+    content = " ".join(f"30 {a} m 30 {b} l S" for a, b in spans)
+    source = _pdf(tmp_path / "section.pdf", content.encode())
+    empty = _pdf(tmp_path / "empty.pdf", b"")
+    page, = compare_pdfs(empty, source).pages
+    if regular:
+        line, = page.after_elements
+        assert len(line.object_paths) == 5
+        assert line.properties["line_type"] == "dash_dot"
+        assert len(page.changes) == 1 and page.changes[0].category == "added"
+    else:
+        assert len(page.after_elements) == 5
+
+
+def test_short_nearly_vertical_dash_runs_stay_separate(tmp_path):
+    from plancheck.normalize import normalize_page
+
+    marks = [(10, 12), (14, 20), (22, 28), (30, 34)]
+    commands = []
+    for shift in (0, 50):
+        for a, b in marks:
+            a, b = a + shift, b + shift
+            commands.append(f"{40 + (a - shift) * .00009} {a} m {40 + (b - shift) * .00009} {b} l S")
+    source = _pdf(tmp_path / "stairs.pdf", " ".join(commands).encode())
+    page, = analyze_pdf(source).pages
+    lines, _ = normalize_page(page, frozenset({"line"}), .1)
+    assert len(lines) == 2
+    assert all(line.properties["line_type"] == "dashed" and len(line.pattern_members) == 4 for line in lines)
+
+
 def test_pattern_gap_does_not_join_disconnected_axes(tmp_path):
     before = _segmented_axis(tmp_path, "before.pdf")
     after = _segmented_axis(tmp_path, "after.pdf", break_axis=True)
@@ -258,6 +291,49 @@ def test_explicit_and_segmented_axis_have_same_pattern(tmp_path):
     page, = compare_pdfs(before, after).pages
     change, = page.changes
     assert change.category == "unchanged"
+
+
+def test_masonry_wall_hatch_follows_corner_and_leaves_room_empty(tmp_path):
+    from shapely.geometry import LineString, Point, Polygon
+    from plancheck.normalize import normalize_page
+
+    points = [(20, 20), (80, 20), (80, 30), (30, 30), (30, 80), (20, 80)]
+    wall = Polygon(points)
+    outline = " ".join(f"{x} {y} {'m' if i == 0 else 'l'}" for i, (x, y) in enumerate(points))
+    ink = []
+    for offset in range(-56, 57, 8):
+        visible = wall.intersection(LineString([(0, offset), (100, 100 + offset)]))
+        parts = visible.geoms if visible.geom_type == "MultiLineString" else [visible]
+        for part in parts:
+            if part.geom_type == "LineString" and not part.is_empty:
+                a, b = part.coords
+                ink.append(f"{a[0]} {a[1]} m {b[0]} {b[1]} l")
+    source = tmp_path / "masonry-corner.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        layer = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String("Mauerwerk")))
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array([layer]), D=pikepdf.Dictionary())
+        page.Resources.Properties = pikepdf.Dictionary(W=layer)
+        page.Contents = pdf.make_stream(f"/OC /W BDC {outline} h S {' '.join(ink)} S 40 40 m 60 60 l S EMC".encode())
+        pdf.save(source)
+    page, = analyze_pdf(source).pages
+    items, _ = normalize_page(page, frozenset({"line", "hatch"}), .1)
+    hatch, = [item for item in items if item.kind == "hatch"]
+    assert len(hatch.vector) == 2 * len(ink)
+    assert not hatch.geometry.covers(Point(50 * 25.4 / 72, 50 * 25.4 / 72))
+    assert any(item.kind == "line" and item.object_paths == ((2,),) for item in items)
+
+
+def test_small_column_hatch_detects_change_from_solid_to_alternating(tmp_path):
+    outline = b"20 30 12 12 re S "
+    sides = b"26 30 m 32 36 l S 20 36 m 26 42 l S "
+    masonry = _pdf(tmp_path / "masonry.pdf", outline + sides + b"20 30 m 32 42 l S")
+    concrete = _pdf(tmp_path / "concrete.pdf", outline + sides + b"20 30 m 24 34 l S 28 38 m 32 42 l S")
+    page, = compare_pdfs(masonry, concrete, ComparisonOptions(exclude={"dimension"})).pages
+    hatch, = (change for change in page.changes if change.category != "unchanged")
+    assert hatch.category == "properties_changed"
+    assert "hatch_pattern" in hatch.changed_properties
+    assert page.after_elements[hatch.after_id].kind == "hatch"
 
 
 def test_alternating_long_and_short_dashes_compare_as_one_line(tmp_path):

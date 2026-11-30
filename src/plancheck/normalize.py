@@ -11,7 +11,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 
 from .dimensions import dimension_groups
-from .hatches import diagonal_hatches, framed_hatches, framed_pattern, hatch_strips
+from .hatches import diagonal_hatches, framed_hatches, framed_pattern, hatch_strips, masonry_hatches
 from .line_patterns import recognize_line_patterns
 from .model import Affine, Page, PathElement, Point, Style, TextElement
 from .plan_frame import detect_frame
@@ -461,7 +461,9 @@ def _join_continuous_lines(items, *, across_layers=False):
                     members.append(item)
                     chain[-1] = (start, max(end, b, key=lambda point: point[along]), members)
                     continue
-                if dist(end, a) > _LINE_JOIN_MM:
+                mixed_style = (across_layers and item.layer_name != members[0].layer_name
+                               and stroke_key(item.properties) != stroke_key(members[0].properties))
+                if dist(end, a) > _LINE_JOIN_MM or mixed_style:
                     yield from joined(chain)
                     chain = []
             chain.append((a, b, [item]))
@@ -825,15 +827,18 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
     framed = set()
     hatches = []
     references = Counter(ref for item in remaining for ref in item.object_paths)
-    bounded = list(framed_hatches(remaining, hatch_clips))
-    framed.update(i for members, _ in bounded for i in members)
+    bounded = [(members, geometry, None) for members, geometry in framed_hatches(remaining, hatch_clips)]
+    framed.update(i for members, _, _ in bounded for i in members)
+    masonry = list(masonry_hatches(remaining, framed))
+    framed.update(i for members, _, _ in masonry for i in members)
+    bounded.extend(masonry)
     bounded.extend(diagonal_hatches(remaining, framed))
-    for members, geometry in bounded:
+    for members, geometry, styles in bounded:
         framed.update(members)
         strokes = [remaining[i] for i in members]
         segments = [tuple(sorted((stroke.comparison_geometry.coords[0], stroke.comparison_geometry.coords[-1])))
                     for stroke in strokes]
-        signature = framed_pattern(strokes, geometry)
+        signature = framed_pattern(strokes, geometry, styles)
         counts = Counter(ref for stroke in strokes for ref in stroke.object_paths)
         paths = tuple(sorted(counts))
         vector = tuple(command for a, b in segments for command in (("m", (a,)), ("l", (b,))))
