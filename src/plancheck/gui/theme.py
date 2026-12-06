@@ -14,12 +14,13 @@ DIALOG_BACKGROUND = "#f0f3f6"
 RED = "#f20000"
 FONT = "Segoe UI"
 TITLE_HEIGHT = 50
+CARD_RADIUS = 13
 PDF_FIELD_HEIGHT = 55
 FOOTER_HEIGHT = 81
 FOOTER_DIVIDER_HEIGHT = 1
 START_BUTTON_SIZE = 64
 START_BUTTON_HOVER_OPACITY = 0.6
-START_BUTTON_HOVER_DURATION_MS = 500
+HOVER_DURATION_MS = 500
 FOOTER_TOOL_SIZE = 48
 LAYER_MASTER_RED = "#e60000"
 LAYER_RULE_RED = "#e90000"
@@ -34,7 +35,7 @@ STYLESHEET = f"""
 QWidget {{ color:{INK}; font-family:"{FONT}","Arial"; font-size:14px; }}
 QWidget#shell {{ background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #dbe1e8,stop:.47 #fbfcfd,stop:1 #c5cdd6); }}
 QWidget#filebar {{ background:qlineargradient(x1:0,y1:0,x2:.8,y2:1,stop:0 #f6f8fb,stop:.6 #e6eaf0,stop:1 #cbd2dc); border-bottom:2px solid white; }}
-QFrame#card {{ background:white; border:1px solid #a9b3bf; border-radius:13px; }}
+QFrame#card {{ background:white; border:1px solid #a9b3bf; border-radius:{CARD_RADIUS}px; }}
 QFrame#titleBar {{ background:{DARK}; border-bottom:1px solid #cbd3dc; }}
 QFrame#cardHeader {{ background:{DARK}; border-top-left-radius:12px; border-top-right-radius:12px; }}
 QFrame#resultHeader {{ background:{ACCENT}; border-top-left-radius:12px; border-top-right-radius:12px; }}
@@ -73,7 +74,7 @@ QFrame#pill {{ background:{LIGHT}; border:1px solid #aeb7c2; border-radius:16px;
 QToolButton[role="pill"] {{ border-radius:14px; background:{LIGHT}; padding:1px; }}
 QLabel#zoom {{ font-size:20px; font-weight:750; }}
 QComboBox {{ background:{LIGHT}; border:1px solid #bcc5cf; border-radius:8px; min-height:30px; padding:2px 10px; font-weight:700; }}
-QComboBox#planColors {{ combobox-popup: 0; }}
+QComboBox#planColors, QComboBox#displayMode {{ combobox-popup: 0; }}
 QComboBox#planColors QAbstractItemView {{ outline: 0; }}
 QComboBox::drop-down {{ border:0; width:25px; }}
 QComboBoxPrivateContainer {{ background:{WHITE}; }}
@@ -262,10 +263,10 @@ def icon(name, color=INK, size=23):
     return QIcon(pixmap)
 
 
-def button(symbol, label="", *, role="", color=INK, size=22, tip=""):
+def button(symbol, label="", *, role="", color=INK, size=22, tip="", button_type=QToolButton):
     from PySide6.QtCore import QSize
 
-    result = QToolButton()
+    result = button_type()
     result.setIcon(icon(symbol, color, size))
     result.setIconSize(QSize(size, size))
     result.setText(label)

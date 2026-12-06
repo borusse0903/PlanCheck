@@ -157,8 +157,11 @@ def dimension_delta(old, new, positions, tolerance):
                 parts.append(item.dimension_ticks[index].buffer(.15, cap_style="flat"))
         if item.dimension_labels and len(other_values) == len(other_stations) - 1:
             for index, value in enumerate(values):
+                if value is None:
+                    continue
                 counterpart = corresponding_interval(index)
-                if counterpart is None or value != other_values[counterpart]:
+                if counterpart is None or (other_values[counterpart] is not None
+                                            and value != other_values[counterpart]):
                     parts.append(item.dimension_labels[index].boundary.buffer(.13))
         for index, label in enumerate(item.dimension_glyphs):
             if label.is_empty:

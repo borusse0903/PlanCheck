@@ -24,7 +24,7 @@ from .picking import FrameSelection, pick_element, prepare_selection
 from .preview import Preview
 from .resize_edges import make_resize_edges, position_resize_edges
 from .settings import SettingsDialog, load_preferences, store_preferences
-from .widgets import Check, Dropdown, FileField, Sidebar, StartButton, Switch, TitleBar, divider, shadow, swatch, tag
+from .widgets import Check, Dropdown, FileField, HoverButton, Sidebar, StartButton, Switch, TitleBar, divider, shadow, swatch, tag
 from .window_shadow import apply_window_shadow
 
 TITLES = ("Plan A (Referenz)", "Plan B (Vergleich)")
@@ -40,7 +40,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.10")
+        self.setWindowTitle("PlanCheck 0.11")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -262,7 +262,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.10\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.11\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -284,7 +284,7 @@ class Window(QMainWindow):
         group = QButtonGroup(self)
         group.setExclusive(True)
         for symbol, label in (("pointer", "Zeiger"), ("hand", "Plan verschieben")):
-            button = shadow(theme.button(symbol, role="viewTool", size=25, tip=label))
+            button = shadow(theme.button(symbol, role="viewTool", size=25, tip=label, button_type=HoverButton))
             button.setObjectName(f"mode_{symbol}")
             button.setFixedSize(theme.FOOTER_TOOL_SIZE, theme.FOOTER_TOOL_SIZE)
             button.setCheckable(True)
@@ -301,7 +301,7 @@ class Window(QMainWindow):
                 button.toggled.connect(self._set_hand)
             group.addButton(button)
             row.addWidget(button)
-        fit = shadow(theme.button("fit", size=24, tip="Ganzes Blatt anzeigen"))
+        fit = shadow(theme.button("fit", size=24, tip="Ganzes Blatt anzeigen", button_type=HoverButton))
         fit.setObjectName("fitPlans")
         fit.setFixedSize(theme.FOOTER_TOOL_SIZE, theme.FOOTER_TOOL_SIZE)
         fit.clicked.connect(self.fit)
@@ -317,7 +317,7 @@ class Window(QMainWindow):
         view.setSpacing(row.spacing())
         self.display_label = tag("Darstellung:", "toolbar")
         view.addWidget(self.display_label)
-        self.display = Dropdown(objectName="displayMode")
+        self.display = Dropdown(open_upward=True, objectName="displayMode")
         self.display.setAccessibleName("Darstellung")
         self.display.addItems(("Nebeneinander", "Nur Plan A", "Nur Plan B"))
         self.display.setMinimumWidth(156)
@@ -414,7 +414,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.10", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.11", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -1179,7 +1179,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.10")
+    app.setApplicationVersion("0.11")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

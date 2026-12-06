@@ -10,7 +10,7 @@ from shapely.strtree import STRtree
 _NUMBER = re.compile(r"(?:[<>≤≥]\s*)?[+-]?\d+(?:[.,]\d+)?(?:\s*(?:mm|cm|m))?")
 
 
-def _measurements(runs, stations, items, texts, across):
+def _label_groups(runs, texts, height):
     groups = []
     for run in sorted(runs):
         if groups:
@@ -23,18 +23,25 @@ def _measurements(runs, stations, items, texts, across):
                            and texts[run[3]] in {",", "."})
             max_gap = 1.05 if decimal_gap else .85
             # CAD exports may paint the final millimetre digit as a separate superscript.
-            bounds = items[run[3]].geometry.bounds
-            prior = items[last[3]].geometry.bounds
             superscript = (
                 abs(run[2] - last[2]) <= 1.5
                 and texts[run[3]].isdigit() and len(texts[run[3]]) == 1
-                and 0 < bounds[across + 2] - bounds[across] < .8 * (prior[across + 2] - prior[across])
+                and 0 < height(run[3]) < .8 * height(last[3])
                 and any("," in texts[part[3]] or "." in texts[part[3]] for part in groups[-1])
             )
             if -.15 <= gap <= max_gap and run[4] == last[4] and (same_baseline or superscript):
                 groups[-1].append(run)
                 continue
         groups.append([run])
+    return groups
+
+
+def _measurements(runs, stations, items, texts, across):
+    def height(i):
+        bounds = items[i].geometry.bounds
+        return bounds[across + 2] - bounds[across]
+
+    groups = _label_groups(runs, texts, height)
     if len(groups) != len(stations) - 1:
         return None
     labels, members = [], []

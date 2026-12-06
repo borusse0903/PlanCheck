@@ -359,7 +359,7 @@ und rendert die Ergebnis-PDFs erneut. Echte CAD-Paare können lokal in die
 Der [technische Qualitätsbericht](docs/qualitaetsbericht.md) enthält die
 Trefferauswertung, Performancewerte, Grenzen und Reproduktionsbefehle.
 
-## Desktop-Oberfläche PlanCheck 0.10
+## Desktop-Oberfläche PlanCheck 0.11
 
 ```powershell
 py -3.12 -m pip install -e ".[gui,test]"
@@ -372,4 +372,4 @@ den Abgleich mit den Vorlagen sowie die geprüften Plattformen.
 ## Portabler Windows-Build
 
 Der [Windows-Build-Leitfaden](docs/windows-build.md) beschreibt die
-verpackte Version PlanCheck 0.10, den reproduzierbaren Build und den Probelauf.
+verpackte Version PlanCheck 0.11, den reproduzierbaren Build und den Probelauf.

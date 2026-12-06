@@ -12,6 +12,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 
 from .dimensions import dimension_groups
+from .dimension_geometry import geometric_dimension_groups
 from .hatches import (
     compound_diagonal_strips, diagonal_hatches, framed_hatches, framed_pattern, hatch_strips, masonry_hatches,
 )
@@ -47,6 +48,8 @@ class Primitive:
     dimension_labels: tuple[BaseGeometry, ...] = ()
     dimension_ticks: tuple[BaseGeometry, ...] = ()
     dimension_glyphs: tuple[BaseGeometry, ...] = ()
+    dimension_members: tuple["Primitive", ...] = ()
+    dimension_label_refs: tuple[ObjectPaths, ...] = ()
 
     @property
     def pattern_inferred(self):
@@ -729,7 +732,7 @@ def _apply_clip(item, mask):
 
 
 def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False,
-                   join_across_layers=False, experimental_dimensions=False):
+                   join_across_layers=False, experimental_dimensions=False, geometric_dimensions=False):
     requested = kinds
     kinds = kinds | {"line", "text", "area", "hatch", "curve"}
     sheet = _sheet_transform(page)
@@ -841,6 +844,24 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
             if len(labels) == len(stations) - 1 else (),
             dimension_ticks=tuple(result[j].geometry for j in tick_members),
         ))
+    if geometric_dimensions or experimental_dimensions:
+        references = Counter(ref for item in result for ref in item.object_paths)
+        additional = list(geometric_dimension_groups(result, grouped))
+        for members, stations, labels, label_members, tick_members in additional:
+            grouped.update(members)
+            origin = stations[0]
+            offsets = tuple((x-origin[0], y-origin[1]) for x, y in stations)
+            counts = Counter(ref for i in members for ref in result[i].object_paths)
+            dimensions.append(Primitive(
+                "dimension", LineString(stations), tuple(sorted(counts)),
+                {"measurements": labels, "station_offsets_mm": offsets},
+                partial_object_paths=tuple(ref for ref in counts if counts[ref] < references[ref]),
+                dimension_labels=tuple(unary_union([result[j].geometry for j in group]) for group in label_members),
+                dimension_ticks=tuple(unary_union([result[j].geometry for j in group]) for group in tick_members),
+                dimension_members=tuple(result[i] for i in sorted(members)),
+                dimension_label_refs=tuple(tuple(ref for j in group for ref in result[j].object_paths)
+                                           for group in label_members),
+            ))
     if requested == {"dimension"}:
         dimensions.sort(key=lambda item: (item.geometry.bounds, item.object_paths))
         return dimensions, warnings

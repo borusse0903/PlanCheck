@@ -741,10 +741,14 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
     click(window.findChild(QToolButton, "fitPlans"))
     assert canvas.zoom == 1
     display = window.display
+    popup_positions = []
     for mode, visibility in ((1, (True, False)), (2, (False, True)), (0, (True, True))):
         click(display)
         popup = display.view()
         wait(app, popup.isVisible)
+        geometry = popup.window().geometry()
+        assert geometry.bottom() + 1 == display.mapToGlobal(QPoint()).y()
+        popup_positions.append(geometry.topLeft())
         QTest.keyClick(popup, Qt.Key.Key_Home)
         for _ in range(mode):
             QTest.keyClick(popup, Qt.Key.Key_Down)
@@ -752,6 +756,7 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
         wait(app, lambda: not popup.isVisible())
         assert display.currentIndex() == mode
         assert tuple(preview.isVisible() for preview in window.previews) == visibility
+    assert popup_positions[0] == popup_positions[1] == popup_positions[2]
 
     click(window.compare_button)
     assert window.comparing
@@ -1386,7 +1391,7 @@ def test_pointer_selects_only_clicked_element_and_indicates_layer(app, window, t
         ).getRgb()[:3]
 
     click_at(40, 40)
-    wait(app, lambda: canvas.selected == (0,) and canvas.image != original)
+    wait(app, lambda: canvas.selected == (0,) and canvas.image is not None and canvas.image != original)
     assert window.element_selection[3] == "Wände"
     assert color_at(40, 40) == (230, 0, 0)
     assert color_at(40, 60) == (0, 0, 0)
@@ -1396,7 +1401,7 @@ def test_pointer_selects_only_clicked_element_and_indicates_layer(app, window, t
     ).pixmap(eye.iconSize()).toImage()
 
     click_at(110, 108)
-    wait(app, lambda: canvas.selected == (2,) and color_at(40, 40) == (0, 0, 0))
+    wait(app, lambda: canvas.selected == (2,) and canvas.image is not None and color_at(40, 40) == (0, 0, 0))
     assert window.element_selection[3] == "Texte"
     click_at(175, 140)
     wait(app, lambda: canvas.selected is None)
@@ -1425,7 +1430,7 @@ def test_pointer_highlights_entire_patterned_line(app, window, tmp_path, length,
     pos = QPoint(round(rect.x() + (20 + second) * rect.width() / 200),
                  round(rect.y() + 75 * rect.height() / 160))
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=pos)
-    wait(app, lambda: isinstance(canvas.selected, LineSelection) and canvas.image != original)
+    wait(app, lambda: isinstance(canvas.selected, LineSelection) and canvas.image is not None and canvas.image != original)
     assert len(canvas.selected.segments) == 18
     first, _ = pick_element(source, 0, ((20 + length / 2) / 200, 75 / 160), .2)
     assert first == canvas.selected
@@ -1443,3 +1448,174 @@ def test_pointer_highlights_entire_patterned_line(app, window, tmp_path, length,
     assert all(color.red() == color.green() == color.blue() for color in crossing)
     assert min(color.red() for color in crossing) < 240
     assert color_at(30, 85).red() > 230 and color_at(30, 85).green() > 230
+
+
+def test_geometric_dimension_picks_joined_rotated_row_and_keeps_unowned_ink(app, tmp_path):
+    import pikepdf
+
+    from plancheck import compare_pdfs
+    from plancheck.compare import ComparisonOptions
+    from plancheck.gui.picking import NativeDimensionInkSelection, pick_element
+
+    paths = []
+    for shift in (0, 7):
+        path = tmp_path / f"rotated-{shift}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(160, 160))
+            page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(
+                F1=pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
+                                      BaseFont=pikepdf.Name.Helvetica),
+            ))
+            content = [f".8 .6 -.6 .8 65 0 cm q 1 0 0 1 0 {shift} cm"]
+            content.append(".5 w 20 60 m 65 60 l 120 62 m 130 62 l S .45 w 65 60 m 95 60 l S")
+            for x in (20, 42, 65, 95):
+                content.append(f"{x} 54 m {x} 66 l S {x-2} 58 m {x+2} 62 l S")
+            content.append("BT /F1 6 Tf 25 62 Td (2,20) Tj ET BT /F1 6 Tf 73 62 Td (3,00) Tj ET Q")
+            content.append("36 24 m 36 105 l S 71 56 m 79 64 l S")
+            page.Contents = pdf.make_stream(" ".join(content).encode())
+            pdf.save(path)
+        paths.append(path)
+
+    def coordinates(x, y):
+        return ((.8*x-.6*y+65)/160, 1-(.6*x+.8*y)/160)
+
+    first, _ = pick_element(paths[0], 0, coordinates(50, 60), .35)
+    second, _ = pick_element(paths[0], 0, coordinates(85, 60), .35)
+    assert isinstance(first, NativeDimensionInkSelection)
+    assert first == second
+    other, _ = pick_element(paths[0], 0, coordinates(125, 62), .35)
+    assert other != first
+    crossing, _ = pick_element(paths[0], 0, coordinates(78, 63), .35)
+    assert crossing != first
+    page, = compare_pdfs(*paths, ComparisonOptions(exclude=set(), experimental_dimensions=True)).pages
+    dimensions = [change for change in page.changes if change.after_id is not None
+                  and page.after_elements[change.after_id].kind == "dimension"]
+    dimension, = dimensions
+    assert dimension.category == "unchanged"
+    assert page.after_elements[dimension.after_id].properties["measurements"] == ("2.20", None, "3.00")
+    page, = compare_pdfs(*paths, ComparisonOptions(experimental_dimensions=True)).pages
+    assert all(item.kind != "dimension" for item in page.after_elements)
+    assert any(item.object_paths == (crossing,) for item in page.after_elements)
+
+
+def test_tile_cache_budget_uses_allocated_bytes_and_keeps_visible_tiles(app):
+    from PySide6.QtGui import QImage
+    from plancheck.gui.preview_tiles import TileCache
+
+    image = QImage(21, 12, QImage.Format.Format_RGB888)
+    size = image.sizeInBytes()
+    cache = TileCache(size * 2)
+    cache.put("visible", image)
+    cache.put("old", image)
+    cache.put("new", image, {"visible"})
+    assert cache.bytes_used == size * 2
+    assert "visible" in cache and "old" not in cache and "new" in cache
+    cache.put("prefetch", image, {"visible", "new"})
+    assert "prefetch" not in cache and cache.bytes_used <= cache.budget
+
+
+def test_preview_reuses_tiles_when_returning_and_rejects_old_layer_state(app, window, tmp_path, monkeypatch):
+    import pikepdf
+    from plancheck.gui import preview
+
+    source = tmp_path / "large.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        for color in ("1 0 0", "0 1 0"):
+            page = pdf.add_blank_page(page_size=(2200, 1700))
+            page.Contents = pdf.make_stream(f"{color} rg 0 0 2200 1700 re f".encode())
+        pdf.save(source)
+
+    calls = []
+    baseline = preview.render_tiles
+
+    def trace(*args, **kwargs):
+        calls.extend((args[1], box) for box in args[3])
+        return baseline(*args, **kwargs)
+
+    monkeypatch.setattr(preview, "render_tiles", trace)
+    canvas = window.previews[0].canvas
+    size = PageSize(2200, 1700, 1)
+    canvas.set_document(source, (size, size))
+    wait(app, lambda: canvas.image is not None)
+    canvas.set_view(5, QPointF(.28, .5))
+    wait(app, lambda: canvas.is_sharp() and not canvas.rendering and not canvas.timer.isActive())
+    assert calls
+    canvas.set_view(5, QPointF(.73, .5))
+    assert canvas.grab().toImage().pixelColor(canvas.width()//2, canvas.height()//2).red() == 255
+    wait(app, lambda: canvas.is_sharp() and not canvas.rendering and not canvas.timer.isActive())
+    before = len(calls)
+    canvas.set_view(5, QPointF(.28, .5))
+    assert canvas.is_sharp()
+    wait(app, lambda: not canvas.rendering and not canvas.timer.isActive())
+    assert len(calls) == before
+
+    canvas.set_view(5, QPointF(.28, .5), 1)
+    assert canvas.image is None
+    wait(app, lambda: canvas.image is not None)
+    assert canvas.image.pixelColor(20, 20).green() == 255
+    canvas.set_document(source, (size, size), preserve=True, grayscale=True)
+    assert canvas.image is None
+    wait(app, lambda: canvas.image is not None)
+    color = canvas.image.pixelColor(20, 20)
+    assert color.red() == color.green() == color.blue()
+
+
+def test_preview_drops_completed_tiles_for_replaced_pdf(app, window):
+    from PySide6.QtGui import QImage
+
+    class DeferredJobs:
+        def __init__(self):
+            self.callbacks = []
+
+        def start(self, function, callback, priority=0):
+            self.callbacks.append(callback)
+
+    canvas = window.previews[0].canvas
+    canvas.jobs = DeferredJobs()
+    size = PageSize(2000, 1500, 1)
+    image = QImage(960, 720, QImage.Format.Format_RGB888)
+    image.fill(Qt.GlobalColor.red)
+    canvas.set_document("before.pdf", (size,))
+    app.processEvents()
+    canvas.jobs.callbacks.pop(0)(image, None)
+    canvas.set_view(6, QPointF(.5, .5))
+    canvas.timer.stop()
+    canvas._render()
+    stale = canvas.jobs.callbacks.pop(0)
+    canvas.set_document("after.pdf", (size,), preserve=True)
+    stale((image,), None)
+    assert canvas.image is None and not canvas.tile_cache.bytes_used
+    app.processEvents()
+    fresh = QImage(960, 720, QImage.Format.Format_RGB888)
+    fresh.fill(Qt.GlobalColor.green)
+    canvas.jobs.callbacks.pop(0)(fresh, None)
+    assert canvas.image.pixelColor(20, 20) == fresh.pixelColor(20, 20)
+    canvas.timer.stop()
+
+
+@pytest.mark.parametrize("scale", [1., 1.5, 2**.5])
+def test_preview_tiles_share_pdfium_pixel_grid_at_seam(tmp_path, scale):
+    from math import ceil
+    import pikepdf
+    from plancheck.gui.backend import render_tiles
+
+    source = tmp_path / "rotated.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(403.5, 905.5))
+        page.Rotate = 90
+        page.Contents = pdf.make_stream(b"0.22 0.42 0.66 rg 0 0 401 902 re f 3 w 1 0 0 RG 0 700 m 400 400 l S")
+        pdf.save(source)
+
+    size = PageSize(905.5, 403.5, 1)
+    width, height = ceil(size.width*scale), ceil(size.height*scale)
+    full, = render_tiles(source, 0, size, [(0, 0, width, height)], scale)
+    left, = render_tiles(source, 0, size, [(0, 0, 643, height)], scale)
+    right, = render_tiles(source, 0, size, [(637, 0, width, height)], scale)
+    assert (left.width(), right.width()) == (643, width-637)
+    for tile, offset in ((left, 0), (right, 637)):
+        for x in range(638, 642):
+            for y in range(height):
+                expected = full.pixelColor(x, y).getRgb()
+                actual = tile.pixelColor(x-offset, y).getRgb()
+                # Bitmap-local antialiasing can round a line edge differently.
+                assert max(abs(a-b) for a, b in zip(actual, expected)) <= 3

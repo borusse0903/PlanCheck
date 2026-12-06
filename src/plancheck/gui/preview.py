@@ -1,13 +1,15 @@
 """Blattvorschau mit sichtbereichsbezogenem PDFium-Rendering."""
 
 from functools import partial
+from math import sqrt
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from . import theme
-from .backend import render_region
+from .backend import render_region, render_tiles
+from .preview_tiles import TILE_BLEED, TileCache, TileGrid, level_for_scale
 
 
 class Canvas(QWidget):
@@ -28,9 +30,9 @@ class Canvas(QWidget):
         self.center = QPointF(.5, .5)
         self.hand = False
         self.drag = None
-        self.image = None
-        self.image_region = None
-        self.revision = 0
+        self.tile_cache = TileCache()
+        self.document_revision = 0
+        self.selection_revision = 0
         self.rendering = False
         self.timer = QTimer(self, interval=40, singleShot=True)
         self.timer.timeout.connect(self._render)
@@ -47,11 +49,14 @@ class Canvas(QWidget):
         self.index = min(self.index, len(sizes) - 1) if sizes and preserve else 0
         if not preserve:
             self.zoom, self.center = 1.0, QPointF(.5, .5)
-        self.invalidate(clear=True)
+        self.document_revision += 1
+        self.tile_cache.clear()
+        self.invalidate(immediate=True)
         self.changed.emit()
 
     def select_object(self, object_path):
         self.selected = object_path
+        self.selection_revision += 1
         checks = getattr(object_path, "measurement_checks", ())
         notes = [f"OCR {check.evidence.original or 'ohne Wert'} · plausible Lesart {check.reading}"
                  for check in checks if check.status == "alternative"]
@@ -59,14 +64,68 @@ class Canvas(QWidget):
         if unclear:
             notes.append(f"Maßwerte mit offener Prüfung ({unclear})")
         self.setToolTip("\n".join(notes))
-        self.invalidate()
+        self.invalidate(immediate=True)
 
-    def invalidate(self, clear=False):
-        self.revision += 1
-        if clear:
-            self.image = self.image_region = None
-        self.timer.start()
+    def invalidate(self, *, immediate=False):
+        self.timer.start(0 if immediate else 40)
         self.update()
+
+    def _render_state(self, *, unmarked=False):
+        mark = 0 if self.selected is None or unmarked else self.selection_revision
+        return self.document_revision, self.index, self.grayscale, mark
+
+    @property
+    def image(self):
+        return self.tile_cache.get((self._render_state(),))
+
+    @property
+    def image_region(self):
+        if self.image is None or not self.sizes:
+            return None
+        page = self.sizes[self.index]
+        return 0., 0., page.width, page.height
+
+    def _tile_view(self, area):
+        if area.isEmpty() or not self.sizes:
+            return None
+        visible = area.intersected(QRectF(self.rect()))
+        if visible.isEmpty():
+            return None
+        page = self.sizes[self.index]
+        desired = area.width() / page.width * self.devicePixelRatioF()
+        # Leave headroom for the overview, tile borders and prefetch even
+        # on very large displays. One canvas owns one independent budget.
+        pixel_limit = self.tile_cache.budget / 12
+        screen_pixels = visible.width() * visible.height() * self.devicePixelRatioF()**2
+        desired *= min(1., sqrt(pixel_limit / screen_pixels))
+        view = ((visible.left()-area.left())/area.width(), (visible.top()-area.top())/area.height(),
+                (visible.right()-area.left())/area.width(), (visible.bottom()-area.top())/area.height())
+        grid = TileGrid.for_page(page, level_for_scale(desired))
+        # Bound the entire visible working set, including padding and
+        # both neutral and marked overviews, to avoid cache churn.
+        overview_width = min(page.width * 4, 960 * page.width / max(page.width, page.height))
+        overview_height = overview_width * page.height / page.width
+        tile_budget = self.tile_cache.budget - 8 * (overview_width+1) * (overview_height+1)
+        while True:
+            boxes = (grid.box(x, y, TILE_BLEED) for x, y in grid.coordinates(view))
+            if 4 * sum((c-a)*(d-b) for a, b, c, d in boxes) <= max(4, tile_budget):
+                break
+            grid = TileGrid.for_page(page, grid.level - 1)
+        return grid, view
+
+    def _visible_keys(self, state, grid, view):
+        return [(state, grid.level, x, y) for x, y in grid.coordinates(view)]
+
+    def is_sharp(self):
+        geometry = self._tile_view(self._rect())
+        return geometry is not None and (
+            self._overview_covers(self.image, geometry[0])
+            or all(key in self.tile_cache for key in self._visible_keys(self._render_state(), *geometry))
+        )
+
+    @staticmethod
+    def _overview_covers(image, grid):
+        return image is not None and image.width() >= grid.width and image.height() >= grid.height
 
     def _rect(self):
         if not self.sizes:
@@ -80,57 +139,123 @@ class Canvas(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
+        # The canvas is inset by the card's one-pixel border. Keep its
+        # fill inside the same silhouette that casts the card's shadow.
+        radius = theme.CARD_RADIUS - 1
         border = QPainterPath()
-        border.addRoundedRect(QRectF(self.rect()).adjusted(0, -12, 0, 0), 11, 11)
+        border.addRoundedRect(QRectF(self.rect()).adjusted(0, -radius, 0, 0), radius, radius)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillPath(border, QColor("#fcfcfd" if self.path else "#f9fafc"))
         p.setClipPath(border)
-        p.fillRect(self.rect(), QColor("#fcfcfd" if self.path else "#f9fafc"))
         if self.objectName() == "resultPreview":
             p.fillRect(0, 0, self.width(), min(57, self.height()//6), QColor("#edf0f3"))
         rect = self._rect()
         if self.sizes:
             p.fillRect(rect, QColor("white"))
-            if self.image is not None:
-                x, y, w, h = self.image_region
-                size = self.sizes[self.index]
-                factor = rect.width() / size.width
-                target = QRectF(rect.x() + x * factor, rect.y() + y * factor, w * factor, h * factor)
-                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-                p.drawImage(target, self.image)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            overview = self.image
+            if overview is None:
+                overview = self.tile_cache.get((self._render_state(unmarked=True),))
+            if overview is not None:
+                p.drawImage(rect, overview)
+            geometry = self._tile_view(rect)
+            if geometry is not None and not self._overview_covers(self.image, geometry[0]):
+                grid, view = geometry
+                state = self._render_state()
+                known = [level for level in self.tile_cache.levels(state) if level != grid.level]
+                if known:
+                    fallback = min(known, key=lambda level: abs(level-grid.level))
+                    self._draw_tiles(p, rect, state, TileGrid.for_page(self.sizes[self.index], fallback), view)
+                self._draw_tiles(p, rect, state, grid, view)
         else:
             p.setPen(QColor("#627080"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
                        "PDF wird geladen …" if self.path else "PDF-Plan auswählen")
         p.end()
 
+    def _draw_tiles(self, painter, area, state, grid, view):
+        dpr = self.devicePixelRatioF()
+
+        def target(box, snap=False):
+            x0, y0, x1, y1 = box
+            positions = (area.left() + area.width()*x0/grid.width,
+                         area.top() + area.height()*y0/grid.height,
+                         area.left() + area.width()*x1/grid.width,
+                         area.top() + area.height()*y1/grid.height)
+            a, b, c, d = (round(value*dpr)/dpr for value in positions) if snap else positions
+            return QRectF(a, b, c-a, d-b)
+
+        for x, y in grid.coordinates(view):
+            image = self.tile_cache.get((state, grid.level, x, y))
+            if image is None:
+                continue
+            # Paint the padded tile but clip at a shared device-pixel edge.
+            # Filtering can still sample the neighbour ink in the padding.
+            painter.save()
+            painter.setClipRect(target(grid.box(x, y), snap=True), Qt.ClipOperation.IntersectClip)
+            painter.drawImage(target(grid.box(x, y, TILE_BLEED)), image)
+            painter.restore()
+
+    def _protected_keys(self):
+        state = self._render_state()
+        keys = {(state,), (self._render_state(unmarked=True),)}
+        geometry = self._tile_view(self._rect())
+        if geometry is not None:
+            keys.update(self._visible_keys(state, *geometry))
+        return keys
+
     def _render(self):
         if self.rendering or not self.sizes or not self.isVisible():
             return
-        area = self._rect()
-        visible = area.intersected(QRectF(self.rect()).adjusted(-45, -45, 45, 45))
-        if visible.isEmpty():
-            return
+        state = self._render_state()
         page = self.sizes[self.index]
-        factor = area.width() / page.width
-        region = ((visible.x() - area.x()) / factor, (visible.y() - area.y()) / factor,
-                  visible.width() / factor, visible.height() / factor)
-        revision = self.revision
+        options = dict(grayscale=self.grayscale, selected=self.selected)
+        overview = (state,)
+        needs_overview = overview not in self.tile_cache
+        if needs_overview:
+            key_list = [overview]
+            scale = min(4., 960 / max(page.width, page.height))
+            render = partial(render_region, self.path, self.index, page,
+                             (0., 0., page.width, page.height), scale, **options)
+            priority = 1
+        else:
+            geometry = self._tile_view(self._rect())
+            if geometry is None:
+                return
+            grid, view = geometry
+            if self._overview_covers(self.image, grid):
+                return
+            visible = self._visible_keys(state, grid, view)
+            key_list = [key for key in visible if key not in self.tile_cache][:6]
+            priority = 0
+            if not key_list:
+                neighbors = [(state, grid.level, x, y) for x, y in grid.coordinates(view, margin=1)]
+                bordered = [key for key in neighbors if key not in visible][:2]
+                key_list = [key for key in bordered if key not in self.tile_cache]
+                priority = -1
+            if not key_list:
+                return
+            boxes = [grid.box(key[2], key[3], TILE_BLEED) for key in key_list]
+            render = partial(render_tiles, self.path, self.index, page, boxes, grid.scale, **options)
+
         self.rendering = True
 
-        def ready(image, error):
+        def ready(images, error):
             self.rendering = False
-            if revision != self.revision:
-                self.timer.start()
-                return
-            if error is not None:
+            current = self._render_state()
+            valid = state[0] == current[0] and (state[3] == 0 or state == current)
+            if valid and error is None:
+                protected = self._protected_keys()
+                for key, image in zip(key_list, (images,) if needs_overview else images):
+                    self.tile_cache.put(key, image, protected)
+                self.update()
+            elif error is not None and state == current:
                 self.failed.emit(str(error))
                 return
-            self.image, self.image_region = image, region
-            self.update()
+            if not self.timer.isActive() and (priority >= 0 or state != current or not self.is_sharp()):
+                self.timer.start(0)
 
-        self.jobs.start(partial(render_region, self.path, self.index, page, region,
-                                factor * self.devicePixelRatioF(), grayscale=self.grayscale,
-                                selected=self.selected), ready)
+        self.jobs.start(render, ready, priority=priority)
 
     def resizeEvent(self, event):
         self.invalidate()
@@ -150,7 +275,7 @@ class Canvas(QWidget):
             self.setToolTip("")
         self.zoom = max(.35, min(16, zoom))
         self.center = QPointF(max(0, min(1, center.x())), max(0, min(1, center.y())))
-        self.invalidate(clear=new_index != old)
+        self.invalidate(immediate=new_index != old)
         if new_index != old:
             self.page_changed.emit()
         if notify:
@@ -208,7 +333,8 @@ class Canvas(QWidget):
         if self.drag is not None:
             self.drag = None
             self.set_hand(self.hand)
-        elif event.button() == Qt.MouseButton.LeftButton and not self.hand and self.sizes and self.image is not None:
+        elif event.button() == Qt.MouseButton.LeftButton and not self.hand and self.sizes and (self.image is not None
+                or (self._render_state(unmarked=True),) in self.tile_cache):
             rect = self._rect()
             position = event.position()
             if rect.contains(position):

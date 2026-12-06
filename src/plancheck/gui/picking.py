@@ -241,6 +241,12 @@ class NativeDimensionSelection(ObjectGroupSelection):
 
 
 @dataclass(frozen=True)
+class NativeDimensionInkSelection(LineSelection):
+    text_paths: tuple[tuple[int, ...], ...]
+    measurement_checks: tuple = ()
+
+
+@dataclass(frozen=True)
 class FrameSelection(ObjectGroupSelection):
     pass
 
@@ -307,6 +313,26 @@ def _native_dimension_selection(item, texts, sheet):
         return (point[0]-a[0])*ux + (point[1]-a[1])*uy
 
     stations = tuple(map(along, coordinates))
+    if item.dimension_members:
+        inverse = sheet.inverse()
+        segments = tuple(tuple(map(inverse.apply, member.geometry.coords))
+                         for member in item.dimension_members if member.kind == "line")
+        evidence = []
+        for section, refs in enumerate(item.dimension_label_refs):
+            if not refs or any(ref not in texts for ref in refs):
+                continue
+            sources = [texts[ref] for ref in refs]
+            centers = []
+            for source in sources:
+                x0, y0, x1, y1 = sheet.bounds(source.bounds)
+                centers.append(along(((x0+x1)/2, (y0+y1)/2)))
+            evidence.append(LabelEvidence("".join(source.text.strip() for source in sources),
+                                          center=(min(centers)+max(centers))/2,
+                                          section_hint=section, source_pdf_text=True))
+        return NativeDimensionInkSelection(
+            segments, tuple(ref for refs in item.dimension_label_refs for ref in refs),
+            check_measurements(stations, evidence),
+        )
     evidence = []
     for ref in item.object_paths:
         element = texts.get(ref)
@@ -331,14 +357,15 @@ def _group_selections(source, index, modified, size):
     page, = analyze_pdf(source, page_index=index).pages
     sheet = _sheet_transform(page)
     sheet_to_pdf = sheet.inverse()
-    primitives, _ = normalize_page(page, frozenset({"line", "curve", "dimension", "hatch", "text"}), .1)
+    primitives, _ = normalize_page(page, frozenset({"line", "curve", "dimension", "hatch", "text"}), .1,
+                                   geometric_dimensions=True)
     compound_paths = {
         element.object_path for element in page.elements
         if isinstance(element, PathElement)
         and element.style.dash_array == ()
         and sum(segment.kind != "move" for segment in element.segments) > 1
     }
-    lines, objects = {}, {}
+    lines, objects, dimensions = {}, {}, {}
     texts = {element.object_path: element for element in page.elements if isinstance(element, TextElement)}
     frame = detect_frame(page)
     if frame:
@@ -346,6 +373,20 @@ def _group_selections(source, index, modified, size):
         selection = FrameSelection(refs)
         objects.update((ref, selection) for ref in refs)
     for item in primitives:
+        if item.kind == "dimension" and item.dimension_members:
+            selection = _native_dimension_selection(item, texts, sheet)
+            a, *_, b = item.geometry.coords
+            baseline = LineString(tuple(map(sheet_to_pdf.apply, (a, b))))
+            ink = {}
+            for member in item.dimension_members:
+                if member.kind == "line":
+                    segment = LineString(tuple(map(sheet_to_pdf.apply, member.geometry.coords)))
+                    for ref in member.object_paths:
+                        ink.setdefault(ref, []).append(segment)
+            for ref, segments in ink.items():
+                dimensions.setdefault(ref, []).append((selection, segments, baseline, None))
+            objects.update((ref, selection) for ref in selection.text_paths)
+            continue
         if item.kind == "hatch" and item.partial_object_paths:
             points = [point[0] for _, point in item.vector]
             pieces = zip(points[::2], points[1::2])
@@ -378,7 +419,6 @@ def _group_selections(source, index, modified, size):
     for selection in _vector_label_selections(page, sheet):
         if not any(ref in objects for ref in selection.object_paths):
             objects.update((ref, selection) for ref in selection.object_paths)
-    dimensions = {}
     for group in drawn_dimensions(page, sheet):
         segments = tuple((sheet_to_pdf.apply(mark.start), sheet_to_pdf.apply(mark.end)) for mark in group.segments)
         selection = DrawnDimensionSelection(segments, group.stations)
@@ -446,7 +486,9 @@ def pick_element(source, index, position, tolerance):
         if nearby and (len(nearby) == 1 or nearby[1][0] - nearby[0][0] > .03
                        or nearby[1][1] - nearby[0][1] > .08):
             _, _, selection, group = nearby[0]
-            return replace(selection, measurement_checks=check_drawn_dimension(group)), layer
+            if group is not None:
+                selection = replace(selection, measurement_checks=check_drawn_dimension(group))
+            return selection, layer
     if path in objects and isinstance(objects[path], VectorLabelSelection):
         return objects[path], layer
     if stroke_limit is not None:

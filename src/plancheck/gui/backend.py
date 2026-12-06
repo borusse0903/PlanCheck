@@ -1,7 +1,7 @@
 """Adapter für PDFium und die PlanCheck-Engine. Aufrufe laufen im Worker."""
 
 from dataclasses import dataclass, replace
-from math import isfinite, sqrt
+from math import ceil, isfinite, sqrt
 import os
 from pathlib import Path
 from shutil import copyfile
@@ -20,7 +20,9 @@ from ..pdf_export import (
 from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
 from ..plan_frame import source_frames
 
-from .picking import DimensionAnnotationSelection, LineSelection, ObjectGroupSelection, highlight_object
+from .picking import (
+    DimensionAnnotationSelection, LineSelection, NativeDimensionInkSelection, ObjectGroupSelection, highlight_object,
+)
 
 PREVIEW_PIXEL_BUDGET = 3_200_000
 
@@ -65,57 +67,93 @@ def render_region(path, index, size, region, scale, *, grayscale=False, selected
     scale = min(scale, sqrt(PREVIEW_PIXEL_BUDGET / (width * height)), 16)
     crop = (x, size.height - y - height, size.width - x - width, y)
     crop = tuple(max(0.0, value) for value in crop)
+    return _render_regions(path, index, (crop,), scale, grayscale, selected)[0]
+
+
+def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=None):
+    """Render pixel-aligned boxes from a shared full-page raster grid."""
+    width, height = ceil(size.width * scale), ceil(size.height * scale)
+    # PDFium rounds crop margins up. Subtract a fraction of a pixel to
+    # keep exact integer-grid margins stable through points conversion.
+    def crop(box):
+        x0, y0, x1, y1 = box
+        return tuple(max(0., margin-.25)/scale for margin in (x0, height-y1, width-x1, y0))
+
+    left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    if len(boxes) > 1 and (right-left)*(bottom-top) <= PREVIEW_PIXEL_BUDGET:
+        image, = _render_regions(path, index, (crop((left, top, right, bottom)),), scale, grayscale, selected)
+        return tuple(image.copy(x0-left, y0-top, x1-x0, y1-y0) for x0,y0,x1,y1 in boxes)
+    return _render_regions(path, index, tuple(map(crop, boxes)), scale, grayscale, selected)
+
+
+
+def _render_regions(path, index, crops, scale, grayscale, selected):
     with _pdfium_lock, pypdfium2.PdfDocument(path) as document:
         page = document[index]
         try:
-            line = selected if isinstance(selected, LineSelection) else None
-            quad = None
-            if isinstance(selected, DimensionAnnotationSelection):
-                quad = selected.quad
-            elif isinstance(selected, ObjectGroupSelection):
-                for ref in selected.object_paths:
-                    highlight_object(page, ref)
-            elif selected and line is None:
-                quad = highlight_object(page, selected)
-            bitmap = page.render(scale=scale, crop=crop)
-            try:
-                pixels = bitmap.to_pil()
-                if grayscale and (not selected or line is not None):
-                    pixels = pixels.convert("L")
-                    if line is None:
-                        return QImage(pixels.tobytes(), pixels.width, pixels.height, pixels.width,
-                                      QImage.Format.Format_Grayscale8).copy()
-                pixels = pixels.convert("RGB")
-                image = QImage(
-                    pixels.tobytes(), pixels.width, pixels.height, pixels.width * 3,
-                    QImage.Format.Format_RGB888,
-                ).copy()
-                if line is not None:
-                    position = bitmap.get_posconv(page)
-                    painter = QPainter(image)
-                    pen = QPen(QColor("#e60000"), 2)
-                    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                    painter.setPen(pen)
-                    for a, b in line.segments:
-                        start, end = QPointF(*position.to_bitmap(*a)), QPointF(*position.to_bitmap(*b))
-                        if start == end:
-                            painter.drawPoint(start)
-                        else:
-                            painter.drawLine(start, end)
-                    painter.end()
-                if quad:
-                    position = bitmap.get_posconv(page)
-                    polygon = QPolygonF([QPointF(*position.to_bitmap(*point)) for point in quad])
-                    painter = QPainter(image)
-                    painter.setPen(QPen(QColor("#e60000"), 2))
-                    painter.setBrush(QColor(230, 0, 0, 55))
-                    painter.drawPolygon(polygon)
-                    painter.end()
-                return image
-            finally:
-                bitmap.close()
+            line, quad = _prepare_preview_marks(page, selected)
+            return tuple(_render_bitmap(page, crop, scale, grayscale, line, quad, selected)
+                         for crop in crops)
         finally:
             page.close()
+
+
+def _prepare_preview_marks(page, selected):
+    line = selected if isinstance(selected, LineSelection) else None
+    quad = None
+    if isinstance(selected, DimensionAnnotationSelection):
+        quad = selected.quad
+    elif isinstance(selected, NativeDimensionInkSelection):
+        for ref in selected.text_paths:
+            highlight_object(page, ref)
+    elif isinstance(selected, ObjectGroupSelection):
+        for ref in selected.object_paths:
+            highlight_object(page, ref)
+    elif selected and line is None:
+        quad = highlight_object(page, selected)
+    return line, quad
+
+
+def _render_bitmap(page, crop, scale, grayscale, line, quad, selected):
+    bitmap = page.render(scale=scale, crop=crop)
+    try:
+        pixels = bitmap.to_pil()
+        if grayscale and (not selected or (line is not None
+                                            and not isinstance(line, NativeDimensionInkSelection))):
+            pixels = pixels.convert("L")
+            if line is None:
+                return QImage(pixels.tobytes(), pixels.width, pixels.height, pixels.width,
+                              QImage.Format.Format_Grayscale8).copy()
+        pixels = pixels.convert("RGB")
+        image = QImage(
+            pixels.tobytes(), pixels.width, pixels.height, pixels.width * 3,
+            QImage.Format.Format_RGB888,
+        ).copy()
+        if line is not None:
+            position = bitmap.get_posconv(page)
+            painter = QPainter(image)
+            pen = QPen(QColor("#e60000"), 2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            for a, b in line.segments:
+                start, end = QPointF(*position.to_bitmap(*a)), QPointF(*position.to_bitmap(*b))
+                if start == end:
+                    painter.drawPoint(start)
+                else:
+                    painter.drawLine(start, end)
+            painter.end()
+        if quad:
+            position = bitmap.get_posconv(page)
+            polygon = QPolygonF([QPointF(*position.to_bitmap(*point)) for point in quad])
+            painter = QPainter(image)
+            painter.setPen(QPen(QColor("#e60000"), 2))
+            painter.setBrush(QColor(230, 0, 0, 55))
+            painter.drawPolygon(polygon)
+            painter.end()
+        return image
+    finally:
+        bitmap.close()
 
 
 @dataclass(frozen=True)

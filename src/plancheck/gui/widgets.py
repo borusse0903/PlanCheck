@@ -1,11 +1,12 @@
 """Bausteine der PlanCheck-Fensteransichten."""
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
     QHBoxLayout, QLabel, QLineEdit,
-    QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionFrame, QToolButton, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionFrame, QStyleOptionToolButton,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import theme
@@ -33,7 +34,7 @@ class StartButton(QToolButton):
         self.opacity_effect.setOpacity(1.0)
         self.setGraphicsEffect(self.opacity_effect)
         self.fade = QPropertyAnimation(self.opacity_effect, b"opacity", self)
-        self.fade.setDuration(theme.START_BUTTON_HOVER_DURATION_MS)
+        self.fade.setDuration(theme.HOVER_DURATION_MS)
         self.fade.setEasingCurve(QEasingCurve.Type.InOutSine)
 
     def enterEvent(self, event):
@@ -51,6 +52,48 @@ class StartButton(QToolButton):
         self.fade.start()
 
 
+class HoverButton(QToolButton):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.hover = QVariantAnimation(self)
+        self.hover.setDuration(theme.HOVER_DURATION_MS)
+        self.hover.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self.hover.setStartValue(0.)
+        self.hover.setEndValue(0.)
+        self.hover.valueChanged.connect(self.update)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._hover_to(1.)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._hover_to(0.)
+
+    def _hover_to(self, end):
+        current = self.hover.currentValue()
+        self.hover.stop()
+        self.hover.setStartValue(current)
+        self.hover.setEndValue(end)
+        self.hover.start()
+
+    def paintEvent(self, event):
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        amount = self.hover.currentValue() if self.isEnabled() else 0.
+        painter = QPainter(self)
+        style = self.style()
+        control = QStyle.ComplexControl.CC_ToolButton
+        if amount < 1:
+            option.state &= ~QStyle.StateFlag.State_MouseOver
+            style.drawComplexControl(control, option, painter, self)
+        if amount > 0:
+            painter.setOpacity(amount)
+            option.state |= QStyle.StateFlag.State_MouseOver
+            style.drawComplexControl(control, option, painter, self)
+        painter.end()
+
+
 class TitleBar(QFrame):
     def __init__(self, window):
         super().__init__(objectName="titleBar")
@@ -60,7 +103,7 @@ class TitleBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.10</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.11</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -138,7 +181,7 @@ class FileField(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
         column.addWidget(tag(title, "caption"))
-        panel = self.panel = QToolButton(objectName=identifier)
+        panel = self.panel = HoverButton(objectName=identifier)
         panel.setProperty("role", "fileField")
         panel.setAccessibleName(f"{title} öffnen")
         panel.setToolTip(panel.accessibleName())
@@ -285,9 +328,18 @@ def swatch(color, size=22):
 
 
 class Dropdown(QComboBox):
-    def __init__(self, **kwargs):
+    def __init__(self, *, open_upward=False, **kwargs):
         super().__init__(**kwargs)
+        self.open_upward = open_upward
         self.setItemDelegate(QStyledItemDelegate(self))
+
+    def showPopup(self):
+        super().showPopup()
+        if self.open_upward:
+            popup = self.view().window()
+            if popup.isVisible():
+                top = self.mapToGlobal(QPoint()).y() - popup.height()
+                popup.move(popup.x(), max(top, self.screen().availableGeometry().top()))
 
     def paintEvent(self, event):
         super().paintEvent(event)
