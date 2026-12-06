@@ -23,6 +23,7 @@ class ComparisonOptions:
     tolerance_mm: float = 1.0
     max_move_mm: float = 10.0
     exclude: frozenset[Kind] = frozenset({"hatch", "dimension"})
+    experimental_dimensions: bool = False
 
     def __post_init__(self):
         if not isfinite(self.tolerance_mm) or self.tolerance_mm <= 0:
@@ -650,6 +651,8 @@ class _Matcher:
         self.remaining_after.difference_update(frozen_after)
 
     def compare(self):
+        if self.options.experimental_dimensions:
+            self._match_dimensions()
         self._apply_stage("unchanged")
         self._match_hatch_extents()
         self._match_line_ends()
@@ -659,6 +662,33 @@ class _Matcher:
         self.changes.extend(Change("removed", i) for i in sorted(self.remaining_before))
         self.changes.extend(Change("added", after_id=j) for j in sorted(self.remaining_after))
         return self._coincident_ink()
+
+    def _match_dimensions(self):
+        from .dimension_compare import dimension_delta, dimension_pairs
+
+        before = {i: item.primitive for i, item in enumerate(self.before) if item.primitive.kind == "dimension"}
+        after = {i: item.primitive for i, item in enumerate(self.after) if item.primitive.kind == "dimension"}
+        tolerance = min(self.options.tolerance_mm, .1)
+        move_limit = max(self.options.max_move_mm, tolerance)
+        for i, j, stations in dimension_pairs(before, after, tolerance, move_limit):
+            old, new = before[i], after[j]
+            if len(stations[0]) != len(stations[1]) and not (old.dimension_ticks and new.dimension_ticks):
+                continue
+            previous, revised = dimension_delta(old, new, stations, tolerance)
+            category = "unchanged"
+            if previous or revised:
+                same_stations = (len(stations[0]) == len(stations[1])
+                                 and all(abs(a-b) <= tolerance for a, b in zip(*stations)))
+                category = "properties_changed" if same_stations else "geometry_changed"
+            if (category == "unchanged" and old.properties.get("annotation_contents")
+                    != new.properties.get("annotation_contents")):
+                # /Contents does not locate the caption within a custom appearance stream.
+                self.changes.append(Change("uncertain", i, reason="dimension_annotation_caption_unlocated",
+                                           candidate_after_ids=(j,)))
+            else:
+                self.changes.append(Change(category, i, j, before_region_wkt=previous, after_region_wkt=revised))
+            self.remaining_before.remove(i)
+            self.remaining_after.remove(j)
 
     def _coincident_ink(self):
         """Suppress redundant marks on fully coincident, opaque straight strokes."""
@@ -857,6 +887,7 @@ def _compare_page(before, after, options):
     normalization_tolerance = min(options.tolerance_mm, 0.1)
     left, left_warnings = normalize_page(
         before, kinds, normalization_tolerance, ignore_colors=True, join_across_layers=True,
+        experimental_dimensions=options.experimental_dimensions,
     ) if before else ([], [])
     if before is not None and before is after:
         left_refs = _references(left)
@@ -865,6 +896,7 @@ def _compare_page(before, after, options):
     else:
         right, right_warnings = normalize_page(
             after, kinds, normalization_tolerance, ignore_colors=True, join_across_layers=True,
+            experimental_dimensions=options.experimental_dimensions,
         ) if after else ([], [])
         left, right = (
             corroborate_patterns(left, right, options.tolerance_mm, options.max_move_mm),

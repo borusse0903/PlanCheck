@@ -29,6 +29,8 @@ def main() -> int:
         parser.add_argument("--exclude", choices=KINDS, action="append", default=[], help="Typ vom Vergleich ausschließen, wiederholbar")
         parser.add_argument("--compare-hatches", action="store_true", help="Schraffuren vergleichen")
         parser.add_argument("--compare-dimensions", action="store_true", help="Bemaßungen vergleichen")
+        parser.add_argument("--experimental-dimensions", action="store_true",
+                            help="Experimentelle Maßkettenerkennung und abschnittsgenaue Markierung")
         if exporting:
             parser.add_argument("--new-color", default=DEFAULT_NEW_COLOR, help="Farbe der neuen Darstellung als #RRGGBB")
             parser.add_argument("--old-color", default=DEFAULT_OLD_COLOR, help="Farbe der alten Darstellung als #RRGGBB")
@@ -48,7 +50,8 @@ def main() -> int:
                 excluded |= {"hatch"}
             if not args.compare_dimensions:
                 excluded |= {"dimension"}
-            options = ComparisonOptions(args.tolerance_mm, args.max_move_mm, excluded)
+            options = ComparisonOptions(args.tolerance_mm, args.max_move_mm, excluded,
+                                        experimental_dimensions=args.experimental_dimensions)
             if exporting:
                 export_options = PdfExportOptions(
                     args.new_color, args.old_color, args.plan_colors, frozenset(args.hide_excluded),

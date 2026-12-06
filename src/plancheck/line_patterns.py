@@ -9,7 +9,7 @@ from shapely.geometry import LineString, box
 from shapely.strtree import STRtree
 
 # Finer than the sheet tolerance so that short dots and lapses stay distinguishable.
-_PATTERN_TOLERANCE = 0.04
+_PATTERN_TOLERANCE = 0.045
 
 
 def _canonical(ink, gaps):
@@ -62,10 +62,10 @@ def _runs(spans):
     if len(spans) < 4:
         return
     gaps = [b[0] - a[1] for a, b in zip(spans, spans[1:])]
-    common = Counter(round(gap / .02) for gap in gaps if gap > .07)
+    common = Counter(round(gap / _PATTERN_TOLERANCE) for gap in gaps if gap > .07)
     if not common:
         return
-    typical = [key * .02 for key, count in common.items() if count >= max(2, len(gaps) * .20)]
+    typical = [key * _PATTERN_TOLERANCE for key, count in common.items() if count >= max(2, len(gaps) * .20)]
     if not typical:
         return
     limit = max(typical) + _PATTERN_TOLERANCE
@@ -149,6 +149,16 @@ def _fit_runs(spans):
         if pairs is not None:
             yield run, pairs
             continue
+        # Section lines may have a longer terminal stroke around the
+        # section marker. Keep it separate from the verified alternating run.
+        if len(run) >= 8:
+            for interior in (run[1:], run[:-1], run[1:-1]):
+                pairs = _fit(interior)
+                if pairs is not None and len(pairs) == 2:
+                    yield interior, pairs
+                    break
+            if pairs is not None and len(pairs) == 2:
+                continue
         for uniform in _uniform_runs(run):
             pairs = _fit(uniform)
             if pairs is not None:

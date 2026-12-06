@@ -12,6 +12,7 @@ from .backend import render_region
 
 class Canvas(QWidget):
     changed = Signal()
+    page_changed = Signal()
     failed = Signal(str)
     picked = Signal(object, float)
 
@@ -40,6 +41,7 @@ class Canvas(QWidget):
     def set_document(self, path, sizes=(), preserve=False, *, grayscale=False):
         self.path = path
         self.selected = None
+        self.setToolTip("")
         self.grayscale = grayscale
         self.sizes = sizes
         self.index = min(self.index, len(sizes) - 1) if sizes and preserve else 0
@@ -50,6 +52,13 @@ class Canvas(QWidget):
 
     def select_object(self, object_path):
         self.selected = object_path
+        checks = getattr(object_path, "measurement_checks", ())
+        notes = [f"OCR {check.evidence.original or 'ohne Wert'} · plausible Lesart {check.reading}"
+                 for check in checks if check.status == "alternative"]
+        unclear = sum(check.status not in {"confirmed", "alternative"} for check in checks)
+        if unclear:
+            notes.append(f"Maßwerte mit offener Prüfung ({unclear})")
+        self.setToolTip("\n".join(notes))
         self.invalidate()
 
     def invalidate(self, clear=False):
@@ -138,9 +147,12 @@ class Canvas(QWidget):
         self.index = new_index
         if new_index != old:
             self.selected = None
+            self.setToolTip("")
         self.zoom = max(.35, min(16, zoom))
         self.center = QPointF(max(0, min(1, center.x())), max(0, min(1, center.y())))
         self.invalidate(clear=new_index != old)
+        if new_index != old:
+            self.page_changed.emit()
         if notify:
             self.changed.emit()
 

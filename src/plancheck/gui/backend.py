@@ -20,7 +20,7 @@ from ..pdf_export import (
 from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
 from ..plan_frame import source_frames
 
-from .picking import ObjectGroupSelection, LineSelection, highlight_object
+from .picking import DimensionAnnotationSelection, LineSelection, ObjectGroupSelection, highlight_object
 
 PREVIEW_PIXEL_BUDGET = 3_200_000
 
@@ -70,7 +70,9 @@ def render_region(path, index, size, region, scale, *, grayscale=False, selected
         try:
             line = selected if isinstance(selected, LineSelection) else None
             quad = None
-            if isinstance(selected, ObjectGroupSelection):
+            if isinstance(selected, DimensionAnnotationSelection):
+                quad = selected.quad
+            elif isinstance(selected, ObjectGroupSelection):
                 for ref in selected.object_paths:
                     highlight_object(page, ref)
             elif selected and line is None:
@@ -125,7 +127,8 @@ class Preferences:
     old_color: str = DEFAULT_OLD_COLOR
 
     def comparison(self):
-        return ComparisonOptions(exclude=self.excluded)
+        return ComparisonOptions(exclude=self.excluded,
+                                 experimental_dimensions=os.getenv("PLANCHECK_EXPERIMENTAL_DIMENSIONS") == "1")
 
     def export(self):
         return PdfExportOptions(self.new_color, self.old_color, self.plan_mode, self.hidden)

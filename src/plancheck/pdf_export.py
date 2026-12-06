@@ -244,8 +244,8 @@ def _change_layer(pdf, old):
     return layer
 
 
-def _append_overlay(pdf, page, page_model, index, marks, hatch_regions, old_assets, new_assets, options, warnings, layers):
-    if not marks and not hatch_regions:
+def _append_overlay(pdf, page, page_model, index, marks, mark_regions, old_assets, new_assets, options, warnings, layers):
+    if not marks and not mark_regions:
         return
     old_color, new_color = _color(options.old_color), _color(options.new_color)
     resources = pikepdf.Dictionary(
@@ -297,9 +297,10 @@ def _append_overlay(pdf, page, page_model, index, marks, hatch_regions, old_asse
                 paint(old, ["q", *clip, "/PCTint gs", _command("cm", *_basis(item.quad)), f"{name} Do", "Q"])
 
     # Paint filled highlights first and every outline later, including old outlines.
-    for old, geometry in hatch_regions:
+    for old, geometry, translucent in mark_regions:
         color = old_color if old else new_color
-        paint(old, ["q", _command("rg", *color), "/PCTint gs", *_region_path(geometry), "f*", "Q"])
+        tint = ["/PCTint gs"] if translucent else []
+        paint(old, ["q", _command("rg", *color), *tint, *_region_path(geometry), "f*", "Q"])
     for old, item, _, _, clip in prepared:
         if item.kind == "area":
             color = old_color if old else new_color
@@ -370,7 +371,7 @@ def export_pdf_result(
         if collect_comparisons:
             comparisons.append(report)
         old_marks, new_marks = [], []
-        hatch_regions = []
+        mark_regions = []
         for change in report.changes:
             if change.category == "uncertain":
                 uncertain += 1
@@ -379,7 +380,8 @@ def export_pdf_result(
                 continue
             old = old_primitives[change.before_id] if change.category in _OLD else None
             new = new_primitives[change.after_id] if change.category in _NEW else None
-            if (old or new).kind == "hatch":
+            is_hatch = (old or new).kind == "hatch"
+            if is_hatch or change.before_region_wkt is not None or change.after_region_wkt is not None:
                 regions = []
                 for is_old, item, region, show in (
                     (True, old, change.before_region_wkt, options.show_old_marks),
@@ -387,9 +389,9 @@ def export_pdf_result(
                 ):
                     if item is not None and region != "" and show:
                         geometry = item.comparison_geometry if region is None else from_wkt(region)
-                        regions.append((is_old, geometry))
+                        regions.append((is_old, geometry, is_hatch))
                 marked += bool(regions)
-                hatch_regions.extend(regions)
+                mark_regions.extend(regions)
                 continue
             show_old = old is not None and change.before_sections_mm != () and options.show_old_marks
             show_new = new is not None and change.after_sections_mm != () and options.show_new_marks
@@ -405,7 +407,7 @@ def export_pdf_result(
                 new_requests.setdefault(index, set()).update(new.object_paths)
         warnings.extend(f"Seite {index + 1}, Alt: {value}" for value in report.before_warnings)
         warnings.extend(f"Seite {index + 1}, Neu: {value}" for value in report.after_warnings)
-        jobs.append((new_page or old_page, old_marks + new_marks, hatch_regions))
+        jobs.append((new_page or old_page, old_marks + new_marks, mark_regions))
 
     old_assets = read_assets(before, old_document, old_requests, image_requests, warnings)
     new_assets = read_assets(after, new_document, new_requests, {}, warnings)
@@ -435,7 +437,7 @@ def export_pdf_result(
         if new_count != len(new_document.pages):
             raise ValueError("Die Ausgabegrundlage hat eine andere Seitenanzahl als Plan B.")
         change_layers = {}
-        for index, (model, marks, hatch_regions) in enumerate(jobs):
+        for index, (model, marks, mark_regions) in enumerate(jobs):
             if index < new_count:
                 page = output.pages[index]
                 editor.rewrite_page(page, paints.get(index))
@@ -448,7 +450,7 @@ def export_pdf_result(
             else:
                 page = _blank_from_old(output, old_pdf.pages[index])
                 frame = old_frame(index)
-            _append_overlay(output, page, model, index, marks, hatch_regions, old_assets, new_assets,
+            _append_overlay(output, page, model, index, marks, mark_regions, old_assets, new_assets,
                             options, warnings, change_layers)
             if frame:
                 append_frame(output, page, frame, options.plan_mode)

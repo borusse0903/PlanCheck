@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "plancheck"
-version = "0.9"
+version = "0.10"
 description = "Analyse von technischen Vektor-PDFs"
 readme = "README.md"
 requires-python = ">=3.11"

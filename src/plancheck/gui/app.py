@@ -20,7 +20,7 @@ from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..extract import UNRESOLVED_LAYER_VISIBILITY
 from ..pdf_layers import write_layer_preview
 from .jobs import Jobs
-from .picking import FrameSelection, pick_element
+from .picking import FrameSelection, pick_element, prepare_selection
 from .preview import Preview
 from .resize_edges import make_resize_edges, position_resize_edges
 from .settings import SettingsDialog, load_preferences, store_preferences
@@ -40,7 +40,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.9")
+        self.setWindowTitle("PlanCheck 0.10")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -56,6 +56,7 @@ class Window(QMainWindow):
         self.highlighted_layers = set()
         self.element_selection = None
         self.pick_revision = 0
+        self.selection_preparing = {}
         self.layer_preview_revision = [0, 0]
         self.layer_preview_sequence = 0
         self.path_revisions = [0, 0]
@@ -160,6 +161,7 @@ class Window(QMainWindow):
             preview.canvas.setObjectName(f"preview{'A' if index == 0 else 'B'}")
             preview.canvas.changed.connect(partial(self._sync_view, index))
             preview.canvas.changed.connect(self._clear_stale_element_selection)
+            preview.canvas.page_changed.connect(partial(self._prepare_plan_selection, index))
             preview.canvas.picked.connect(partial(self._pick_plan_element, index))
             preview.canvas.failed.connect(self._preview_error)
             preview_row.addWidget(preview, 1)
@@ -212,6 +214,7 @@ class Window(QMainWindow):
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         menu = QMenu(button, objectName="startMenu")
         menu.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        menu.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
         menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         new = menu.addAction("Neuer Vergleich", self._new_comparison)
         settings = menu.addAction("Einstellungen", self.configure)
@@ -226,7 +229,7 @@ class Window(QMainWindow):
             # Qt sizes both vertical menu margins from the top padding.
             height = menu.sizeHint().height() + theme.LAYER_RULE_HEIGHT
             menu.setMinimumHeight(height)
-            top = self.height() - theme.FOOTER_HEIGHT - height
+            top = self.height() - theme.FOOTER_HEIGHT - height + 1
             anchor = self.mapToGlobal(QPoint(8, top))
             menu.popup(anchor)
             menu.move(anchor)
@@ -259,7 +262,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.9\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.10\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -281,7 +284,7 @@ class Window(QMainWindow):
         group = QButtonGroup(self)
         group.setExclusive(True)
         for symbol, label in (("pointer", "Zeiger"), ("hand", "Plan verschieben")):
-            button = shadow(theme.button(symbol, role="mode", size=25, tip=label))
+            button = shadow(theme.button(symbol, role="viewTool", size=25, tip=label))
             button.setObjectName(f"mode_{symbol}")
             button.setFixedSize(theme.FOOTER_TOOL_SIZE, theme.FOOTER_TOOL_SIZE)
             button.setCheckable(True)
@@ -411,7 +414,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.9", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.10", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -473,6 +476,8 @@ class Window(QMainWindow):
                     layer.filter_key in self.highlighted_layers for layer in info.layers
                 ):
                     self._refresh_layer_preview(index)
+                else:
+                    self._prepare_plan_selection(index)
                 if self.sync.isChecked() and self.plans[1 - index] is not None:
                     self._sync_view(1 - index)
                 self._set_status("")
@@ -612,15 +617,38 @@ class Window(QMainWindow):
             self.element_selection = None
             self._update_layer_rows()
 
+    def _prepare_plan_selection(self, index):
+        canvas = self.previews[index].canvas
+        if self.closing or self.highlighted_layers or canvas.path is None or not canvas.sizes:
+            return
+        key = (canvas.path, canvas.index)
+        if key in self.selection_preparing:
+            return
+        self.selection_preparing[key] = None
+
+        def ready(_value, _error):
+            # An optional preload must not show an error for an unclicked plan.
+            # The normal picking job handles errors if there is a pending click.
+            pending = self.selection_preparing.pop(key)
+            if pending is not None:
+                pending()
+
+        self.jobs.start(partial(prepare_selection, *key), ready, priority=-1)
+
     def _pick_plan_element(self, index, point, tolerance):
         self.pick_revision += 1
         revision = self.pick_revision
+        path_revision = self.path_revisions[index]
         canvas = self.previews[index].canvas
         source, page = canvas.path, canvas.index
 
+        def current():
+            return (not self.closing and revision == self.pick_revision
+                    and path_revision == self.path_revisions[index] and not canvas.hand
+                    and (canvas.path, canvas.index) == (source, page))
+
         def ready(hit, error):
-            if (revision != self.pick_revision or canvas.hand or
-                    (canvas.path, canvas.index) != (source, page)):
+            if not current():
                 return
             if error is not None:
                 self._error("Planelement konnte nicht ausgewählt werden.", error)
@@ -651,7 +679,15 @@ class Window(QMainWindow):
                 elif plan is not None and any(layer.filter_key in previous for layer in plan.layers):
                     self._refresh_layer_preview(plan_index)
         elif source is not None:
-            self.jobs.start(partial(pick_element, source, page, point, tolerance), ready, priority=1)
+            def start_pick():
+                if current():
+                    self.jobs.start(partial(pick_element, source, page, point, tolerance), ready, priority=1)
+
+            key = (source, page)
+            if key in self.selection_preparing:
+                self.selection_preparing[key] = start_pick
+            else:
+                start_pick()
 
     def _toggle_layer_highlight(self, key):
         self.pick_revision += 1
@@ -731,6 +767,7 @@ class Window(QMainWindow):
         grayscale = mode in ("black", "grayscale") and not highlighted
         if not info.has_frame and not visibility and not highlighted and mode == "original":
             canvas.set_document(source, info.sizes, preserve=True)
+            self._prepare_plan_selection(index)
             if on_ready is not None:
                 on_ready()
             return
@@ -747,10 +784,12 @@ class Window(QMainWindow):
                 else:
                     self.layer_visibility[index].clear()
                     canvas.set_document(source, info.sizes, preserve=True, grayscale=grayscale)
+                    self._prepare_plan_selection(index)
                     self._update_layer_rows()
                 self._error("Planvorschau konnte nicht aktualisiert werden.", error)
                 return
             canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale)
+            self._prepare_plan_selection(index)
             if on_ready is not None:
                 on_ready()
 
@@ -1031,22 +1070,55 @@ class Window(QMainWindow):
         self._update_actions()
         self._set_status("")
 
+    def _dropped_pdfs(self, event):
+        if self.comparing or self.closing or self.stack.currentIndex():
+            return []
+        return [url.toLocalFile() for url in event.mimeData().urls()
+                if url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")]
+
+    def _drop_field(self, event):
+        position = self.mapToGlobal(event.position().toPoint())
+        return next((index for index, field in enumerate(self.fields)
+                     if field.panel.rect().contains(field.panel.mapFromGlobal(position))), None)
+
+    def _highlight_drop_field(self, target):
+        for index, field in enumerate(self.fields):
+            panel = field.panel
+            highlighted = index == target
+            if bool(panel.property("dropTarget")) != highlighted:
+                panel.setProperty("dropTarget", highlighted)
+                panel.style().unpolish(panel)
+                panel.style().polish(panel)
+                panel.update()
+
     def dragEnterEvent(self, event):
-        if not self.comparing and not self.stack.currentIndex() and any(
-            url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")
-            for url in event.mimeData().urls()
-        ):
+        self.dragMoveEvent(event)
+
+    def dragMoveEvent(self, event):
+        pdfs = self._dropped_pdfs(event)
+        self._highlight_drop_field(self._drop_field(event) if len(pdfs) == 1 else None)
+        if pdfs:
             event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._highlight_drop_field(None)
 
     def dropEvent(self, event):
-        previews = [url.toLocalFile() for url in event.mimeData().urls()
-                    if url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")]
-        if len(previews) > 1:
-            self.set_file(0, previews[0])
-            self.set_file(1, previews[1])
-        elif previews:
-            index = int(bool(self.paths[0]) and not self.paths[1])
-            self.set_file(index, previews[0])
+        self._highlight_drop_field(None)
+        pdfs = self._dropped_pdfs(event)
+        if not pdfs:
+            event.ignore()
+            return
+        if len(pdfs) > 1:
+            self.set_file(0, pdfs[0])
+            self.set_file(1, pdfs[1])
+        else:
+            index = self._drop_field(event)
+            if index is None:
+                index = int(bool(self.paths[0]) and not self.paths[1])
+            self.set_file(index, pdfs[0])
         event.acceptProposedAction()
 
     def showEvent(self, event):
@@ -1107,7 +1179,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.9")
+    app.setApplicationVersion("0.10")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

@@ -37,7 +37,7 @@ def _measurements(runs, stations, items, texts, across):
         groups.append([run])
     if len(groups) != len(stations) - 1:
         return None
-    labels, members = [], set()
+    labels, members = [], []
     for group, left, right in zip(groups, stations, stations[1:]):
         center = (group[0][0] + group[-1][1]) / 2
         if not left[0] - 8 <= center <= right[0] + 8:
@@ -47,11 +47,11 @@ def _measurements(runs, stations, items, texts, across):
         if not _NUMBER.fullmatch(label):
             return None
         labels.append(label.replace(",", "."))
-        members.update(part[3] for part in group)
+        members.append(tuple(part[3] for part in group))
     return labels, members
 
 
-def dimension_groups(items):
+def dimension_groups(items, *, include_label_members=False):
     """Yield groups of indices, ordered stations and their labels in sheet coordinates."""
     lines = {}
     texts = {}
@@ -129,18 +129,26 @@ def dimension_groups(items):
                 )
         members = {i}
         labels = []
+        label_members = []
         for _, runs in sorted(rows.items()):
             row = _measurements(runs, stations, items, texts, across)
             if row is not None:
                 values, refs = row
                 labels.extend(values)
-                members.update(refs)
+                label_members.extend(refs)
+                members.update(j for group in refs for j in group)
         if labels:
             members.update(j for _, tick, support in stations for j in (tick, support))
             points = tuple((y, pt) if along else (pt, y) for pt, _, _ in stations)
             # A compound PDF path can only be highlighted or removed as a whole.
             claimed_refs = Counter(ref for j in members for ref in items[j].object_paths)
             if all(references[ref] == count for ref, count in claimed_refs.items()):
-                claims.append((members, points, tuple(labels)))
-    ownership = Counter(i for members, _, _ in claims for i in members)
-    yield from (group for group in claims if all(ownership[i] == 1 for i in group[0]))
+                claims.append((members, points, tuple(labels), label_members,
+                               tuple(tick for _, tick, _ in stations),
+                               {support for _, _, support in stations}))
+    ownership = Counter(i for members, *_ in claims for i in members)
+    support_ownership = Counter(i for *_, supports in claims for i in supports)
+    for group in claims:
+        if all(ownership[i] == 1 or (include_label_members and ownership[i] == support_ownership[i])
+               for i in group[0]):
+            yield group[:-1] if include_label_members else group[:3]

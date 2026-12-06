@@ -13,7 +13,7 @@ import pypdfium2 as pdfium
 from pypdfium2 import raw
 
 from .model import (
-    Affine, Color, Document, ImageElement, Page, PathElement, Segment, Style,
+    Affine, Color, DimensionAnnotation, Document, ImageElement, Page, PathElement, Segment, Style,
     TextElement, bounds_of,
 )
 
@@ -255,6 +255,33 @@ def _walk(
             warnings.append(f"{path}: {error}")
 
 
+def _read_dimension_annotations(page):
+    annotations = page.obj.get("/Annots")
+    if not isinstance(annotations, pikepdf.Array):
+        return
+    for annotation in annotations:
+        if (not isinstance(annotation, pikepdf.Dictionary)
+                or annotation.get("/Subtype") != pikepdf.Name.Line
+                or annotation.get("/IT") != pikepdf.Name.LineDimension):
+            continue
+        flags = annotation.get("/F", 0)
+        if not isinstance(flags, int) or flags & (
+            raw.FPDF_ANNOT_FLAG_INVISIBLE | raw.FPDF_ANNOT_FLAG_HIDDEN | raw.FPDF_ANNOT_FLAG_NOVIEW
+        ) or "/OC" in annotation:
+            continue
+        line = annotation.get("/L")
+        if not isinstance(line, pikepdf.Array) or len(line) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = map(float, line)
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if all(map(isfinite, (x0, y0, x1, y1))) and (x0, y0) != (x1, y1):
+            contents = annotation.get("/Contents")
+            yield DimensionAnnotation(((x0, y0), (x1, y1)),
+                                      str(contents) if isinstance(contents, pikepdf.String) else "")
+
+
 def analyze_pdf(
     source: str | Path, *, password: str | None = None, max_form_depth: int = 32,
     image_digests: bool = False, include_clips: bool = True, page_index: int | None = None,
@@ -292,6 +319,7 @@ def analyze_pdf(
                     model = Page(
                         index + 1, page.get_bbox(), page.get_rotation(), unit,
                         elements, tuple(warnings),
+                        dimension_annotations=tuple(_read_dimension_annotations(structural_page)),
                     )
                     if layers and any(active is False for active in layers.values()):
                         # A frame may have one edge on a layer that is off by default.

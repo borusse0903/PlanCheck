@@ -60,7 +60,7 @@ class TitleBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.9</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.10</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -108,7 +108,6 @@ class FilenameField(QLineEdit):
 
     def set_path(self, path):
         self.filename = (path.stem if path.suffix.lower() == ".pdf" else path.name) if path else ""
-        self.setToolTip(path.name if path else "")
         self._refresh_text()
 
     def _refresh_text(self):
@@ -139,8 +138,14 @@ class FileField(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
         column.addWidget(tag(title, "caption"))
-        panel = self.panel = shadow(QFrame(objectName="fileField"))
+        panel = self.panel = QToolButton(objectName=identifier)
+        panel.setProperty("role", "fileField")
+        panel.setAccessibleName(f"{title} öffnen")
+        panel.setToolTip(panel.accessibleName())
+        panel.setCursor(Qt.CursorShape.PointingHandCursor)
+        panel.clicked.connect(self.browse)
         panel.setFixedHeight(theme.PDF_FIELD_HEIGHT)
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         row = QHBoxLayout(panel)
         row.setContentsMargins(12, 0, 7, 0)
         symbol = QLabel()
@@ -148,17 +153,20 @@ class FileField(QWidget):
         row.addWidget(symbol)
         self.text = FilenameField()
         self.text.setPlaceholderText("PDF-Datei auswählen")
-        self.text.setAccessibleName(title)
+        self.text.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.text.setAcceptDrops(False)
         row.addWidget(self.text, 1)
-        open_file = theme.button("folder", role="plain", size=27, tip=f"{title} öffnen")
-        open_file.setObjectName(identifier)
-        open_file.setFixedSize(43, 40)
-        open_file.clicked.connect(self.browse)
-        row.addWidget(open_file)
+        folder = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        folder.setPixmap(theme.icon("folder", size=27).pixmap(27, 27))
+        folder.setFixedSize(43, 40)
+        row.addWidget(folder)
+        for child in (symbol, self.text, folder):
+            child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         column.addWidget(panel)
 
     def set_path(self, path):
         self.text.set_path(path)
+        self.panel.setToolTip(path.name if path else self.panel.accessibleName())
 
 
 class SidebarRow(QFrame):
@@ -249,7 +257,7 @@ class Switch(QToolButton):
         p.setPen(Qt.PenStyle.NoPen)
         track = QRectF(self.rect()).adjusted(1, 2, -1, -2)
         cap_radius = track.height() / 2
-        p.setBrush(QColor("#f00600" if self.isChecked() else "#778490"))
+        p.setBrush(QColor(theme.CONTROL_RED if self.isChecked() else "#778490"))
         p.drawRoundedRect(track, cap_radius, cap_radius)
         p.setBrush(QColor("white"))
         radius = cap_radius - 3

@@ -269,6 +269,293 @@ def test_concrete_hatch_selects_both_diagonal_styles_within_one_swatch(app, tmp_
     assert all(60 - 1e-4 <= y <= 65 + 1e-4 for segment in masonry.segments for _, y in segment)
 
 
+def test_picking_infers_a_rotated_motif_from_a_dash_or_dot(app, tmp_path):
+    from plancheck.gui.picking import PatternSelection, pick_element
+    from qa.pattern_pilot import write_case
+
+    source = tmp_path / "rotated-pattern.pdf"
+    point, ink = write_case(source, [(4, 2), (0, 2.4), (1.7, 1.5)], 31, compound=True)
+    dot = ink[4][0]
+    from_dash, _ = pick_element(source, 0, point, .19)
+    from_dot, _ = pick_element(source, 0, (dot[0] / 250, 1 - dot[1] / 250), .19)
+    assert isinstance(from_dash, PatternSelection)
+    assert from_dash == from_dot
+    assert len(from_dash.segments) == 12
+    assert len(set(from_dash.object_paths)) == 1
+
+
+def test_picking_uses_longer_marks_when_short_ones_have_rounded_directions(app, tmp_path):
+    from math import cos, radians, sin
+
+    import pikepdf
+    from plancheck.gui.picking import PatternSelection, pick_element
+
+    path = tmp_path / "rounded-directions.pdf"
+    angle = radians(12)
+    operators = []
+    centers = []
+    for index in range(10):
+        distance = 6 * index
+        x, y = 20 + distance * cos(angle), 30 + distance * sin(angle)
+        centers.append((x, y))
+        length = 1.2 if index % 2 else 4.8
+        direction = angle + radians(.7) if index % 2 else angle
+        dx, dy = length / 2 * cos(direction), length / 2 * sin(direction)
+        operators.append(f"{x-dx:.6f} {y-dy:.6f} m {x+dx:.6f} {y+dy:.6f} l S")
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(120, 100))
+        page.Contents = pdf.make_stream((".25 w 1 J " + " ".join(operators)).encode())
+        pdf.save(path)
+
+    def select(index):
+        x, y = centers[index]
+        return pick_element(path, 0, (x / 120, 1 - y / 100), .12)[0]
+
+    assert isinstance(select(3), PatternSelection)
+    assert select(3) == select(6)
+    assert len(select(3).segments) == 10
+
+
+def test_picking_pattern_keeps_group_across_crossings_and_nearby_text(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import PatternSelection, pick_element
+
+    path = tmp_path / "pattern-and-label.pdf"
+    strokes = " ".join(
+        f"{x} 60 m {x + length} 60 l S"
+        for cycle in range(5)
+        for x, length in ((12 + cycle * 9, 3), (17 + cycle * 9, 1))
+    )
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(
+            F1=pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
+                                  BaseFont=pikepdf.Name.Helvetica)
+        ))
+        page.Contents = pdf.make_stream(
+            f".3 w 1 J {strokes} 34 55 m 34 65 l S "
+            "BT /F1 6 Tf 30 61 Td (A) Tj ET".encode()
+        )
+        pdf.save(path)
+
+    long, _ = pick_element(path, 0, (.135, .4), .12)
+    short, _ = pick_element(path, 0, (.445, .4), .12)
+    crossing, _ = pick_element(path, 0, (.34, .44), .12)
+    text, _ = pick_element(path, 0, (.32, .36), .12)
+    assert isinstance(long, PatternSelection)
+    assert long == short
+    assert len(long.segments) == 10
+    assert crossing == (10,)
+    assert text == (11,)
+
+
+@pytest.mark.parametrize("case", ["continuous bend", "physical joint", "phase change"])
+def test_hatch_continues_across_supported_clip_seams(app, tmp_path, case):
+    from plancheck.gui.picking import LineSelection, pick_element
+    from qa.hatch_boundaries import fixture
+    from qa.hatch_pilot import score
+
+    path = tmp_path / "hatch-seam.pdf"
+    marks = fixture(path, case)
+    selected = []
+    for side in marks:
+        a, b = side[len(side) // 2]
+        x, y = ((u + v) / 2 for u, v in zip(a, b))
+        selection, _ = pick_element(path, 0, (x / 120, 1 - y / 110), .1)
+        assert isinstance(selection, LineSelection)
+        expected = marks[0] + marks[1] if case == "continuous bend" else side
+        assert score(expected, selection.segments) == (len(expected), 0)
+        selected.append(selection)
+    assert (selected[0] == selected[1]) == (case == "continuous bend")
+
+
+def test_picking_native_tiling_hatch_keeps_its_fill_separate(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import ObjectGroupSelection, pick_element
+
+    path = tmp_path / "tiling-hatch.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        cell = pdf.make_stream(b"0 G .5 w 0 0 m 5 5 l S")
+        cell.Type = pikepdf.Name.Pattern
+        cell.PatternType = cell.PaintType = cell.TilingType = 1
+        cell.BBox = pikepdf.Array([0, 0, 5, 5])
+        cell.XStep = cell.YStep = 5
+        cell.Resources = pikepdf.Dictionary()
+        page.Resources = pikepdf.Dictionary(Pattern=pikepdf.Dictionary(P=cell))
+        page.Contents = pdf.make_stream(b"q /Pattern cs /P scn 10 10 30 25 re f Q 60 10 20 25 re f")
+        pdf.save(path)
+
+    first, _ = pick_element(path, 0, (.2, .8), .1)
+    other, _ = pick_element(path, 0, (.3, .7), .1)
+    assert first == other == ObjectGroupSelection(((0,),))
+    assert pick_element(path, 0, (.7, .8), .1) == ((1,), None)
+
+
+def test_picking_hatch_uses_slanted_clip_and_selects_only_visible_ink(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import LineSelection, pick_element
+
+    path = tmp_path / "slanted-clip.pdf"
+    strokes = " ".join(f"5 {y} m 70 {y} l S" for y in range(24, 45, 4))
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(
+            f"q 20 20 m 60 32 l 56 48 l 16 36 l h W n .3 w {strokes} Q "
+            ".3 w 5 64 m 70 64 l S".encode()
+        )
+        pdf.save(path)
+
+    first, _ = pick_element(path, 0, (.26, .76), .1)
+    last, _ = pick_element(path, 0, (.53, .56), .1)
+    assert first == last
+    assert isinstance(first, LineSelection)
+    assert len(first.segments) == 6
+    assert all(16 <= point[0] <= 60 for segment in first.segments for point in segment)
+    assert pick_element(path, 0, (.25, .36), .1) == ((6,), None)
+
+
+def test_picking_compound_hatch_and_quantized_dashes(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import LineSelection, pick_element
+
+    path = tmp_path / "compound-patterns.pdf"
+    hatch = " ".join(
+        f"20 {y} m 30 {y + 10} l" for y in range(10, 43, 3)
+    )
+    dashes = " ".join(
+        f"{x} 80 m {x + 5} 80 l" for x in (10, 17.48, 25.08, 32.56, 40.16, 47.64, 55.24)
+    )
+    section = "5 65 m 15 65 l " + " ".join(
+        f"{x} 65 m {x + length} 65 l"
+        for x, length in ((18, .1), (21.1, 6), (30.1, .1), (33.2, 6),
+                          (42.2, .1), (45.3, 6), (54.3, .1), (57.4, 6))
+    )
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(
+            f"2 w 20 7 m 20 55 l S 30 7 m 30 55 l S "
+            f".6 w {hatch} 60 15 m 69 24 l S {dashes} S {section} S".encode()
+        )
+        pdf.save(path)
+
+    hatch_selection, _ = pick_element(path, 0, (.25, .79), .2)
+    assert isinstance(hatch_selection, LineSelection)
+    assert len(hatch_selection.segments) == 11
+    assert all(20 - 1e-5 <= a[0] <= 30 + 1e-5 and 20 - 1e-5 <= b[0] <= 30 + 1e-5
+               for a, b in hatch_selection.segments)
+    dash_selection, _ = pick_element(path, 0, (.20, .20), .2)
+    assert isinstance(dash_selection, LineSelection)
+    assert len(dash_selection.segments) == 7
+    section_selection, _ = pick_element(path, 0, (.24, .35), .2)
+    assert isinstance(section_selection, LineSelection)
+    assert len(section_selection.segments) == 8
+    terminal, _ = pick_element(path, 0, (.10, .35), .2)
+    assert isinstance(terminal, LineSelection)
+    assert len(terminal.segments) == 1
+
+
+@pytest.mark.parametrize("angle", [0, 27])
+def test_picking_drawn_dimensions_keeps_three_rows_and_a_wall_distinct(app, tmp_path, angle):
+    from math import cos, radians, sin
+
+    import pikepdf
+    from plancheck.gui.picking import DrawnDimensionSelection, pick_element
+
+    path = tmp_path / "stacked-vector-dimensions.pdf"
+    c, s = cos(radians(angle)), sin(radians(angle))
+    tx, ty = 50 - 50*c + 50*s, 50 - 50*s - 50*c
+
+    def position(x, y):
+        return ((c*x - s*y + tx)/100, 1-(s*x + c*y + ty)/100)
+
+    content = [f"{c} {s} {-s} {c} {tx} {ty} cm"]
+    for y in (40, 52, 64):
+        content.append(
+            f"10 {y} m 90 {y} l 10 {y-6} m 10 {y+6} l 90 {y-6} m 90 {y+6} l "
+            f"9 {y-1} m 11 {y+1} l 89 {y-1} m 91 {y+1} l S"
+        )
+        content.extend(f"{x} {y+1} m {x} {y+4} l S" for x in (47, 49, 51))
+    content.append("10 80 m 90 80 l S")
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(" ".join(content).encode())
+        pdf.save(path)
+
+    groups = []
+    for y in (40, 52, 64):
+        baseline, _ = pick_element(path, 0, position(50, y), .1)
+        number, _ = pick_element(path, 0, position(47, y+2), .1)
+        assert isinstance(baseline, DrawnDimensionSelection)
+        assert baseline == number
+        groups.append(baseline)
+    assert len(set(groups)) == 3
+    assert pick_element(path, 0, position(50, 80), .1) == ((12,), None)
+
+    from plancheck.normalize import normalize_page
+
+    page, = analyze_pdf(path).pages
+    records, _ = normalize_page(page, frozenset({"dimension", "line"}), .1, experimental_dimensions=True)
+    assert sum(item.kind == "dimension" for item in records) == 3
+    remaining, _ = normalize_page(page, frozenset({"line"}), .1, experimental_dimensions=True)
+    wall, = remaining
+    assert wall.object_paths == ((12,),)
+
+
+def test_picking_dimension_annotation_on_a_rotated_page(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.backend import PageSize, render_region
+    from plancheck.gui.picking import DimensionAnnotationSelection, pick_element
+
+    path = tmp_path / "dimension-annotation.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.obj.Rotate = 270
+        page.Contents = pdf.make_stream(b"50 10 m 50 90 l S")
+        page.obj.Annots = pikepdf.Array([
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Line, IT=pikepdf.Name.LineDimension,
+                Contents="3,61m", Rect=pikepdf.Array([20, 45, 80, 55]),
+                L=pikepdf.Array([20, 50, 80, 50]), F=flags,
+            )
+            for flags in (4, 36)
+        ])
+        page.obj.Annots[1].Rect = pikepdf.Array([10, 5, 90, 60])
+        pdf.save(path)
+
+    selected, layer = pick_element(path, 0, (.5, .5), .2)
+    assert selected == DimensionAnnotationSelection((20, 45, 80, 55))
+    assert layer is None
+    assert pick_element(path, 0, (.8, .5), .2) == ((0,), None)
+    image = render_region(path, 0, PageSize(100, 100, 1), (0, 0, 100, 100), 4, selected=selected)
+    assert image.pixelColor(45 * 4, 50 * 4).name() == "#e60000"
+
+
+def test_picking_groups_stroked_label_but_leaves_the_adjacent_row_separate(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import ObjectGroupSelection, pick_element
+
+    path = tmp_path / "vector-label.pdf"
+    label = (
+        "10 30 m 10 38 l 13 38 l 14 36 l 13 34 l 10 34 l S "
+        "10 34 m 13 34 l 14 32 l 13 30 l 10 30 l S "
+        "16 30 m 16 38 l S 18 35 m 16 33 l 18 30 l S "
+        "20 30 m 20 38 l S 20 30 m 28 30 l S "
+    )
+    nearby = "10 27 m 21 27 l S"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(f".6 w 1 J {label} {nearby}".encode())
+        pdf.save(path)
+
+    first, _ = pick_element(path, 0, (.10, .64), .2)
+    last, _ = pick_element(path, 0, (.23, .70), .2)
+    assert first == last
+    assert isinstance(first, ObjectGroupSelection)
+    assert first.object_paths == tuple((idx,) for idx in range(6))
+    assert pick_element(path, 0, (.14, .73), .2) == ((6,), None)
+
+
 def test_picking_round_dot_selects_framed_hatch(app, tmp_path):
     import pikepdf
     from plancheck.gui.picking import ObjectGroupSelection, pick_element
@@ -363,13 +650,78 @@ def test_result_list_focuses_only_extended_line_end(app, window, tmp_path):
     assert window.old_count.text() == "Entfallen (0)"
 
 
+def test_result_list_focuses_only_extended_dimension_end(app, window, tmp_path, monkeypatch):
+    import pikepdf
+
+    monkeypatch.setenv("PLANCHECK_EXPERIMENTAL_DIMENSIONS", "1")
+    window.prefs = type(window.prefs)(excluded=frozenset())
+    for index, end in enumerate((80, 92)):
+        path = tmp_path / f"dimension-{index}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(160, 120))
+            page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(
+                F1=pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
+                                      BaseFont=pikepdf.Name.Helvetica),
+            ))
+            page.Contents = pdf.make_stream(f"""
+                20 60 m {end} 60 l S
+                20 50 m 20 64 l S 18 58 m 22 62 l S
+                {end} 50 m {end} 64 l S {end-2} 58 m {end+2} 62 l S
+                BT /F1 8 Tf 42 62 Td (3,60) Tj ET
+            """.encode())
+            pdf.save(path)
+        window.set_file(index, path)
+
+    wait(app, lambda: all(window.plans))
+    window.start_comparison()
+    wait(app, lambda: window.stack.currentIndex() == 1)
+    (kind, page, bounds, _), = window.mark_items
+    assert (kind, page) == ("new", 0)
+    assert bounds[0] == pytest.approx(80 * 25.4 / 72)
+    assert bounds[2] == pytest.approx(92 * 25.4 / 72)
+
+
+def test_drop_pdf_on_either_plan_field(app, window):
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
+
+    for index, rev in ((1, "neu"), (0, "alt")):
+        path = PAIR / f"aenderungen-{rev}.pdf"
+        panel = window.fields[index].panel
+        position = panel.mapTo(window, panel.rect().center())
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path))])
+        enter = QDragEnterEvent(position, Qt.DropAction.CopyAction, mime,
+                                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(window, enter)
+        assert enter.isAccepted()
+        assert panel.property("dropTarget")
+        QApplication.sendEvent(window, QDragLeaveEvent())
+        assert not panel.property("dropTarget")
+        QApplication.sendEvent(window, enter)
+        drop = QDropEvent(QPointF(position), Qt.DropAction.CopyAction, mime,
+                          Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(window, drop)
+        assert drop.isAccepted()
+        assert window.paths[index] == path
+        assert not panel.property("dropTarget")
+        if index == 1:
+            assert window.paths[0] is None
+
+    wait(app, lambda: all(window.plans))
+
+
 def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch, tmp_path):
     a, b = (PAIR / f"aenderungen-{rev}.pdf" for rev in ("alt", "neu"))
     original = a.read_bytes(), b.read_bytes()
     selection = iter([a, b])
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(next(selection)), ""))
-    for name in ("openA", "openB"):
-        click(window.findChild(QToolButton, name))
+    field_a, field_b = (window.findChild(QToolButton, name) for name in ("openA", "openB"))
+    pdf_icon_position = QPoint(22, field_a.height() // 2)
+    assert QApplication.widgetAt(field_a.mapToGlobal(pdf_icon_position)) is field_a
+    QTest.mouseClick(field_a, Qt.MouseButton.LeftButton, pos=pdf_icon_position)
+    field_b.setFocus()
+    QTest.keyClick(field_b, Qt.Key.Key_Space)
     assert not window.compare_button.isEnabled()
     wait(app, lambda: all(window.plans) and all(view.canvas.image is not None for view in window.previews))
     assert window.fields[0].text.text() == a.stem
@@ -637,12 +989,10 @@ def test_saved_filters_enable_hatch_once_and_keep_other_choices(tmp_path):
 
 @pytest.mark.parametrize("width", [880, 1440, 1701])
 def test_compare_button_aligns_with_pdf_fields(app, window, width):
-    from PySide6.QtWidgets import QFrame
-
     window.resize(width, 580)
     app.processEvents()
     button = window.compare_button
-    panels = [field.findChild(QFrame, "fileField") for field in window.fields]
+    panels = [field.panel for field in window.fields]
     for panel in panels:
         assert button.mapTo(window, QPoint()).y() == panel.mapTo(window, QPoint()).y()
         assert button.height() == panel.height()
@@ -705,6 +1055,7 @@ def test_start_menu_opens_above_full_height_button(app, window, monkeypatch):
 
     button = window.findChild(QToolButton, "footerLogo")
     menu = button.findChild(QMenu, "startMenu")
+    assert menu.windowFlags() & Qt.WindowType.NoDropShadowWindowHint
     assert button.size() == button.iconSize() == QSize(64, 64)
     assert button.toolTip() == ""
     assert button.parentWidget().height() == 81
@@ -720,7 +1071,7 @@ def test_start_menu_opens_above_full_height_button(app, window, monkeypatch):
     click(button)
     wait(app, menu.isVisible)
     assert menu.pos().x() == window.mapToGlobal(QPoint(8, 0)).x()
-    assert menu.geometry().bottom() + 1 == window.mapToGlobal(QPoint(0, window.height() - 81)).y()
+    assert menu.geometry().bottom() + 1 == window.mapToGlobal(QPoint(0, window.height() - 80)).y()
     actions = menu.actions()
     assert [action.text() for action in actions] == [
         "Neuer Vergleich", "Einstellungen", "Über PlanCheck", "Beenden",
@@ -947,6 +1298,50 @@ def test_plan_color_setting_updates_both_loaded_previews(app, window, tmp_path, 
     wait(app, lambda: all(canvas.path != path and canvas.image is not None for canvas in canvases))
     assert all(canvas.image.pixelColor(30, 30).getRgb()[:3] == expected for canvas in canvases)
     assert path.read_bytes() == original
+
+
+def test_opening_plan_prepares_selection_and_early_click_reuses_it(app, window, tmp_path, monkeypatch):
+    from threading import Event
+
+    import pikepdf
+    from plancheck.gui import picking
+
+    source = tmp_path / "preload.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(b"1 w 10 50 m 90 50 l S")
+        pdf.save(source)
+
+    entered, finish = Event(), Event()
+    starts = []
+    original = picking._group_selections
+
+    def track(*args):
+        starts.append(args[:2])
+        return original(*args)
+
+    def prepare(*args):
+        entered.set()
+        if not finish.wait(5):
+            raise TimeoutError("Test did not release selection preparation")
+        return picking.prepare_selection(*args)
+
+    monkeypatch.setattr(picking, "_group_selections", track)
+    monkeypatch.setattr("plancheck.gui.app.prepare_selection", prepare)
+    before = original.cache_info().misses
+    window.set_file(0, source)
+    canvas = window.previews[0].canvas
+    try:
+        wait(app, lambda: entered.is_set() and canvas.image is not None, timeout=4)
+        window._pick_plan_element(0, (.5, .5), .2)
+        assert not starts
+        assert canvas.selected is None
+    finally:
+        finish.set()
+
+    wait(app, lambda: canvas.selected == (0,))
+    assert starts == [(source, 0), (source, 0)]
+    assert original.cache_info().misses == before + 1
 
 
 def test_pointer_selects_only_clicked_element_and_indicates_layer(app, window, tmp_path):

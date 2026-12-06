@@ -1,4 +1,4 @@
-# PlanCheck 0.9 – Desktop-Oberfläche
+# PlanCheck 0.10 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 

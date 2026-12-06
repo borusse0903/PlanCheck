@@ -51,7 +51,50 @@ def hatch_strips(items):
             yield tuple(mark[3] for mark in run), box(*bounds), round(pitch, 3), 90 * along
 
 
-def _regular_runs(candidates):
+def compound_diagonal_strips(items):
+    """Recover hatch strips emitted as many disconnected subpaths of one stroke."""
+    rails = [[], []]
+    candidates = defaultdict(list)
+    for index, item in enumerate(items):
+        if (item.kind != "line" or item.comparison_geometry.geom_type != "LineString"
+                or item.properties.get("dash_array_mm") != ()):
+            continue
+        x0, y0, x1, y1 = item.comparison_geometry.bounds
+        dx, dy = x1 - x0, y1 - y0
+        if min(dx, dy) <= .005 and max(dx, dy) >= 3:
+            rails[int(dy > dx)].append(index)
+        elif len(item.object_paths) == 1 and min(dx, dy) >= .5 and abs(dx - dy) <= .09:
+            a, b = item.comparison_geometry.coords
+            rising = (b[0] - a[0]) * (b[1] - a[1]) > 0
+            for along, lo, hi, station in ((0, x0, x1, (y0 + y1) / 2),
+                                           (1, y0, y1, (x0 + x1) / 2)):
+                if hi - lo <= 12:
+                    key = (along, item.layer_name, item.object_paths[0], rising, round(lo, 1), round(hi, 1))
+                    candidates[key].append((station, lo, hi, index))
+
+    trees = [STRtree([items[index].comparison_geometry for index in rail]) for rail in rails]
+    strips = []
+    for (along, layer, _, rising, *_), marks in candidates.items():
+        if len(marks) < _MIN_STROKES:
+            continue
+        for run, pitch in _regular_runs(marks, tolerance=.065):
+            lower = median(mark[1] for mark in run)
+            upper = median(mark[2] for mark in run)
+            start, stop = run[0][0], run[-1][0]
+            if not all(_has_border(items, rails[1 - along], trees[1 - along], along, layer,
+                                   edge, start, stop) for edge in (lower, upper)):
+                continue
+            bounds = (start, lower, stop, upper) if along else (lower, start, upper, stop)
+            strips.append((tuple(mark[3] for mark in run), box(*bounds), round(pitch / 2 ** .5, 3),
+                           45 if rising else -45))
+    claimed = set()
+    for strip in sorted(strips, key=lambda strip: -len(strip[0])):
+        if not claimed.intersection(strip[0]):
+            claimed.update(strip[0])
+            yield strip
+
+
+def _regular_runs(candidates, tolerance=_PITCH_TOLERANCE):
     stations = []
     for mark in sorted(candidates):
         if stations and mark[0] - stations[-1][0][0] <= .005:
@@ -64,7 +107,7 @@ def _regular_runs(candidates):
         gap = stations[index][0][0] - stations[index - 1][0][0]
         if pitch is None and .2 <= gap <= 1.3:
             pitch = gap
-        if pitch is not None and abs(gap - pitch) <= _PITCH_TOLERANCE:
+        if pitch is not None and abs(gap - pitch) <= tolerance:
             continue
         if index - start >= _MIN_STROKES:
             yield [mark for station in stations[start:index] for mark in station], pitch

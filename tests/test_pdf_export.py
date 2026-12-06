@@ -815,3 +815,123 @@ def test_hatch_compares_extent_and_material_independently(tmp_path, encoding, re
         else:
             assert change.after_region_wkt == ""
             assert tinted(84, 46, yellow=True)
+
+
+@pytest.mark.parametrize("case", ["shift", "extend", "shorten", "label", "insert", "remove", "ambiguous"])
+def test_experimental_dimension_comparison_marks_only_local_changes(tmp_path, case):
+    from shapely import from_wkt
+
+    from plancheck import compare_pdfs
+
+    def dimension(y, stations, labels, label_shift=0):
+        content = [f"{stations[0]} {y} m {stations[-1]} {y} l S"]
+        for x in stations:
+            content.extend([f"{x} {y-10} m {x} {y+4} l S",
+                            f"{x-2} {y-2} m {x+2} {y+2} l S"])
+        for left, right, value in zip(stations, stations[1:], labels):
+            content.append(f"BT /F1 8 Tf {(left+right)/2-8+label_shift} {y+2} Td ({value}) Tj ET")
+        return " ".join(content)
+
+    old_stations = (20, 50, 80) if case == "remove" else (20, 80)
+    new_stations = {"extend": (20, 92), "shorten": (20, 68), "insert": (20, 50, 80)}.get(case, (20, 80))
+    old_labels = ("1,80", "1,80") if case == "remove" else ("3,60",)
+    new_labels = {"label": ("3,92",), "insert": ("1,80", "1,80")}.get(case, ("3,60",))
+    old_ink = dimension(60, old_stations, old_labels)
+    new_ink = dimension(70 if case == "shift" else 60, new_stations, new_labels, 4 if case == "shift" else 0)
+    if case == "ambiguous":
+        old_ink += " " + dimension(76, old_stations, ("4,60",))
+        new_ink += " " + dimension(75, new_stations, ("4,60",))
+    # A crossing independent bauteil edge is still compared when dimensions are excluded.
+    old = make_pdf(tmp_path / "old.pdf", (old_ink + " 36 28 m 36 100 l S").encode())
+    new = make_pdf(tmp_path / "new.pdf", (new_ink + " 36 28 m 36 123 l S").encode())
+    included = ComparisonOptions(exclude=set(), experimental_dimensions=True)
+    excluded = ComparisonOptions(experimental_dimensions=True)
+    for options in (included, excluded):
+        page, = compare_pdfs(old, new, options).pages
+        assert any(c.category != "unchanged" and c.after_id is not None
+                   and page.after_elements[c.after_id].kind == "line" for c in page.changes)
+        dimension_changes = [c for c in page.changes if c.after_id is not None
+                             and page.after_elements[c.after_id].kind == "dimension"]
+        if options is excluded:
+            assert not dimension_changes
+        elif case == "ambiguous":
+            assert dimension_changes
+            assert all(c.after_region_wkt is None for c in dimension_changes)
+        else:
+            change, = dimension_changes
+            if case == "shift":
+                assert change.category == "unchanged"
+            elif case == "label":
+                assert change.category == "properties_changed"
+                assert from_wkt(change.after_region_wkt).bounds[1] > 60 * 25.4 / 72
+            elif case == "extend":
+                assert change.before_region_wkt == ""
+                assert from_wkt(change.after_region_wkt).bounds[0] == pytest.approx(80 * 25.4 / 72)
+            elif case == "shorten":
+                assert change.after_region_wkt == ""
+                assert from_wkt(change.before_region_wkt).bounds[0] == pytest.approx(68 * 25.4 / 72)
+            else:
+                region = change.after_region_wkt if case == "insert" else change.before_region_wkt
+                assert from_wkt(region).bounds[0] > 20 * 25.4 / 72
+                assert from_wkt(region).bounds[2] < 80 * 25.4 / 72
+    if case in {"extend", "shorten"}:
+        output = tmp_path / "marks.pdf"
+        export_pdf_result(old, new, output, included)
+        rendered = render(output)
+        assert neighborhood(rendered, 25, 60, (0, 0, 0))
+        color = (211, 47, 47) if case == "extend" else GOLD
+        assert neighborhood(rendered, 87 if case == "extend" else 75, 60, color)
+
+
+@pytest.mark.parametrize("before,after,category", [
+    ((60, "3,60"), (70, "3,60"), "unchanged"),
+    ((60, "3,60"), (60, "3,92"), "uncertain"),
+])
+def test_experimental_dimension_annotations_use_explicit_pdf_endpoints(tmp_path, before, after, category):
+    from plancheck import compare_pdfs
+
+    paths = []
+    for index, (y, label) in enumerate((before, after)):
+        path = tmp_path / f"annotation-{index}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page()
+            page.obj.Annots = pikepdf.Array([
+                pikepdf.Dictionary(Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Line,
+                                   IT=pikepdf.Name.LineDimension, Contents=label, F=4,
+                                   Rect=pikepdf.Array([20, y-2, 80, y+2]),
+                                   L=pikepdf.Array([20, y, 80, y])),
+            ])
+            pdf.save(path)
+        paths.append(path)
+    options = ComparisonOptions(exclude=set(), experimental_dimensions=True)
+    page, = compare_pdfs(*paths, options).pages
+    change, = page.changes
+    assert change.category == category
+    assert page.before_elements[0].properties["measurements"] == ("3.60",)
+    options = ComparisonOptions(experimental_dimensions=True)
+    page, = compare_pdfs(*paths, options).pages
+    assert not page.changes
+
+
+@pytest.mark.parametrize("extend", [False, True])
+def test_experimental_drawn_dimension_compares_ink_without_inventing_a_value(tmp_path, extend):
+    from plancheck import compare_pdfs
+
+    def drawn(end, glyph_top):
+        geometry = f"""
+            20 60 m {end} 60 l 20 54 m 20 66 l {end} 54 m {end} 66 l
+            19 59 m 21 61 l {end-1} 59 m {end+1} 61 l S
+            47 61 m 47 {glyph_top} l S 49 61 m 49 64 l S 51 61 m 51 64 l S
+        """
+        return geometry.encode()
+
+    before = make_pdf(tmp_path / "old-drawn.pdf", drawn(80, 64))
+    after = make_pdf(tmp_path / "new-drawn.pdf", drawn(92 if extend else 80, 64 if extend else 65))
+    options = ComparisonOptions(exclude=set(), experimental_dimensions=True)
+    page, = compare_pdfs(before, after, options).pages
+    change, = page.changes
+    assert change.category == ("geometry_changed" if extend else "properties_changed")
+    assert page.after_elements[change.after_id].properties["measurements"] == ()
+    assert change.after_region_wkt
+    page, = compare_pdfs(before, after, ComparisonOptions(experimental_dimensions=True)).pages
+    assert not page.changes

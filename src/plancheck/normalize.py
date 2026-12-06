@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
+from itertools import chain
 from math import atan2, degrees, dist, floor, hypot, isclose
 from typing import Literal
 
@@ -11,7 +12,9 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 
 from .dimensions import dimension_groups
-from .hatches import diagonal_hatches, framed_hatches, framed_pattern, hatch_strips, masonry_hatches
+from .hatches import (
+    compound_diagonal_strips, diagonal_hatches, framed_hatches, framed_pattern, hatch_strips, masonry_hatches,
+)
 from .line_patterns import recognize_line_patterns
 from .model import Affine, Page, PathElement, Point, Style, TextElement
 from .plan_frame import detect_frame
@@ -41,6 +44,9 @@ class Primitive:
     pattern_members: tuple["Primitive", ...] = ()
     text_basis: tuple[float, float, float] | None = None
     partial_object_paths: tuple[tuple[int, ...], ...] = ()
+    dimension_labels: tuple[BaseGeometry, ...] = ()
+    dimension_ticks: tuple[BaseGeometry, ...] = ()
+    dimension_glyphs: tuple[BaseGeometry, ...] = ()
 
     @property
     def pattern_inferred(self):
@@ -723,7 +729,7 @@ def _apply_clip(item, mask):
 
 
 def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False,
-                   join_across_layers=False):
+                   join_across_layers=False, experimental_dimensions=False):
     requested = kinds
     kinds = kinds | {"line", "text", "area", "hatch", "curve"}
     sheet = _sheet_transform(page)
@@ -807,22 +813,37 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
                 if color is not None:
                     item.properties[key] = (0, 0, 0, color[3])
 
+    dimensions = []
+    if experimental_dimensions:
+        from .dimension_compare import annotation_dimensions, drawn_comparison_dimensions
+
+        dimensions, owned = drawn_comparison_dimensions(page, sheet, items)
+        dimensions.extend(annotation_dimensions(page, sheet))
+        items = [item for i, item in enumerate(items) if i not in owned]
+
     strokes = list(_group_circles([item for item in items if item.kind in {"line", "curve"}], tolerance / 4))
     strokes = list(_group_revision_clouds(strokes))
     lines = _merge_lines([item for item in strokes if item.kind == "line"])
     curves = _merge_curves([item for item in strokes if item.kind == "curve"])
     result = [item for item in items if item.kind not in {"line", "curve"}] + list(lines) + list(curves)
     grouped = set()
-    dimensions = []
-    for members, stations, labels in dimension_groups(result):
+    dimension_claims = dimension_groups(result, include_label_members=experimental_dimensions)
+    for members, stations, labels, *details in dimension_claims:
         grouped.update(members)
+        label_members, tick_members = details if details else ((), ())
         origin = stations[0]
         offsets = tuple((x - origin[0], y - origin[1]) for x, y in stations)
         paths = tuple(sorted({ref for i in members for ref in result[i].object_paths}))
         dimensions.append(Primitive(
             "dimension", LineString(stations), paths, {"measurements": labels, "station_offsets_mm": offsets},
             vector=(("m", (stations[0],)), *(("l", (point,)) for point in stations[1:])),
+            dimension_labels=tuple(unary_union([result[j].geometry for j in group]) for group in label_members)
+            if len(labels) == len(stations) - 1 else (),
+            dimension_ticks=tuple(result[j].geometry for j in tick_members),
         ))
+    if requested == {"dimension"}:
+        dimensions.sort(key=lambda item: (item.geometry.bounds, item.object_paths))
+        return dimensions, warnings
     remaining = [item for i, item in enumerate(result) if i not in grouped]
     framed = set()
     hatches = []
@@ -849,10 +870,11 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
         ))
     remaining = [item for i, item in enumerate(remaining) if i not in framed]
     grouped = set()
-    for members, geometry, pitch, angle in hatch_strips(remaining):
+    for members, geometry, pitch, angle in chain(hatch_strips(remaining), compound_diagonal_strips(remaining)):
         grouped.update(members)
         strokes = [remaining[i] for i in members]
-        paths = tuple(sorted({ref for stroke in strokes for ref in stroke.object_paths}))
+        counts = Counter(ref for stroke in strokes for ref in stroke.object_paths)
+        paths = tuple(sorted(counts))
         vector = tuple(command for stroke in strokes for command in (
             ("m", (stroke.comparison_geometry.coords[0],)),
             ("l", (stroke.comparison_geometry.coords[-1],)),
@@ -860,6 +882,7 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
         hatches.append(Primitive(
             "hatch", geometry, paths, {"hatch_pitch_mm": pitch, "hatch_angle_deg": angle, **strokes[0].properties},
             vector=vector, layer_name=strokes[0].layer_name,
+            partial_object_paths=tuple(ref for ref in paths if counts[ref] != references[ref]),
         ))
     result = [item for i, item in enumerate(remaining) if i not in grouped and item.kind in requested]
     if "hatch" in requested:

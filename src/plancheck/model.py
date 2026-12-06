@@ -113,6 +113,12 @@ class ImageElement(Element):
 
 
 @dataclass(frozen=True)
+class DimensionAnnotation:
+    endpoints: tuple[Point, Point]
+    contents: str
+
+
+@dataclass(frozen=True)
 class Page:
     number: int
     bounds: Bounds
@@ -121,6 +127,7 @@ class Page:
     elements: tuple[PathElement | TextElement | ImageElement, ...]
     warnings: tuple[str, ...]
     frame_paths: tuple[tuple[int, ...], ...] | None = None
+    dimension_annotations: tuple[DimensionAnnotation, ...] = ()
 
 
 @dataclass(frozen=True)

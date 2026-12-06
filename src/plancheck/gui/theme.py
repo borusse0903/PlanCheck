@@ -28,6 +28,8 @@ LAYER_RULE_HEIGHT = 5
 DARK = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #505a65,stop:.25 #303943,stop:1 #111820)"
 LIGHT = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #ffffff,stop:.6 #fcfcfd,stop:1 #dce1e7)"
 ACCENT = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #ff150e,stop:.38 #e90000,stop:1 #a40000)"
+CONTROL_RED = "#c52e32"
+CONTROL_RED_GRADIENT = f"qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {CONTROL_RED},stop:1 #9f2429)"
 STYLESHEET = f"""
 QWidget {{ color:{INK}; font-family:"{FONT}","Arial"; font-size:14px; }}
 QWidget#shell {{ background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #dbe1e8,stop:.47 #fbfcfd,stop:1 #c5cdd6); }}
@@ -43,8 +45,12 @@ QToolButton, QPushButton {{ border:1px solid #c1c9d3; border-radius:9px; backgro
 QToolButton:hover, QPushButton:hover {{ background:#e6ebf1; }}
 QToolButton:focus-visible, QPushButton:focus-visible, QComboBox:focus-visible {{ border:2px solid #517aa9; }}
 QToolButton:disabled, QPushButton:disabled {{ color:#65707b; }}
-QToolButton[role="red"], QToolButton[role="mode"]:checked {{ color:white; border:1px solid #fd3531; background:{ACCENT}; }}
-QToolButton[role="red"]:hover, QToolButton[role="mode"]:checked:hover {{ background:#d00000; }}
+QToolButton[role="mode"]:checked {{ color:white; border:1px solid #fd3531; background:{ACCENT}; }}
+QToolButton[role="mode"]:checked:hover {{ background:#d00000; }}
+QToolButton[role="red"], QToolButton[role="viewTool"]:checked {{
+    color:white; border:1px solid #d05053; background:{CONTROL_RED_GRADIENT};
+}}
+QToolButton[role="red"]:hover, QToolButton[role="viewTool"]:checked:hover {{ background:{CONTROL_RED}; }}
 QToolButton[role="red"]:disabled {{ background:#984945; border-color:#9d5350; color:#e8dede; }}
 QToolButton[role="plain"], QToolButton[role="window"] {{ border:0; background:transparent; padding:1px; }}
 QToolButton[role="plain"]:hover {{ background:#e7ecf2; }}
@@ -52,7 +58,9 @@ QToolButton[role="window"]:hover {{ background:#59636e; }}
 QToolButton#closeWindow:hover {{ background:#d02020; }}
 QToolButton[role="outline"] {{ background:transparent; color:white; border:1px solid #eef2f5; }}
 QToolButton[role="outline"]:hover {{ background:#424b55; }}
-QFrame#fileField {{ background:{LIGHT}; border:1px solid #b4becb; border-radius:11px; }}
+QToolButton[role="fileField"] {{ background:{LIGHT}; border:1px solid #b4becb; border-radius:11px; padding:0; }}
+QToolButton[role="fileField"]:hover, QToolButton[role="fileField"][dropTarget="true"] {{ background:#e7ecf2; }}
+QToolButton[role="fileField"]:focus-visible {{ border-color:#517aa9; }}
 QLineEdit#filename {{ background:transparent; border:0; padding:0; font-size:20px; font-weight:650; }}
 /* The luminance picker paints its pointer margin using the child window color. */
 QColorDialog#changeColorDialog QWidget {{ background-color:{DIALOG_BACKGROUND}; }}
