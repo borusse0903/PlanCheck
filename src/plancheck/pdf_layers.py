@@ -110,10 +110,12 @@ def _has_unassigned_content(pdf):
     return False
 
 
-def write_layer_preview(source, destination, visibility, highlighted=frozenset(), plan_mode="original"):
+def write_layer_preview(source, destination, visibility, highlighted=frozenset(), plan_mode="original",
+                        *, protect_frame=True):
     """Set optional-content visibility and highlight on a preview copy."""
     with pikepdf.open(source) as pdf:
-        detach_frames(pdf, source)
+        if protect_frame:
+            detach_frames(pdf, source)
         if visibility.get(UNASSIGNED_LAYER) is False:
             _LayerPruner(pdf, {UNASSIGNED_LAYER}).run()
         visibility = {key: active for key, active in visibility.items() if key != UNASSIGNED_LAYER}

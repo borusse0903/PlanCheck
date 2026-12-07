@@ -732,7 +732,8 @@ def _apply_clip(item, mask):
 
 
 def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False,
-                   join_across_layers=False, experimental_dimensions=False, geometric_dimensions=False):
+                   join_across_layers=False, experimental_dimensions=False, geometric_dimensions=False,
+                   preserve_hatch_segments=False):
     requested = kinds
     kinds = kinds | {"line", "text", "area", "hatch", "curve"}
     sheet = _sheet_transform(page)
@@ -826,9 +827,16 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
 
     strokes = list(_group_circles([item for item in items if item.kind in {"line", "curve"}], tolerance / 4))
     strokes = list(_group_revision_clouds(strokes))
-    lines = _merge_lines([item for item in strokes if item.kind == "line"])
+    line_items = [item for item in strokes if item.kind == "line"]
+    preserved = set()
+    if preserve_hatch_segments and "hatch" in requested:
+        # A branch can continue individual hatch carriers into a neighboring
+        # wall. Keep the proven strip's original strokes through line merging.
+        preserved = {i for members, *_ in compound_diagonal_strips(line_items) for i in members}
+    lines = list(_merge_lines([item for i, item in enumerate(line_items) if i not in preserved]))
+    lines.extend(line_items[i] for i in sorted(preserved))
     curves = _merge_curves([item for item in strokes if item.kind == "curve"])
-    result = [item for item in items if item.kind not in {"line", "curve"}] + list(lines) + list(curves)
+    result = [item for item in items if item.kind not in {"line", "curve"}] + lines + list(curves)
     grouped = set()
     dimension_claims = dimension_groups(result, include_label_members=experimental_dimensions)
     for members, stations, labels, *details in dimension_claims:

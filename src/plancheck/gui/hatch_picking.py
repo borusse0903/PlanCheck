@@ -1,6 +1,6 @@
 """Recognize bounded hatch ink for picking without changing PDF comparison."""
 
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 from math import hypot
 from statistics import median
@@ -51,7 +51,7 @@ def _regions(elements, seed, sheet, point):
         for points in _paths(element, sheet):
             if len(points) >= 4 and points[0] == points[-1]:
                 closed.append(LineString(points))
-            elif _width(element) > 1.35 * _width(seed):
+            if _width(element) > 1.35 * _width(seed):
                 borders.append((element.object_path, LineString(points)))
         if closed:
             # Nested contours describe bounded faces including any holes.
@@ -107,7 +107,7 @@ def _repeats_between_lanes(solid, broken, count):
     return False
 
 
-def _fit_face(region, ink, axis):
+def _fit_face(region, ink, axis, *, rounding=0.):
     ux, uy = axis
     ox, oy = region.face.representative_point().coords[0]
     face = region.face
@@ -117,7 +117,7 @@ def _fit_face(region, ink, axis):
     for mark in ink:
         a, b = mark.start, mark.end
         offsets = [(y-oy)*ux - (x-ox)*uy for x, y in (a, b)]
-        if abs(offsets[0]-offsets[1]) > min(.07, .05*hypot(b[0]-a[0], b[1]-a[1])):
+        if abs(offsets[0]-offsets[1]) > min(.07, max(rounding, .05*hypot(b[0]-a[0], b[1]-a[1]))):
             continue
         if boundary.distance(Point((a[0]+b[0])/2, (a[1]+b[1])/2)) < .045:
             continue
@@ -161,6 +161,46 @@ def _fit_face(region, ink, axis):
     elif len(solid) < 3 and not (len(solid) == 2 and limit <= 11):
         return ()
     return tuple(row[-1] for lane in lanes for row in lane)
+
+
+def _crossed_face(region, ink, direction):
+    aligned, transverse = [], []
+    ux, uy = direction
+    for mark in ink:
+        axis = _unit(mark)
+        if axis is None:
+            continue
+        cross = abs(ux * axis[1] - uy * axis[0])
+        if cross <= .15:
+            aligned.append(mark)
+        elif cross >= .5:
+            transverse.append(mark)
+    if len(aligned) < 2 or len(transverse) < 2:
+        return ()
+    families = [_fit_face(region, marks, _unit(_longest(marks)), rounding=.045)
+                for marks in (aligned, transverse)]
+    if not all(families):
+        return ()
+    first, second = ([LineString((mark.start, mark.end)) for mark in family] for family in families)
+    # Both families must occupy the same face and cross in its interior.
+    # Touching endpoints alone also occur in outlines and adjacent fields.
+    if not any(a.crosses(b) for a in first for b in second):
+        return ()
+    return tuple(sorted(set().union(*families), key=lambda mark: (mark.ref, mark.start, mark.end)))
+
+
+def _family_directions(ink, direction):
+    ux, uy = direction
+    aligned = Counter()
+    representative = {}
+    for mark in ink:
+        axis = _unit(mark)
+        if axis is not None and abs(ux * axis[1] - uy * axis[0]) <= .10:
+            bucket = tuple(round(value, 3) for value in axis)
+            aligned[bucket] += 1
+            representative.setdefault(bucket, axis)
+    for bucket, _ in sorted(aligned.items(), key=lambda entry: (-entry[1], entry[0]))[:6]:
+        yield representative[bucket]
 
 
 class HatchIndex:
@@ -302,7 +342,6 @@ class HatchIndex:
             if a <= x+radius and c >= x-radius and b <= y+radius and d >= y-radius:
                 nearby.append(element)
 
-        matches = {}
         for region in _regions(nearby, seed, self.sheet, point):
             face = region.face
             if (not .5 <= face.area <= 12000 or ref in region.border_refs or not face.covers(point)
@@ -314,18 +353,23 @@ class HatchIndex:
             if hit is None or _distance(hit, point) > tolerance*self.scale:
                 continue
             direction = _unit(hit) or _unit(_longest(ink))
-            group = _fit_face(region, ink, direction) if direction is not None else ()
-            if region.clip:
-                group = self._continue_clip(region, seed, group)
+            if direction is None:
+                continue
+            group = _crossed_face(region, ink, direction)
+            if hit not in group:
+                # CAD rounding changes the apparent slope from one stroke
+                # to the next. Test the common slopes independently of the hit.
+                if region.clip:
+                    group = self._continue_clip(region, seed, _fit_face(region, ink, direction))
+                else:
+                    group = next((fit for axis in _family_directions(ink, direction)
+                                  if hit in (fit := _fit_face(region, ink, axis))), ())
             if hit in group:
-                matches.setdefault(frozenset(group), group)
-
-        maximal = [key for key in matches if not any(key < other for other in matches)]
-        if len(maximal) != 1:
-            self.groups[clicked] = ()
-            return ()
-        group = matches[maximal[0]]
-        for mark in group:
-            self.groups[mark] = group
-        self.groups[clicked] = group
-        return group
+                # A smaller validated face can be bounded by a drawn joint
+                # inside a larger closed path from the same PDF.
+                for mark in group:
+                    self.groups[mark] = group
+                self.groups[clicked] = group
+                return group
+        self.groups[clicked] = ()
+        return ()

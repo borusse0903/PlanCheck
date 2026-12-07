@@ -45,25 +45,32 @@ def _modules(element, sheet):
     ink = tuple(_straight_ink(element, sheet))
     if not 3 <= len(ink) <= 24:
         return
-    for baseline in ink:
-        yield from _module_on_axis(ink, baseline)
-    if len(ink) == 4:
-        # Very short sections can use two outward stubs. The adjacent
-        # sections supply the ink between their end marks.
-        for first, second in combinations(ink, 2):
-            axis = _unit(first)
-            if axis is None or hypot(*(a-b for a,b in zip(first.start, first.end))) > 4:
-                continue
-            normal = (-axis[1], axis[0])
-            endpoints = (first.start, first.end, second.start, second.end)
-            levels = [_dot(point, normal) for point in endpoints]
-            if max(levels) - min(levels) > .05:
-                continue
-            a, b, c, d = sorted(endpoints, key=lambda point: _dot(point, axis))
-            if not .25 <= _dot(c, axis) - _dot(b, axis) <= 4:
-                continue
-            virtual = Ink(element.object_path, a, d)
-            for module in _module_on_axis(ink, virtual):
+    continuous = [module for baseline in ink for module in _module_on_axis(ink, baseline)]
+    if continuous:
+        yield from continuous
+        return
+    if len(ink) < 4:
+        return
+    # Very short sections can use two outward stubs. The same PDF path
+    # can also carry end marks from neighboring sections.
+    stubs = [mark for mark in ink if 0 < dist(mark.start, mark.end) <= 4]
+    for first, second in combinations(stubs, 2):
+        axis = _unit(first)
+        if axis is None:
+            continue
+        normal = (-axis[1], axis[0])
+        first_span, second_span = sorted(
+            (sorted((mark.start, mark.end), key=lambda point: _dot(point, axis)) for mark in (first, second)),
+            key=lambda span: _dot(span[0], axis),
+        )
+        a, b = first_span
+        c, d = second_span
+        levels = [_dot(point, normal) for point in (a, b, c, d)]
+        if max(levels) - min(levels) > .05 or not .25 <= _dot(c, axis) - _dot(b, axis) <= 4:
+            continue
+        virtual = Ink(element.object_path, a, d)
+        for module in _module_on_axis(ink, virtual):
+            if all(abs(at - _dot(end, axis)) <= .10 for at, end in zip(module.stations, (b, c))):
                 yield replace(module, split=(first, second))
 
 

@@ -30,7 +30,7 @@ Nach dem Entpacken lässt sich der integrierte Probelauf vom Repository aus
 mit der Python-Laufzeit der Windows-Ausgabe starten.
 
 ```powershell
-$build = "C:\Test\PlanCheck-0.11-windows-x64-portabel"
+$build = "C:\Test\PlanCheck-0.12-windows-x64-portabel"
 & "$build\runtime\python.exe" -I -B tools\windows\smoke.py "$build"
 ```
 

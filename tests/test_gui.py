@@ -502,6 +502,45 @@ def test_picking_drawn_dimensions_keeps_three_rows_and_a_wall_distinct(app, tmp_
     assert wall.object_paths == ((12,),)
 
 
+def test_picking_dimension_connects_split_interval_with_neighboring_ticks(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import DrawnDimensionSelection, pick_element
+
+    source = tmp_path / "split-interval.pdf"
+    content = [".3 w"]
+
+    def interval(a, b, y):
+        return (f"{a-2} {y} m {b+2} {y} l "
+                f"{a} {y-5} m {a} {y+5} l {b} {y-5} m {b} {y+5} l "
+                f"{a-1} {y-1} m {a+1} {y+1} l {b-1} {y-1} m {b+1} {y+1} l S")
+
+    content.extend((
+        interval(10, 25, 50), interval(25, 45, 50),
+        "42 50 m 45 50 l 48 50 m 51 50 l "
+        "45 45 m 45 55 l 48 45 m 48 55 l "
+        "9 49 m 11 51 l 24 49 m 26 51 l S",
+        interval(48, 80, 50),
+        "62 52 m 62 56 l S 64 52 m 64 56 l S 66 52 m 66 56 l S",
+        interval(10, 80, 35),
+        "43 37 m 43 41 l S 45 37 m 45 41 l S 47 37 m 47 41 l S",
+    ))
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(" ".join(content).encode())
+        pdf.save(source)
+
+    def select(x, y):
+        return pick_element(source, 0, (x / 100, 1 - y / 100), .1)[0]
+
+    first = select(17, 50)
+    assert isinstance(first, DrawnDimensionSelection)
+    assert len(first.stations) == 5
+    assert all(select(x, 50) == first for x in (35, 44, 49, 65))
+    parallel = select(30, 35)
+    assert isinstance(parallel, DrawnDimensionSelection)
+    assert parallel != first
+
+
 def test_picking_dimension_annotation_on_a_rotated_page(app, tmp_path):
     import pikepdf
     from plancheck.gui.backend import PageSize, render_region
@@ -554,6 +593,182 @@ def test_picking_groups_stroked_label_but_leaves_the_adjacent_row_separate(app, 
     assert isinstance(first, ObjectGroupSelection)
     assert first.object_paths == tuple((idx,) for idx in range(6))
     assert pick_element(path, 0, (.14, .73), .2) == ((6,), None)
+
+
+@pytest.mark.parametrize("scale", [1, 3])
+def test_selected_segment_uses_full_transformed_stroke_width(app, tmp_path, scale):
+    import pikepdf
+    from plancheck.gui.picking import LineSelection, pick_element
+
+    source = tmp_path / "thick-compound-lines.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(120, 100))
+        page.Contents = pdf.make_stream(b"2 0 0 1 0 0 cm 8 w 20 20 m 20 80 l 40 20 m 40 80 l S")
+        pdf.save(source)
+
+    selection, _ = pick_element(source, 0, (40 / 120, .5), .1)
+    assert isinstance(selection, LineSelection)
+    assert len(selection.segments) == 1
+    image = render_region(source, 0, PageSize(120, 100, 1), (10, 10, 90, 80), scale,
+                          selected=selection)
+    y = 40 * scale
+    for x in range(32 * scale, 48 * scale):
+        red, green, blue, _ = image.pixelColor(x - 10 * scale, y).getRgb()
+        assert red > 200 and green < 20 and blue < 20
+    assert image.pixelColor((31 - 10) * scale, y).getRgb()[:3] == (255, 255, 255)
+    assert image.pixelColor((80 - 10) * scale, y).getRgb()[:3] == (0, 0, 0)
+
+
+def test_picking_polyline_arcs_keeps_door_leaf_and_wc_sides_separate(app, tmp_path):
+    from math import cos, radians, sin
+
+    import pikepdf
+    from plancheck.gui.picking import ArcSelection, pick_element
+
+    source = tmp_path / "chord-arcs.pdf"
+    door = [(35 + 22 * cos(radians(a)), 40 + 22 * sin(radians(a))) for a in range(0, 91, 9)]
+    bowl = [(88 + 10 * cos(radians(a)), 60 + 10 * sin(radians(a))) for a in range(180, 361, 15)]
+
+    def path(points):
+        return " ".join(f"{x:.3f} {y:.3f} {'m' if i == 0 else 'l'}" for i, (x, y) in enumerate(points))
+
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(120, 100))
+        page.Contents = pdf.make_stream(
+            (f".4 w {path([(35, 40), *door])} S "
+             f"{path([(78, 72), *bowl, (98, 72)])} S").encode()
+        )
+        pdf.save(source)
+
+    def select(x, y):
+        return pick_element(source, 0, (x / 120, 1 - y / 100), .1)[0]
+
+    for arc in (door, bowl):
+        selections = [select((x + u) / 2, (y + v) / 2)
+                      for (x, y), (u, v) in zip(arc, arc[1:])]
+        first = selections[0]
+        assert isinstance(first, ArcSelection)
+        assert all(selection == first for selection in selections)
+        assert len(first.segments) == len(arc) - 1
+    assert not isinstance(select(45, 40), ArcSelection)
+    assert not isinstance(select(78, 65), ArcSelection)
+
+
+def test_picking_crossed_hatch_marks_both_directions_in_one_face(app, tmp_path):
+    import pikepdf
+    from shapely.geometry import LineString, box
+    from plancheck.gui.picking import PatternSelection, pick_element
+
+    source = tmp_path / "crossed-hatch.pdf"
+    commands = []
+    expected = []
+    for left in (20, 45):
+        face = box(left, 20, left + 20, 40)
+        commands.append(f"1.2 w {left} 20 20 20 re S .3 w")
+        for slope in (.6, -1.2):
+            family = []
+            for y in range(10, 70, 5):
+                carrier = LineString(((left, y), (left + 20, y + 20 * slope)))
+                line = face.intersection(carrier)
+                if line.geom_type == "LineString" and line.length > .1:
+                    a, b = line.coords
+                    family.append((a, b))
+                    commands.append(f"{a[0]} {a[1]} m {b[0]} {b[1]} l S")
+            expected.append(family)
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(" ".join(commands).encode())
+        pdf.save(source)
+
+    def select_on(segment):
+        (x, y), (u, v) = segment
+        x, y = x + .37 * (u - x), y + .37 * (v - y)
+        return pick_element(source, 0, (x / 100, 1 - y / 100), .1)[0]
+
+    for start in (0, 2):
+        families = expected[start:start + 2]
+        first = select_on(families[0][1])
+        assert isinstance(first, PatternSelection)
+        assert all(select_on(segment) == first for family in families for segment in family)
+        actual = {tuple((round(x, 3), round(y, 3)) for x, y in segment) for segment in first.segments}
+        assert actual == {tuple((round(x, 3), round(y, 3)) for x, y in segment)
+                          for family in families for segment in family}
+
+
+@pytest.mark.parametrize("shape", ["L", "T", "joint"])
+def test_picking_wall_hatch_follows_open_junctions(app, tmp_path, shape):
+    import pikepdf
+    from shapely.geometry import LineString, box
+    from plancheck.gui.picking import PatternSelection, pick_element
+
+    source = tmp_path / "wall-junction.pdf"
+    stem = box(20, 20, 34, 65)
+    arm = box(20 if shape != "T" else 8, 65, 78, 79)
+    face = stem.union(arm)
+    outline = " ".join(f"{x} {y} {'m' if not i else 'l'}"
+                       for i, (x, y) in enumerate(face.exterior.coords))
+    commands = [f"1.2 w {outline} S"]
+    if shape == "joint":
+        commands.append("20 65 m 34 65 l S")
+    commands.append(".3 w")
+    regions = (stem, arm) if shape == "joint" else (face,)
+    expected = []
+    for region in regions:
+        strokes = []
+        for offset in range(-65, 86, 3):
+            line = region.intersection(LineString(((0, offset), (100, 100 + offset))))
+            parts = (line,) if line.geom_type == "LineString" else getattr(line, "geoms", ())
+            for part in parts:
+                if part.geom_type == "LineString" and part.length > .25:
+                    a, b = part.coords[0], part.coords[-1]
+                    strokes.append((a, b))
+                    commands.append(f"{a[0]} {a[1]} m {b[0]} {b[1]} l")
+        expected.append(strokes)
+    commands.append("S")
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(" ".join(commands).encode())
+        pdf.save(source)
+
+    for strokes in expected:
+        selections = []
+        for (x, y), (u, v) in strokes:
+            hit = pick_element(source, 0, ((x + u) / 200, 1 - (y + v) / 200), .08)
+            selections.append(hit[0])
+        first = selections[0]
+        assert isinstance(first, PatternSelection)
+        assert len(first.segments) == len(strokes)
+        assert all(selection == first for selection in selections)
+
+
+def test_picking_continuous_wall_hatch_across_transverse_connections(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import LineSelection, pick_element
+
+    source = tmp_path / "wall-hatch-connections.pdf"
+    stations = range(10, 106, 3)
+    hatch = " ".join(f"20 {y} m 30 {y + 10} l" for y in stations)
+    branch = " ".join(f"30 {y + 10} m 35 {y + 15} l" for y in (40, 43, 73, 76))
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(120, 140))
+        page.Contents = pdf.make_stream(
+            f"2 w 20 7 m 20 118 l S 30 7 m 30 118 l S "
+            f".6 w {hatch} 60 15 m 69 24 l S {branch} S".encode()
+        )
+        pdf.save(source)
+
+    def pick(x, y):
+        return pick_element(source, 0, (x / 120, 1 - y / 140), .1)[0]
+
+    expected = frozenset(frozenset(((20, y), (30, y + 10))) for y in stations)
+    for y in (16, 40, 55, 73, 91):
+        selection = pick(25, y + 5)
+        assert isinstance(selection, LineSelection)
+        actual = frozenset(frozenset((round(x, 4), round(y, 4)) for x, y in segment)
+                           for segment in selection.segments)
+        assert actual == expected
+
+    assert pick(32.5, 52.5) != pick(25, 45)
 
 
 def test_picking_round_dot_selects_framed_hatch(app, tmp_path):
@@ -1305,6 +1520,33 @@ def test_plan_color_setting_updates_both_loaded_previews(app, window, tmp_path, 
     assert path.read_bytes() == original
 
 
+def test_opening_two_plans_shows_previews_before_background_analysis(app, window, tmp_path, monkeypatch):
+    import pikepdf
+
+    def unexpected_frame_scan(*_args):
+        raise AssertionError("Opening the source preview should not scan plan frames")
+
+    monkeypatch.setattr("plancheck.plan_frame.source_frames", unexpected_frame_scan)
+    canvases = [preview.canvas for preview in window.previews]
+    prepared = []
+
+    def prepare(index):
+        assert all(canvas.image is not None and canvas.is_sharp() for canvas in canvases)
+        prepared.append(index)
+
+    monkeypatch.setattr(window, "_prepare_plan_selection", prepare)
+    for index in range(2):
+        source = tmp_path / f"opening-{index}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(100, 100))
+            page.Contents = pdf.make_stream(b"1 w 10 50 m 90 50 l S")
+            pdf.save(source)
+        window.set_file(index, source)
+
+    wait(app, lambda: len(prepared) >= 2)
+    assert prepared[:2] == [0, 1]
+
+
 def test_opening_plan_prepares_selection_and_early_click_reuses_it(app, window, tmp_path, monkeypatch):
     from threading import Event
 
@@ -1558,6 +1800,53 @@ def test_preview_reuses_tiles_when_returning_and_rejects_old_layer_state(app, wi
     wait(app, lambda: canvas.image is not None)
     color = canvas.image.pixelColor(20, 20)
     assert color.red() == color.green() == color.blue()
+
+
+def test_preview_keeps_sharp_frame_until_new_selection_is_ready(app, window, tmp_path, monkeypatch):
+    from threading import Event
+
+    import pikepdf
+    from plancheck.gui import preview
+    from plancheck.gui.picking import LineSelection
+
+    source = tmp_path / "selection-switch.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(2200, 1700))
+        page.Contents = pdf.make_stream(b"0.3 w 850 800 m 1350 800 l 850 900 m 1350 900 l S")
+        pdf.save(source)
+
+    first = LineSelection((((850, 800), (1350, 800)),))
+    second = LineSelection((((850, 900), (1350, 900)),))
+    entered, finish = Event(), Event()
+    render_tiles = preview.render_tiles
+
+    def delay_new_selection(*args, **kwargs):
+        if kwargs["selected"] == second:
+            entered.set()
+            if not finish.wait(5):
+                raise TimeoutError("Test did not release tile rendering")
+        return render_tiles(*args, **kwargs)
+
+    monkeypatch.setattr(preview, "render_tiles", delay_new_selection)
+    canvas = window.previews[0].canvas
+    canvas.set_document(source, (PageSize(2200, 1700, 1),))
+    canvas.set_view(6, QPointF(.5, .5))
+    wait(app, canvas.is_sharp)
+    canvas.select_object(first)
+    wait(app, canvas.is_sharp)
+    previous_frame = canvas.grab().toImage()
+
+    canvas.select_object(second)
+    try:
+        wait(app, entered.is_set)
+        assert canvas.image is not None
+        assert not canvas.is_sharp()
+        assert canvas.grab().toImage() == previous_frame
+    finally:
+        finish.set()
+
+    wait(app, canvas.is_sharp)
+    assert canvas.grab().toImage() != previous_frame
 
 
 def test_preview_drops_completed_tiles_for_replaced_pdf(app, window):

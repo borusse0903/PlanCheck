@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .backend import LayerSelection, build_result, inspect_plan, save_result
+from .backend import LayerSelection, build_result, inspect_plan, render_overview, save_result
 from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..extract import UNRESOLVED_LAYER_VISIBILITY
 from ..pdf_layers import write_layer_preview
@@ -40,7 +40,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.11")
+        self.setWindowTitle("PlanCheck 0.12")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -57,6 +57,10 @@ class Window(QMainWindow):
         self.element_selection = None
         self.pick_revision = 0
         self.selection_preparing = {}
+        self.selection_preloaded = [None, None]
+        self.initial_layer_previews = [False, False]
+        self.plan_preload_timer = QTimer(self, interval=350, singleShot=True)
+        self.plan_preload_timer.timeout.connect(self._preload_idle_plans)
         self.layer_preview_revision = [0, 0]
         self.layer_preview_sequence = 0
         self.path_revisions = [0, 0]
@@ -161,7 +165,7 @@ class Window(QMainWindow):
             preview.canvas.setObjectName(f"preview{'A' if index == 0 else 'B'}")
             preview.canvas.changed.connect(partial(self._sync_view, index))
             preview.canvas.changed.connect(self._clear_stale_element_selection)
-            preview.canvas.page_changed.connect(partial(self._prepare_plan_selection, index))
+            preview.canvas.changed.connect(self.plan_preload_timer.start)
             preview.canvas.picked.connect(partial(self._pick_plan_element, index))
             preview.canvas.failed.connect(self._preview_error)
             preview_row.addWidget(preview, 1)
@@ -250,6 +254,8 @@ class Window(QMainWindow):
             self.path_revisions[index] += 1
             self.layer_preview_revision[index] += 1
             self.paths[index] = self.plans[index] = None
+            self.initial_layer_previews[index] = False
+            self.selection_preloaded[index] = None
             self.layer_visibility[index].clear()
             self.layer_removed[index].clear()
             self.fields[index].set_path(None)
@@ -262,7 +268,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.11\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.12\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -414,7 +420,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.11", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.12", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -450,6 +456,8 @@ class Window(QMainWindow):
         self.path_revisions[index] += 1
         revision = self.path_revisions[index]
         self.paths[index], self.plans[index] = path, None
+        self.initial_layer_previews[index] = False
+        self.selection_preloaded[index] = None
         self.layer_visibility[index].clear()
         self.layer_removed[index].clear()
         self.layer_preview_revision[index] += 1
@@ -472,12 +480,14 @@ class Window(QMainWindow):
                 self.plans[index] = info
                 canvas = self.previews[index].canvas
                 canvas.set_document(path, info.sizes, grayscale=self.prefs.plan_mode != "original")
-                if info.has_frame or self.prefs.plan_mode != "original" or any(
+                if self.prefs.plan_mode != "original" or any(
                     layer.filter_key in self.highlighted_layers for layer in info.layers
                 ):
                     self._refresh_layer_preview(index)
                 else:
-                    self._prepare_plan_selection(index)
+                    # The normal source is already directly viewable. A
+                    # frame hidden by a source layer can be repaired later.
+                    self.initial_layer_previews[index] = any(not layer.visible for layer in info.layers)
                 if self.sync.isChecked() and self.plans[1 - index] is not None:
                     self._sync_view(1 - index)
                 self._set_status("")
@@ -617,13 +627,30 @@ class Window(QMainWindow):
             self.element_selection = None
             self._update_layer_rows()
 
+    def _preload_idle_plans(self):
+        if self.closing or self.comparing or self.stack.currentIndex():
+            return
+        visible = [(index, preview.canvas) for index, preview in enumerate(self.previews)
+                   if preview.isVisible() and self.paths[index] is not None]
+        if any(canvas.image is None or canvas.rendering or not canvas.is_sharp()
+               for _, canvas in visible):
+            self.plan_preload_timer.start()
+            return
+        for index, _ in visible:
+            if self.initial_layer_previews[index]:
+                self._refresh_layer_preview(index, on_ready=self.plan_preload_timer.start)
+                return
+        for index, _ in visible:
+            self._prepare_plan_selection(index)
+
     def _prepare_plan_selection(self, index):
         canvas = self.previews[index].canvas
         if self.closing or self.highlighted_layers or canvas.path is None or not canvas.sizes:
             return
         key = (canvas.path, canvas.index)
-        if key in self.selection_preparing:
+        if key in self.selection_preparing or key == self.selection_preloaded[index]:
             return
+        self.selection_preloaded[index] = key
         self.selection_preparing[key] = None
 
         def ready(_value, _error):
@@ -757,6 +784,7 @@ class Window(QMainWindow):
             self._refresh_layer_preview(index)
 
     def _refresh_layer_preview(self, index, *, on_ready=None):
+        self.initial_layer_previews[index] = False
         self.layer_preview_revision[index] += 1
         revision = self.layer_preview_revision[index]
         source, info = self.paths[index], self.plans[index]
@@ -765,16 +793,24 @@ class Window(QMainWindow):
         highlighted = frozenset(layer.key for layer in info.layers if layer.filter_key in self.highlighted_layers)
         mode = self.prefs.plan_mode
         grayscale = mode in ("black", "grayscale") and not highlighted
-        if not info.has_frame and not visibility and not highlighted and mode == "original":
-            canvas.set_document(source, info.sizes, preserve=True)
-            self._prepare_plan_selection(index)
+        if not visibility and not highlighted and mode == "original" and all(layer.visible for layer in info.layers):
+            if canvas.path != source or canvas.grayscale:
+                canvas.set_document(source, info.sizes, preserve=True)
             if on_ready is not None:
                 on_ready()
             return
         self.layer_preview_sequence += 1
         destination = Path(self.workspace.name) / f"layer-preview-{self.layer_preview_sequence}.pdf"
 
-        def ready(path, error):
+        page_index = canvas.index
+        protect_frame = bool(visibility or highlighted) or any(not layer.visible for layer in info.layers)
+
+        def build_preview():
+            path = write_layer_preview(source, destination, visibility, highlighted, mode, protect_frame=protect_frame)
+            image = render_overview(path, page_index, info.sizes[page_index], grayscale=grayscale)
+            return path, image
+
+        def ready(result, error):
             if revision != self.layer_preview_revision[index]:
                 return
             if error is not None:
@@ -784,18 +820,15 @@ class Window(QMainWindow):
                 else:
                     self.layer_visibility[index].clear()
                     canvas.set_document(source, info.sizes, preserve=True, grayscale=grayscale)
-                    self._prepare_plan_selection(index)
                     self._update_layer_rows()
                 self._error("Planvorschau konnte nicht aktualisiert werden.", error)
                 return
-            canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale)
-            self._prepare_plan_selection(index)
+            path, image = result
+            canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale, overview=(page_index, image))
             if on_ready is not None:
                 on_ready()
 
-        self.jobs.start(
-            partial(write_layer_preview, source, destination, visibility, highlighted, mode), ready, priority=1,
-        )
+        self.jobs.start(build_preview, ready, priority=1)
 
     def _toggle_layer_compare(self, key, checked):
         (self.layer_excluded.discard if checked else self.layer_excluded.add)(key)
@@ -832,6 +865,7 @@ class Window(QMainWindow):
     def _display_mode(self, mode):
         for index, preview in enumerate(self.previews):
             preview.setVisible(mode in (0, index + 1))
+        self.plan_preload_timer.start()
         self.settings.setValue("view/display", mode)
 
     def _sync_view(self, index):
@@ -1032,6 +1066,8 @@ class Window(QMainWindow):
 
     def _show_screen(self, result):
         self.stack.setCurrentIndex(int(result))
+        if not result:
+            self.plan_preload_timer.start()
         self.display_controls.setVisible(not result)
         self.result_controls.setVisible(result)
         margins = self.footer_row.contentsMargins()
@@ -1179,7 +1215,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.11")
+    app.setApplicationVersion("0.12")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

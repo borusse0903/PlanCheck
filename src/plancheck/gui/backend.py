@@ -1,6 +1,7 @@
 """Adapter für PDFium und die PlanCheck-Engine. Aufrufe laufen im Worker."""
 
 from dataclasses import dataclass, replace
+from itertools import groupby, repeat
 from math import ceil, isfinite, sqrt
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 import pikepdf
 import pypdfium2
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 
 from ..compare import ComparisonOptions
 from ..extract import _pdfium_lock
@@ -18,7 +19,6 @@ from ..pdf_export import (
     DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR, PdfExportOptions, export_pdf_result, protect_pdf_inputs,
 )
 from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
-from ..plan_frame import source_frames
 
 from .picking import (
     DimensionAnnotationSelection, LineSelection, NativeDimensionInkSelection, ObjectGroupSelection, highlight_object,
@@ -38,14 +38,13 @@ class PageSize:
 class PlanInfo:
     sizes: tuple[PageSize, ...]
     layers: tuple[PdfLayer, ...]
-    has_frame: bool = False
 
 
 def inspect_plan(path):
     with pikepdf.open(path) as document:
         scales = tuple(float(page.obj.get("/UserUnit", 1)) for page in document.pages)
         layers = read_layers(document, include_unassigned=True)
-    return PlanInfo(page_sizes(path, scales), layers, any(page.elements for page in source_frames(path).pages))
+    return PlanInfo(page_sizes(path, scales), layers)
 
 
 def page_sizes(path, scales=None):
@@ -60,6 +59,11 @@ def page_sizes(path, scales=None):
         if any(not isfinite(scale) or scale <= 0 for scale in scales):
             raise ValueError("Ungültige /UserUnit in der PDF-Datei.")
         return tuple(PageSize(*document.get_page_size(index), scale) for index, scale in enumerate(scales))
+
+
+def render_overview(path, index, size, *, grayscale=False, selected=None):
+    return render_region(path, index, size, (0., 0., size.width, size.height),
+                         min(4., 960 / max(size.width, size.height)), grayscale=grayscale, selected=selected)
 
 
 def render_region(path, index, size, region, scale, *, grayscale=False, selected=None):
@@ -115,6 +119,41 @@ def _prepare_preview_marks(page, selected):
     return line, quad
 
 
+def _draw_selected_lines(image, position, line):
+    x, y = position.to_page(0, 0)
+    xx, xy = position.to_page(image.width(), 0)
+    yx, yy = position.to_page(0, image.height())
+    bitmap_to_page = QTransform(
+        (xx - x) / image.width(), (xy - y) / image.width(),
+        (yx - x) / image.height(), (yy - y) / image.height(), x, y,
+    )
+    page_to_bitmap, _ = bitmap_to_page.inverted()
+    caps = (Qt.PenCapStyle.FlatCap, Qt.PenCapStyle.RoundCap, Qt.PenCapStyle.SquareCap)
+    joins = (Qt.PenJoinStyle.SvgMiterJoin, Qt.PenJoinStyle.RoundJoin, Qt.PenJoinStyle.BevelJoin)
+    paints = line.stroke_paints or repeat((0., 1, 0))
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setWorldTransform(page_to_bitmap)
+    for (width, cap, join), group in groupby(zip(line.segments, paints), key=lambda entry: entry[1]):
+        pen = QPen(QColor("#e60000"))
+        pen.setWidthF(width)
+        pen.setCapStyle(caps[cap])
+        pen.setJoinStyle(joins[join])
+        painter.setPen(pen)
+        path = QPainterPath()
+        previous = None
+        for (start, end), _ in group:
+            if start == end:
+                painter.drawPoint(QPointF(*start))
+                continue
+            if start != previous:
+                path.moveTo(QPointF(*start))
+            path.lineTo(QPointF(*end))
+            previous = end
+        painter.drawPath(path)
+    painter.end()
+
+
 def _render_bitmap(page, crop, scale, grayscale, line, quad, selected):
     bitmap = page.render(scale=scale, crop=crop)
     try:
@@ -131,18 +170,7 @@ def _render_bitmap(page, crop, scale, grayscale, line, quad, selected):
             QImage.Format.Format_RGB888,
         ).copy()
         if line is not None:
-            position = bitmap.get_posconv(page)
-            painter = QPainter(image)
-            pen = QPen(QColor("#e60000"), 2)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            for a, b in line.segments:
-                start, end = QPointF(*position.to_bitmap(*a)), QPointF(*position.to_bitmap(*b))
-                if start == end:
-                    painter.drawPoint(start)
-                else:
-                    painter.drawLine(start, end)
-            painter.end()
+            _draw_selected_lines(image, bitmap.get_posconv(page), line)
         if quad:
             position = bitmap.get_posconv(page)
             polygon = QPolygonF([QPointF(*position.to_bitmap(*point)) for point in quad])

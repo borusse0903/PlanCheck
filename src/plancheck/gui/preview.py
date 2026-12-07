@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from . import theme
-from .backend import render_region, render_tiles
+from .backend import PREVIEW_PIXEL_BUDGET, render_overview, render_tiles
 from .preview_tiles import TILE_BLEED, TileCache, TileGrid, level_for_scale
 
 
@@ -33,14 +33,17 @@ class Canvas(QWidget):
         self.tile_cache = TileCache()
         self.document_revision = 0
         self.selection_revision = 0
+        self.painted_state = None
         self.rendering = False
         self.timer = QTimer(self, interval=40, singleShot=True)
         self.timer.timeout.connect(self._render)
+        self.prefetch_timer = QTimer(self, interval=250, singleShot=True)
+        self.prefetch_timer.timeout.connect(partial(self._render, prefetch=True))
         self.setMinimumSize(100, 100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName("Planvorschau")
 
-    def set_document(self, path, sizes=(), preserve=False, *, grayscale=False):
+    def set_document(self, path, sizes=(), preserve=False, *, grayscale=False, overview=None):
         self.path = path
         self.selected = None
         self.setToolTip("")
@@ -51,6 +54,9 @@ class Canvas(QWidget):
             self.zoom, self.center = 1.0, QPointF(.5, .5)
         self.document_revision += 1
         self.tile_cache.clear()
+        if overview is not None and overview[0] == self.index:
+            key = (self._render_state(),)
+            self.tile_cache.put(key, overview[1], {key})
         self.invalidate(immediate=True)
         self.changed.emit()
 
@@ -67,6 +73,7 @@ class Canvas(QWidget):
         self.invalidate(immediate=True)
 
     def invalidate(self, *, immediate=False):
+        self.prefetch_timer.stop()
         self.timer.start(0 if immediate else 40)
         self.update()
 
@@ -118,9 +125,12 @@ class Canvas(QWidget):
 
     def is_sharp(self):
         geometry = self._tile_view(self._rect())
-        return geometry is not None and (
-            self._overview_covers(self.image, geometry[0])
-            or all(key in self.tile_cache for key in self._visible_keys(self._render_state(), *geometry))
+        return geometry is not None and self._is_sharp(self._render_state(), *geometry)
+
+    def _is_sharp(self, state, grid, view):
+        return (
+            self._overview_covers(self.tile_cache.get((state,)), grid)
+            or all(key in self.tile_cache for key in self._visible_keys(state, grid, view))
         )
 
     @staticmethod
@@ -153,15 +163,22 @@ class Canvas(QWidget):
         if self.sizes:
             p.fillRect(rect, QColor("white"))
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            overview = self.image
+            geometry = self._tile_view(rect)
+            state = self._render_state()
+            if geometry is not None:
+                # Keep the last complete frame while a click replaces the
+                # mark. The low-resolution overview thickens fine strokes.
+                if self._is_sharp(state, *geometry):
+                    self.painted_state = state
+                elif self.painted_state is not None and self.painted_state[:3] == state[:3]:
+                    state = self.painted_state
+            overview = self.tile_cache.get((state,))
             if overview is None:
                 overview = self.tile_cache.get((self._render_state(unmarked=True),))
             if overview is not None:
                 p.drawImage(rect, overview)
-            geometry = self._tile_view(rect)
-            if geometry is not None and not self._overview_covers(self.image, geometry[0]):
+            if geometry is not None and not self._overview_covers(overview, geometry[0]):
                 grid, view = geometry
-                state = self._render_state()
                 known = [level for level in self.tile_cache.levels(state) if level != grid.level]
                 if known:
                     fallback = min(known, key=lambda level: abs(level-grid.level))
@@ -204,7 +221,7 @@ class Canvas(QWidget):
             keys.update(self._visible_keys(state, *geometry))
         return keys
 
-    def _render(self):
+    def _render(self, *, prefetch=False):
         if self.rendering or not self.sizes or not self.isVisible():
             return
         state = self._render_state()
@@ -214,9 +231,7 @@ class Canvas(QWidget):
         needs_overview = overview not in self.tile_cache
         if needs_overview:
             key_list = [overview]
-            scale = min(4., 960 / max(page.width, page.height))
-            render = partial(render_region, self.path, self.index, page,
-                             (0., 0., page.width, page.height), scale, **options)
+            render = partial(render_overview, self.path, self.index, page, **options)
             priority = 1
         else:
             geometry = self._tile_view(self._rect())
@@ -229,6 +244,9 @@ class Canvas(QWidget):
             key_list = [key for key in visible if key not in self.tile_cache][:6]
             priority = 0
             if not key_list:
+                if not prefetch:
+                    self.prefetch_timer.start()
+                    return
                 neighbors = [(state, grid.level, x, y) for x, y in grid.coordinates(view, margin=1)]
                 bordered = [key for key in neighbors if key not in visible][:2]
                 key_list = [key for key in bordered if key not in self.tile_cache]
@@ -236,6 +254,15 @@ class Canvas(QWidget):
             if not key_list:
                 return
             boxes = [grid.box(key[2], key[3], TILE_BLEED) for key in key_list]
+            # Keep each batch within one PDFium paint. Six disjoint tile
+            # paints can cost much more on a dense vector sheet.
+            while len(boxes) > 1:
+                width = max(box[2] for box in boxes) - min(box[0] for box in boxes)
+                height = max(box[3] for box in boxes) - min(box[1] for box in boxes)
+                if width * height <= PREVIEW_PIXEL_BUDGET:
+                    break
+                key_list.pop()
+                boxes.pop()
             render = partial(render_tiles, self.path, self.index, page, boxes, grid.scale, **options)
 
         self.rendering = True

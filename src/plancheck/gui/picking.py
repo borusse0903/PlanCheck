@@ -1,7 +1,7 @@
 """PDFium hit testing in the coordinate system of the displayed page."""
 
 from ctypes import c_double, c_float, c_int
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from functools import lru_cache
 from io import BytesIO
@@ -17,6 +17,7 @@ from PySide6.QtGui import QPainterPath, QPolygonF
 
 from shapely.geometry import LineString, MultiPoint, Point
 
+from .arc_picking import chord_arcs
 from .dimension_ocr import check_drawn_dimension
 from .dimension_picking import drawn_dimensions
 from .dimension_values import LabelEvidence, check_measurements
@@ -25,7 +26,7 @@ from .pattern_picking import PatternIndex
 
 from ..extract import analyze_pdf, _clip_paths, _color, _mark_string, _pdfium_lock, _segments
 from ..model import Affine, PathElement, TextElement
-from ..normalize import normalize_page, _sheet_transform
+from ..normalize import normalize_page, _sheet_transform, _styles
 from ..pdf_content import instruction
 from ..pdf_layers import read_layers
 from ..plan_frame import detect_frame
@@ -212,6 +213,25 @@ def _dimension_annotations(page):
 @dataclass(frozen=True)
 class LineSelection:
     segments: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
+    stroke_paints: tuple[tuple[float, int, int], ...] = field(default=(), kw_only=True)
+
+
+def _stroke_paint(segment, source):
+    a, b = segment
+    direction = b[0] - a[0], b[1] - a[1]
+    style = source.style
+    width = _styles(style, source, 1, direction).get("stroke_width_mm")
+    return width or 0., style.line_cap or 0, style.line_join or 0
+
+
+def _selection_paint(segment, refs, paths):
+    source = next((paths[ref] for ref in refs if ref in paths), None)
+    return (0., 0, 0) if source is None else _stroke_paint(segment, source)
+
+
+@dataclass(frozen=True)
+class ArcSelection(LineSelection):
+    pass
 
 
 @dataclass(frozen=True)
@@ -227,6 +247,11 @@ class DrawnDimensionSelection(LineSelection):
 
 @dataclass(frozen=True)
 class _LegacyPatternSelection(LineSelection):
+    pass
+
+
+@dataclass(frozen=True)
+class _HatchStripSelection(LineSelection):
     pass
 
 
@@ -301,7 +326,7 @@ def _vector_label_selections(page, sheet):
                 shaped_paths += 1
 
 
-def _native_dimension_selection(item, texts, sheet):
+def _native_dimension_selection(item, texts, sheet, paths):
     coordinates = tuple(item.geometry.coords)
     a, b = coordinates[0], coordinates[-1]
     length = hypot(b[0]-a[0], b[1]-a[1])
@@ -315,8 +340,8 @@ def _native_dimension_selection(item, texts, sheet):
     stations = tuple(map(along, coordinates))
     if item.dimension_members:
         inverse = sheet.inverse()
-        segments = tuple(tuple(map(inverse.apply, member.geometry.coords))
-                         for member in item.dimension_members if member.kind == "line")
+        members = [member for member in item.dimension_members if member.kind == "line"]
+        segments = tuple(tuple(map(inverse.apply, member.geometry.coords)) for member in members)
         evidence = []
         for section, refs in enumerate(item.dimension_label_refs):
             if not refs or any(ref not in texts for ref in refs):
@@ -332,6 +357,8 @@ def _native_dimension_selection(item, texts, sheet):
         return NativeDimensionInkSelection(
             segments, tuple(ref for refs in item.dimension_label_refs for ref in refs),
             check_measurements(stations, evidence),
+            stroke_paints=tuple(_selection_paint(segment, member.object_paths, paths)
+                                for segment, member in zip(segments, members)),
         )
     evidence = []
     for ref in item.object_paths:
@@ -358,7 +385,7 @@ def _group_selections(source, index, modified, size):
     sheet = _sheet_transform(page)
     sheet_to_pdf = sheet.inverse()
     primitives, _ = normalize_page(page, frozenset({"line", "curve", "dimension", "hatch", "text"}), .1,
-                                   geometric_dimensions=True)
+                                   geometric_dimensions=True, preserve_hatch_segments=True)
     compound_paths = {
         element.object_path for element in page.elements
         if isinstance(element, PathElement)
@@ -367,6 +394,7 @@ def _group_selections(source, index, modified, size):
     }
     lines, objects, dimensions = {}, {}, {}
     texts = {element.object_path: element for element in page.elements if isinstance(element, TextElement)}
+    paths = {element.object_path: element for element in page.elements if isinstance(element, PathElement)}
     frame = detect_frame(page)
     if frame:
         refs = tuple(element.object_path for element in frame)
@@ -374,7 +402,7 @@ def _group_selections(source, index, modified, size):
         objects.update((ref, selection) for ref in refs)
     for item in primitives:
         if item.kind == "dimension" and item.dimension_members:
-            selection = _native_dimension_selection(item, texts, sheet)
+            selection = _native_dimension_selection(item, texts, sheet, paths)
             a, *_, b = item.geometry.coords
             baseline = LineString(tuple(map(sheet_to_pdf.apply, (a, b))))
             ink = {}
@@ -391,7 +419,7 @@ def _group_selections(source, index, modified, size):
             points = [point[0] for _, point in item.vector]
             pieces = zip(points[::2], points[1::2])
         elif item.kind in {"dimension", "hatch"} or (item.kind == "text" and len(item.object_paths) > 1):
-            selection = (_native_dimension_selection(item, texts, sheet) if item.kind == "dimension"
+            selection = (_native_dimension_selection(item, texts, sheet, paths) if item.kind == "dimension"
                          else ObjectGroupSelection(item.object_paths))
             objects.update((ref, selection) for ref in item.object_paths)
             continue
@@ -412,16 +440,31 @@ def _group_selections(source, index, modified, size):
             geometry = item.comparison_geometry
             parts = (geometry,) if geometry.geom_type == "LineString" else geometry.geoms
             pieces = ((a, b) for part in parts for a, b in zip(part.coords, list(part.coords)[1:]))
-        selection_type = _LegacyPatternSelection if item.pattern_inferred else LineSelection
-        selection = selection_type(tuple((sheet_to_pdf.apply(a), sheet_to_pdf.apply(b)) for a, b in pieces))
+        if item.kind == "hatch":
+            selection_type = _HatchStripSelection
+        else:
+            selection_type = _LegacyPatternSelection if item.pattern_inferred else LineSelection
+        segments = tuple((sheet_to_pdf.apply(a), sheet_to_pdf.apply(b)) for a, b in pieces)
+        paints = tuple(_selection_paint(segment, item.object_paths, paths) for segment in segments)
+        selection = selection_type(segments, stroke_paints=paints)
         for ref in item.object_paths:
             lines.setdefault(ref, []).append(selection)
     for selection in _vector_label_selections(page, sheet):
         if not any(ref in objects for ref in selection.object_paths):
             objects.update((ref, selection) for ref in selection.object_paths)
+    for element in page.elements:
+        if isinstance(element, PathElement) and element.object_path not in objects:
+            arcs = []
+            for pieces in chord_arcs(element, sheet):
+                segments = tuple((sheet_to_pdf.apply(a), sheet_to_pdf.apply(b)) for a, b in pieces)
+                arcs.append(ArcSelection(segments, stroke_paints=tuple(_stroke_paint(segment, element)
+                                                                       for segment in segments)))
+            if arcs:
+                lines.setdefault(element.object_path, [])[:0] = arcs
     for group in drawn_dimensions(page, sheet):
         segments = tuple((sheet_to_pdf.apply(mark.start), sheet_to_pdf.apply(mark.end)) for mark in group.segments)
-        selection = DrawnDimensionSelection(segments, group.stations)
+        paints = tuple(_stroke_paint(segment, paths[mark.ref]) for segment, mark in zip(segments, group.segments))
+        selection = DrawnDimensionSelection(segments, group.stations, stroke_paints=paints)
         axis = group.axis
         origin = group.baselines[0].start
         coordinate = origin[0] * axis[0] + origin[1] * axis[1]
@@ -433,7 +476,7 @@ def _group_selections(source, index, modified, size):
             by_ref.setdefault(mark.ref, []).append(LineString(segment))
         for ref, ink in by_ref.items():
             dimensions.setdefault(ref, []).append((selection, ink, baseline, group))
-    return lines, objects, PatternIndex(page, sheet), HatchIndex(page, sheet), sheet_to_pdf, dimensions
+    return lines, objects, PatternIndex(page, sheet), HatchIndex(page, sheet), sheet_to_pdf, dimensions, paths
 
 
 def prepare_selection(source, index):
@@ -477,7 +520,7 @@ def pick_element(source, index, position, tolerance):
     if hit is None:
         return None
     _, _, _, path, layer, stroke_limit = hit
-    lines, objects, patterns, hatches, inverse, dimensions = prepare_selection(source, index)
+    lines, objects, patterns, hatches, inverse, dimensions, paths = prepare_selection(source, index)
     if stroke_limit is not None and (path not in objects or isinstance(objects[path], VectorLabelSelection)):
         point = Point(x.value, y.value)
         nearby = [(min(line.distance(point) for line in ink), baseline.distance(point), selection, group)
@@ -502,16 +545,21 @@ def pick_element(source, index, position, tolerance):
             distance, group = distances[0]
             if distance > stroke_limit:
                 group = None
-        if group is not None and len(group.segments) > 1 and not isinstance(group, _LegacyPatternSelection):
+        if (group is not None and len(group.segments) > 1
+                and not isinstance(group, (_LegacyPatternSelection, _HatchStripSelection))):
             return group, layer
         if path not in objects:
             marks = hatches.pick(path, (x.value, y.value), stroke_limit)
+            if isinstance(group, _HatchStripSelection) and len(marks) < len(group.segments):
+                return group, layer
             if not marks:
                 marks = patterns.pick(path, (x.value, y.value), stroke_limit)
             if marks:
+                segments = tuple((inverse.apply(mark.start), inverse.apply(mark.end)) for mark in marks)
                 return PatternSelection(
-                    tuple((inverse.apply(mark.start), inverse.apply(mark.end)) for mark in marks),
-                    tuple(mark.ref for mark in marks),
+                    segments, tuple(mark.ref for mark in marks),
+                    stroke_paints=tuple(_stroke_paint(segment, paths[mark.ref])
+                                        for segment, mark in zip(segments, marks)),
                 ), layer
         if group is not None:
             return group, layer
