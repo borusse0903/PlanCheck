@@ -1,9 +1,9 @@
 # PlanCheck für Windows x64
 
-Die Windows-Ausgabe umfasst ein portables ZIP und einen Installer für den aktuellen Benutzer. Nach vollständigem Entpacken des ZIP
+Die Windows-Ausgabe umfasst ein portables ZIP. Ab Version 1.0 kommt ein Installer für den aktuellen Benutzer hinzu. Nach vollständigem Entpacken des ZIP
 startet `PlanCheck.exe` die Anwendung mit der mitgelieferten Python-Laufzeit.
 Der Ordner `Beispiele` enthält ein synthetisches Planpaar. Die separate
-SHA-256-Dateien ermöglichen die Prüfung beider Downloads. Der Installer verwendet standardmäßig `%LOCALAPPDATA%\Programs\PlanCheck`.
+Eine SHA-256-Datei ermöglicht die Prüfung jedes Downloads. Der Installer verwendet ab Version 1.0 standardmäßig `%LOCALAPPDATA%\Programs\PlanCheck`.
 
 ## Build nachbauen
 
@@ -63,14 +63,14 @@ Zertifikat samt privatem Schlüssel und den temporären Vertrauenseintrag.
 
 SignTool signiert die selbst erzeugten EXE- und gegebenenfalls MSI-Dateien
 außerhalb der mitgelieferten Laufzeit mit SHA-256 und einem RFC-3161-Zeitstempel
-von DigiCert. Signiert werden `PlanCheck.exe` und die separat mit Inno Setup erzeugte Setup-EXE. Der Installer enthält den bereits signierten Launcher. Für jede signierte
+von DigiCert. Signiert wird `PlanCheck.exe`. Ab Version 1.0 wird auch die separat mit Inno Setup erzeugte Setup-EXE signiert. Sie enthält den bereits signierten Launcher. Für jede signierte
 Datei erwartet der Workflow den Authenticode-Status `Valid`, einen
 Zeitstempel und den Thumbprint
 `68CEE60ACC07E3A03A48DEF96A79E603B20F4294` des Zertifikats von
 Horn und Horn Ingenieure.
 
 Erst nach erfolgreicher Signaturprüfung werden ZIP und Prüfsummen erstellt. Der
-Windows-Probelauf prüft das entpackte ZIP, die stille Installation im Benutzerprofil und den PDF-Export aus beiden Laufzeiten. Bei einem
+Windows-Probelauf prüft das entpackte ZIP und den PDF-Export. Ab Version 1.0 prüft er zusätzlich die stille Installation im Benutzerprofil und den PDF-Export der installierten Anwendung. Bei einem
 Fehler stoppt der Workflow vor der Veröffentlichung. Das bereits veröffentlichte
 ZIP eines älteren Releases bleibt wie veröffentlicht verfügbar.
 
