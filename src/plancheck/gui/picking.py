@@ -18,6 +18,7 @@ from PySide6.QtGui import QPainterPath, QPolygonF
 from shapely.geometry import LineString, MultiPoint, Point
 
 from .arc_picking import chord_arcs
+from .axis_picking import axis_groups
 from .dimension_ocr import check_drawn_dimension
 from .dimension_picking import drawn_dimensions
 from .dimension_values import LabelEvidence, check_measurements
@@ -261,6 +262,11 @@ class ObjectGroupSelection:
 
 
 @dataclass(frozen=True)
+class AxisSelection(ObjectGroupSelection):
+    pass
+
+
+@dataclass(frozen=True)
 class NativeDimensionSelection(ObjectGroupSelection):
     measurement_checks: tuple = ()
 
@@ -452,6 +458,8 @@ def _group_selections(source, index, modified, size):
     for selection in _vector_label_selections(page, sheet):
         if not any(ref in objects for ref in selection.object_paths):
             objects.update((ref, selection) for ref in selection.object_paths)
+    for ref, members in axis_groups(paths, texts, sheet):
+        objects.setdefault(ref, AxisSelection(members))
     for element in page.elements:
         if isinstance(element, PathElement) and element.object_path not in objects:
             arcs = []
@@ -461,7 +469,7 @@ def _group_selections(source, index, modified, size):
                                                                        for segment in segments)))
             if arcs:
                 lines.setdefault(element.object_path, [])[:0] = arcs
-    for group in drawn_dimensions(page, sheet):
+    for group in drawn_dimensions(page, sheet, detailed_labels=True):
         segments = tuple((sheet_to_pdf.apply(mark.start), sheet_to_pdf.apply(mark.end)) for mark in group.segments)
         paints = tuple(_stroke_paint(segment, paths[mark.ref]) for segment, mark in zip(segments, group.segments))
         selection = DrawnDimensionSelection(segments, group.stations, stroke_paints=paints)
@@ -532,7 +540,7 @@ def pick_element(source, index, position, tolerance):
             if group is not None:
                 selection = replace(selection, measurement_checks=check_drawn_dimension(group))
             return selection, layer
-    if path in objects and isinstance(objects[path], VectorLabelSelection):
+    if path in objects and isinstance(objects[path], (AxisSelection, VectorLabelSelection)):
         return objects[path], layer
     if stroke_limit is not None:
         groups = lines.get(path, ())

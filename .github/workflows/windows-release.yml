@@ -41,7 +41,11 @@ jobs:
             git merge-base --is-ancestor HEAD refs/remotes/origin/main
             version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
             [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-            test "$GITHUB_REF_NAME" = "v$version"
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [[ "$tag_version" != "$version" ]]; then
+              [[ "$tag_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?-rc\.[1-9][0-9]*$ ]]
+              test "${tag_version%-rc.*}" = "$version"
+            fi
           fi
       - name: Cross-build and stage the portable app
         id: stage
@@ -88,6 +92,29 @@ jobs:
           CODE_SIGNING_PFX: ${{ secrets.CODE_SIGNING_PFX }}
           CODE_SIGNING_PASSWORD: ${{ secrets.CODE_SIGNING_PASSWORD }}
         run: ./tools/windows/sign.ps1 -BuildDirectory "$env:RUNNER_TEMP/staged/$env:PACKAGE_NAME"
+      - name: Compile the per-user Windows installer
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+              choco install innosetup -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $app = Join-Path $env:RUNNER_TEMP "staged/$env:PACKAGE_NAME"
+          $installer = Join-Path $env:RUNNER_TEMP 'installer'
+          $null = New-Item -Path $installer -ItemType Directory
+          $version = (Select-String -Path pyproject.toml -Pattern '^version = "([^"]+)"$').Matches.Groups[1].Value
+          & $compiler "/DAppSource=$app" "/DAppVersion=$version" "/DOutputDirectory=$installer" "/DSetupName=$env:PACKAGE_NAME-Setup" tools/windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Sign and verify the installer
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          CODE_SIGNING_PFX: ${{ secrets.CODE_SIGNING_PFX }}
+          CODE_SIGNING_PASSWORD: ${{ secrets.CODE_SIGNING_PASSWORD }}
+        run: ./tools/windows/sign.ps1 -BuildDirectory "$env:RUNNER_TEMP/installer" -RequiredFile "$env:PACKAGE_NAME-Setup.exe"
+
       - name: Package the signed build and write its SHA-256 checksum
         shell: pwsh
         run: |
@@ -99,6 +126,10 @@ jobs:
           [IO.Compression.ZipFile]::CreateFromDirectory($app, $archive, 'Optimal', $true)
           $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -LiteralPath "$archive.sha256" -Value "$digest  $name" -Encoding ascii
+          $installer = "$env:PACKAGE_NAME-Setup.exe"
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/installer/$installer" -Destination $release
+          $digest = (Get-FileHash -LiteralPath "$release/$installer" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$release/$installer.sha256" -Value "$digest  $installer" -Encoding ascii
       - name: Test the packaged Windows runtime and PDF export
         shell: pwsh
         env:
@@ -118,6 +149,24 @@ jobs:
           }
           & "$app/runtime/python.exe" -I -B tools/windows/smoke.py "$app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test silent installation and the installed runtime
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP "release/$env:PACKAGE_NAME-Setup.exe"
+          $expected = ((Get-Content "$setup.sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $expected) { throw 'Setup checksum mismatch.' }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs/PlanCheck'
+          $run = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "Setup failed: $($run.ExitCode)" }
+          if ((Get-FileHash "$app/PlanCheck.exe").Hash -ne
+              (Get-FileHash "$env:RUNNER_TEMP/staged/$env:PACKAGE_NAME/PlanCheck.exe").Hash) {
+              throw 'Installed launcher does not match the verified launcher.'
+          }
+          & "$app/runtime/python.exe" -I -B tools/windows/smoke.py "$app"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-signed-release
@@ -140,28 +189,31 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-signed-release
-      - name: Publish the verified ZIP and checksum
+      - name: Publish verified Windows packages
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
           zip="$PACKAGE_NAME.zip"
-          sha256sum -c "$zip.sha256"
+          setup="$PACKAGE_NAME-Setup.exe"
+          sha256sum -c "$zip.sha256" "$setup.sha256"
+          release_flags=()
+          [[ "$tag" != *-rc.* ]] || release_flags+=(--prerelease)
           if ! gh release view "$tag" --json tagName >/dev/null; then
-            gh release create "$tag" --verify-tag --draft --title "PlanCheck ${tag#v}" \
-              --notes 'Signierter portabler Windows-x64-Build. ZIP vollständig entpacken und PlanCheck.exe starten.'
+            gh release create "$tag" --verify-tag --draft "${release_flags[@]}" --title "PlanCheck ${tag#v}" \
+              --notes 'Signierter Windows-x64-Build. Portable ZIP und Installer für den aktuellen Benutzer. Experimenteller Maßkettenvergleich standardmäßig deaktiviert.'
           fi
           if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false ]; then
             mkdir verified
-            gh release download "$tag" --pattern "$zip*" --dir verified
-            (cd verified && sha256sum -c "$zip.sha256")
+            gh release download "$tag" --pattern "$zip*" --pattern "$setup*" --dir verified
+            (cd verified && sha256sum -c "$zip.sha256" "$setup.sha256")
             exit 0
           fi
           release_api="$(gh release view "$tag" --json apiUrl --jq .apiUrl)"
-          gh release upload "$tag" "$zip" "$zip.sha256" --clobber
-          for asset in "$zip" "$zip.sha256"; do
+          gh release upload "$tag" "$zip" "$zip.sha256" "$setup" "$setup.sha256" --clobber
+          for asset in "$zip" "$zip.sha256" "$setup" "$setup.sha256"; do
             expected="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
             actual="$(gh api "$release_api" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
             test "$actual" = "$expected"
           done
-          gh release edit "$tag" --draft=false
+          gh release edit "$tag" --draft=false "${release_flags[@]}"
           gh release view "$tag" --json assets --jq '.assets[].url'

@@ -541,6 +541,87 @@ def test_picking_dimension_connects_split_interval_with_neighboring_ticks(app, t
     assert parallel != first
 
 
+def test_picking_dimension_recovers_end_ticks_from_separate_pdf_paths(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import DrawnDimensionSelection, pick_element
+
+    source = tmp_path / "detached-dimension-ticks.pdf"
+    commands = [
+        ".3 w 40 8 m 40 42 l 38 10 m 45 10 l 38 40 m 45 40 l S",
+        "39 9 m 41 11 l 39 39 m 41 41 l S",
+        "42 23 m 45 23 l S 42 25 m 45 25 l S 42 27 m 45 27 l S",
+        "40 38 m 40 80 l 38 40 m 45 40 l 38 78 m 45 78 l S",
+        "39 39 m 41 41 l 39 77 m 41 79 l S",
+        "42 54 m 45 54 l S 42 56 m 45 56 l S 42 58 m 45 58 l S",
+        "52 10 m 52 78 l S",
+    ]
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(" ".join(commands).encode())
+        pdf.save(source)
+
+    def select(x, y):
+        return pick_element(source, 0, (x / 100, 1 - y / 100), .1)[0]
+
+    group = select(40, 22)
+    assert isinstance(group, DrawnDimensionSelection)
+    assert len(group.stations) == 3
+    assert select(40, 62) == select(40.65, 78.65) == group
+    assert not isinstance(select(52, 48), DrawnDimensionSelection)
+
+
+def test_picking_axis_groups_labelled_marker_with_native_dash(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import AxisSelection, pick_element
+
+    source = tmp_path / "axis-marker.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(140, 100))
+        page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(
+            F1=pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
+                                  BaseFont=pikepdf.Name.Helvetica)))
+        page.Contents = pdf.make_stream(
+            b".4 w [8 3] 0 d 20 60 m 105 60 l S [] 0 d "
+            b"105 60 m 112 67 l 119 60 l 112 53 l h S "
+            b"BT /F1 5 Tf 109 58 Td (A2) Tj ET "
+            b"[8 3] 0 d 20 43 m 105 43 l S"
+        )
+        pdf.save(source)
+
+    def select(x, y):
+        return pick_element(source, 0, (x / 140, 1 - y / 100), .12)[0]
+
+    selected = select(24, 60)
+    assert isinstance(selected, AxisSelection)
+    assert selected == select(108.5, 63.5) == select(111, 59)
+    assert not isinstance(select(24, 43), AxisSelection)
+
+
+def test_picking_dimension_follows_leader_to_offset_vector_label(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import DrawnDimensionSelection, pick_element
+
+    source = tmp_path / "offset-label.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(
+            (".3 w 8 50 m 52 50 l 10 45 m 10 55 l 50 45 m 50 55 l "
+             "9 49 m 11 51 l 49 49 m 51 51 l S "
+             "30 50 m 47 74 l 61 74 l S "
+             "49 75 m 49 78 l S 51 75 m 51 78 l S 53 75 m 53 78 l S "
+             + "85 19 m 86 19 l S " * 41).encode()
+        )
+        pdf.save(source)
+
+    def select(x, y):
+        return pick_element(source, 0, (x / 100, 1 - y / 100), .10)[0]
+
+    group = select(20, 50)
+    assert isinstance(group, DrawnDimensionSelection)
+    assert group == select(51, 76) == select(58, 74)
+    assert not isinstance(select(85.5, 19), DrawnDimensionSelection)
+
+
 def test_picking_dimension_annotation_on_a_rotated_page(app, tmp_path):
     import pikepdf
     from plancheck.gui.backend import PageSize, render_region
@@ -693,6 +774,39 @@ def test_picking_crossed_hatch_marks_both_directions_in_one_face(app, tmp_path):
         actual = {tuple((round(x, 3), round(y, 3)) for x, y in segment) for segment in first.segments}
         assert actual == {tuple((round(x, 3), round(y, 3)) for x, y in segment)
                           for family in families for segment in family}
+
+
+def test_picking_hatch_and_outline_in_same_pdf_path(app, tmp_path):
+    import pikepdf
+    from shapely.geometry import LineString, box
+    from plancheck.gui.picking import LineSelection, PatternSelection, pick_element
+
+    source = tmp_path / "shared-outline-and-hatch.pdf"
+    face = box(20, 20, 45, 37)
+    segments = []
+    for slope in (.6, -1.2):
+        for offset in range(5, 70, 5):
+            part = face.intersection(LineString(((20, offset), (45, offset + 25 * slope))))
+            if part.geom_type == "LineString" and part.length > .25:
+                segments.append(tuple(part.coords))
+    marks = " ".join(f"{x} {y} m {u} {v} l" for (x, y), (u, v) in segments)
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(f".3 w 20 20 25 17 re {marks} S".encode())
+        pdf.save(source)
+
+    def select(x, y):
+        return pick_element(source, 0, (x / 100, 1 - y / 100), .08)[0]
+
+    picks = [select(x + .37 * (u - x), y + .37 * (v - y)) for (x, y), (u, v) in segments]
+    selection = picks[0]
+    assert isinstance(selection, PatternSelection)
+    assert all(result == selection for result in picks)
+    assert len(selection.segments) == len(segments)
+    edge = select(31.5, 20)
+    assert isinstance(edge, LineSelection)
+    assert len(edge.segments) == 1
+    assert all(y == pytest.approx(20) for _, y in edge.segments[0])
 
 
 @pytest.mark.parametrize("shape", ["L", "T", "joint"])
@@ -1589,6 +1703,55 @@ def test_opening_plan_prepares_selection_and_early_click_reuses_it(app, window, 
     wait(app, lambda: canvas.selected == (0,))
     assert starts == [(source, 0), (source, 0)]
     assert original.cache_info().misses == before + 1
+
+
+@pytest.mark.parametrize("switch", ["none", "page", "pdf"])
+def test_early_pick_reserves_preparation_and_discards_stale_result(app, window, tmp_path, monkeypatch, switch):
+    from threading import Event
+
+    import pikepdf
+
+    source, replacement = (tmp_path / name for name in ("early.pdf", "replacement.pdf"))
+    for path in (source, replacement):
+        with pikepdf.Pdf.new() as pdf:
+            for _ in range(2):
+                page = pdf.add_blank_page(page_size=(100, 100))
+                page.Contents = pdf.make_stream(b"1 w 10 50 m 90 50 l S")
+            pdf.save(path)
+
+    entered, finish = Event(), Event()
+    preloads = []
+
+    def pick(*_args):
+        entered.set()
+        if not finish.wait(5):
+            raise TimeoutError("Test did not release first click")
+        return (0,), None
+
+    monkeypatch.setattr("plancheck.gui.app.pick_element", pick)
+    monkeypatch.setattr("plancheck.gui.app.prepare_selection", lambda *args: preloads.append(args))
+    window.set_file(0, source)
+    canvas = window.previews[0].canvas
+    wait(app, lambda: canvas.image is not None)
+    window.plan_preload_timer.stop()
+    window._pick_plan_element(0, (.5, .5), .2)
+    try:
+        wait(app, entered.is_set)
+        window._prepare_plan_selection(0)
+        assert not preloads
+        canvas.set_view(2., QPointF(.6, .4))
+        assert canvas.zoom == 2. and canvas.center == QPointF(.6, .4)
+        assert canvas.grab().toImage().width() > 0
+        if switch == "page":
+            canvas.set_view(1., QPointF(.5, .5), 1)
+            canvas.set_view(1., QPointF(.5, .5), 0)
+        elif switch == "pdf":
+            window.set_file(0, replacement)
+    finally:
+        finish.set()
+
+    wait(app, lambda: (source, 0) not in window.selection_preparing)
+    assert canvas.selected == ((0,) if switch == "none" else None)
 
 
 def test_pointer_selects_only_clicked_element_and_indicates_layer(app, window, tmp_path):

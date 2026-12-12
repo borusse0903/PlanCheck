@@ -102,7 +102,6 @@ def _projection(old, new, tolerance, move_limit):
 
 def dimension_pairs(before, after, tolerance, move_limit):
     candidates = defaultdict(list)
-    incoming = defaultdict(int)
     for i, old in before.items():
         for j, new in after.items():
             if (bool(old.dimension_labels) != bool(new.dimension_labels)
@@ -111,10 +110,42 @@ def dimension_pairs(before, after, tolerance, move_limit):
             projection = _projection(old, new, tolerance, move_limit)
             if projection is not None:
                 candidates[i].append((j, projection))
-                incoming[j] += 1
-    for i, matches in candidates.items():
-        if len(matches) == 1 and incoming[matches[0][0]] == 1:
-            j, projection = matches[0]
+
+    used = set()
+    for stage in ("stationary", "parallel", "unique"):
+        forward, backward = defaultdict(list), defaultdict(list)
+        for i, matches in candidates.items():
+            for j, projection in matches:
+                if j in used:
+                    continue
+                old, new = before[i], after[j]
+                distance = old.geometry.distance(new.geometry)
+                if stage == "stationary" and old.geometry.hausdorff_distance(new.geometry) > .002:
+                    continue
+                forward[i].append((distance, j, projection))
+                backward[j].append((distance, i))
+        pairs = []
+        for i, matches in forward.items():
+            matches.sort()
+            distance, j, projection = matches[0]
+            reverse = sorted(backward[j])
+            if reverse[0][1] != i:
+                continue
+            if stage == "parallel":
+                a, b = projection
+                values = before[i].properties["measurements"]
+                if (not values or any(value is None for value in values)
+                        or values != after[j].properties["measurements"]
+                        or len(a) != len(b) or any(abs(u-v) > tolerance for u, v in zip(a, b))):
+                    continue
+                if any(len(side) > 1 and side[1][0] - distance <= tolerance for side in (matches, reverse)):
+                    continue
+            elif len(matches) != 1 or len(reverse) != 1:
+                continue
+            pairs.append((i, j, projection))
+        for i, j, projection in pairs:
+            del candidates[i]
+            used.add(j)
             yield i, j, projection
 
 

@@ -324,6 +324,69 @@ def test_masonry_wall_hatch_follows_corner_and_leaves_room_empty(tmp_path):
     assert any(item.kind == "line" and item.object_paths == ((2,),) for item in items)
 
 
+def test_parallel_edges_keep_their_carrier_before_matching_stroke_width(tmp_path):
+    def plan(name, strokes):
+        path = tmp_path / name
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(120, 160))
+            page.Contents = pdf.make_stream(strokes)
+            pdf.save(path)
+        return path
+
+    before = plan("before.pdf", b".4 w 50 20 m 50 120 l S 51 20 m 51 120 l S")
+    after = plan("after.pdf", b"1.2 w 50 20 m 50 120 l S .4 w 51 21 m 51 70 l S 51 70 m 51 121 l S")
+    page, = compare_pdfs(before, after).pages
+    assert len(page.changes) == 2
+    for change in page.changes:
+        old = page.before_elements[change.before_id]
+        new = page.after_elements[change.after_id]
+        assert old.bounds_mm[0] == pytest.approx(new.bounds_mm[0])
+        if old.bounds_mm[0] == pytest.approx(51 * 25.4 / 72):
+            assert change.category == "unchanged"
+        else:
+            assert change.category == "properties_changed"
+            assert change.changed_properties == ("stroke_width_mm",)
+
+
+def test_excluding_hatch_still_reports_changed_wall_edge(tmp_path):
+    from shapely.geometry import LineString, box
+
+    def wall_plan(name, right):
+        face = box(20, 20, right, 30)
+        ink = []
+        for offset in range(-65, 20, 3):
+            part = face.intersection(LineString(((0, offset), (100, 100 + offset))))
+            if part.geom_type == "LineString" and not part.is_empty:
+                (x, y), (u, v) = part.coords
+                ink.append(f"{x} {y} m {u} {v} l")
+        source = tmp_path / name
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(120, 100))
+            layer = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String("Mauerwerk")))
+            pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array([layer]), D=pikepdf.Dictionary())
+            page.Resources.Properties = pikepdf.Dictionary(W=layer)
+            page.Contents = pdf.make_stream(
+                f"/OC /W BDC .6 w 20 20 {right - 20} 10 re S .3 w {' '.join(ink)} S EMC".encode()
+            )
+            pdf.save(source)
+        return source
+
+    old, new = wall_plan("wall-before.pdf", 80), wall_plan("wall-after.pdf", 86)
+    included, = compare_pdfs(old, new, ComparisonOptions(exclude=frozenset())).pages
+    assert any(element.kind == "hatch" for element in included.before_elements)
+    page, = compare_pdfs(old, new, ComparisonOptions(exclude=frozenset({"hatch"}))).pages
+    changes = [change for change in page.changes if change.category != "unchanged"]
+    assert changes
+    for elements, field, x in ((page.before_elements, "before_id", 80), (page.after_elements, "after_id", 86)):
+        edge = x * 25.4 / 72
+        assert any(
+            elements[ref].kind == "line"
+            and abs(elements[ref].bounds_mm[0] - edge) < .01
+            and abs(elements[ref].bounds_mm[2] - edge) < .01
+            for change in changes if (ref := getattr(change, field)) is not None
+        )
+
+
 def test_small_column_hatch_detects_change_from_solid_to_alternating(tmp_path):
     outline = b"20 30 12 12 re S "
     sides = b"26 30 m 32 36 l S 20 36 m 26 42 l S "

@@ -225,6 +225,66 @@ def test_only_changed_line_ends_are_marked(tmp_path, old_line, new_line, old_mar
     assert all(neighborhood(image, x, 70, RED) for x in new_marks)
 
 
+def test_changed_line_halo_preserves_adjacent_unchanged_ink(tmp_path):
+    before = make_pdf(tmp_path / "before.pdf", b".6 w 50 20 m 50 120 l S 51 20 m 51 120 l S")
+    after = make_pdf(tmp_path / "after.pdf", b"1 w 50 20 m 50 120 l S .6 w 51 20 m 51 120 l S")
+    dest = tmp_path / "out.pdf"
+    export_pdf_result(before, after, dest)
+    scale = 16
+    image = render(dest, scale=scale)
+    y = image.height - 1 - 70 * scale
+    assert image.getpixel((51 * scale, y)) == (0, 0, 0)
+    assert image.getpixel((50 * scale, y)) == RED
+    assert neighborhood(image, 49.5, 70, GOLD, scale=scale)
+
+
+@pytest.mark.parametrize(("end", "at_edge"), [(49.5, (0, 0, 0)), (60, RED)])
+def test_line_marker_keeps_real_crossing_but_clips_overhanging_end(tmp_path, end, at_edge):
+    from plancheck.gui.backend import Preferences, build_result, render_region, save_result
+
+    retained = b"1 w 50 20 m 50 120 l S "
+    before = make_pdf(tmp_path / "before.pdf", retained)
+    after = make_pdf(tmp_path / "after.pdf", retained + f".4 w 20 70 m {end} 70 l S".encode())
+    preview = tmp_path / "preview.pdf"
+    report, sizes = build_result(before, after, preview, Preferences())
+    assert report.marked_changes == 1
+    dest = tmp_path / "out.pdf"
+    save_result(preview, dest, (before, after))
+    for path in (preview, dest):
+        image = render_region(path, 0, sizes[0], (44, 87, 12, 6), 16)
+        assert image.pixelColor(96, 48).getRgb()[:3] == at_edge
+        assert image.pixelColor(64, 48).getRgb()[:3] == RED
+        assert image.pixelColor(96, 65).getRgb()[:3] == (0, 0, 0)
+
+
+def test_coincident_stroke_width_change_still_shows_both_colors(tmp_path):
+    before = make_pdf(tmp_path / "before.pdf", b".6 w 50 20 m 50 120 l S")
+    after = make_pdf(tmp_path / "after.pdf", b"1 w 50 20 m 50 120 l S")
+    dest = tmp_path / "out.pdf"
+    export_pdf_result(before, after, dest)
+    image = render(dest, scale=16)
+    assert neighborhood(image, 50, 70, RED, scale=16, width=1)
+    assert neighborhood(image, 49.2, 70, GOLD, scale=16, width=2)
+
+
+@pytest.mark.parametrize("shorten", [False, True])
+def test_split_edge_marks_only_the_changed_end_next_to_a_moved_edge(tmp_path, shorten):
+    short = make_pdf(tmp_path / "short.pdf", b"1 w 50 20 m 50 90 l S 80 20 m 80 90 l S")
+    long = make_pdf(tmp_path / "long.pdf", b"1 w 50 20 m 50 65 l S 50 65 m 50 120 l S 85 20 m 85 90 l S")
+    before, after = (long, short) if shorten else (short, long)
+    dest = tmp_path / "out.pdf"
+    report = export_pdf_result(before, after, dest, collect_comparisons=True)
+    page, = report.page_comparisons
+    assert {change.category for change in page.changes} == {"geometry_changed", "moved"}
+    image = render(dest, scale=8)
+    assert neighborhood(image, 50, 50, (0, 0, 0), scale=8)
+    assert not neighborhood(image, 50, 50, RED, scale=8)
+    assert not neighborhood(image, 50, 50, GOLD, scale=8)
+    assert neighborhood(image, 50, 105, GOLD if shorten else RED, scale=8)
+    assert neighborhood(image, 85 if shorten else 80, 55, GOLD, scale=8)
+    assert neighborhood(image, 80 if shorten else 85, 55, RED, scale=8)
+
+
 def test_elongated_edge_reassigned_to_another_layer_marks_only_extension(tmp_path):
     def make_edge(path, layer_name, end):
         def install_layer(pdf, page):
@@ -352,6 +412,96 @@ def test_framed_diagonal_hatch_and_unclipped_internal_stroke(tmp_path):
     image = render(output)
     assert neighborhood(image, 44, 64, WHITE, width=1)
     assert neighborhood(image, 20, 65, (0, 0, 0), width=1)
+
+
+def clipped_test_wall(tmp_path, name, end=80, pitch=4, *, shared_path=False):
+    clip = f"q 20 20 {end - 20} 12 re W n"
+    strokes = [f"{x} 12 m {x + 25} 37 l" for x in range(10, end, pitch)]
+    if shared_path:
+        frame = f"20 32 m 20 20 l {end} 20 l {end} 32 l S"
+        ink = f"20 32 m {end} 32 l {' '.join(strokes)} S"
+    else:
+        frame = f"20 20 {end - 20} 12 re S"
+        ink = " S ".join(strokes) + " S"
+    return make_pdf(tmp_path / name, f".6 w {frame} {clip} {ink} Q".encode())
+
+
+@pytest.mark.parametrize("exclude", [frozenset(), frozenset({"hatch"})])
+@pytest.mark.parametrize("shorten", [False, True])
+@pytest.mark.parametrize("shared_path", [False, True])
+def test_clipped_hatch_frame_marks_only_the_changed_wall_end(tmp_path, exclude, shorten, shared_path):
+    short = clipped_test_wall(tmp_path, "short.pdf", shared_path=shared_path)
+    long = clipped_test_wall(tmp_path, "long.pdf", 92, shared_path=shared_path)
+    before, after = (long, short) if shorten else (short, long)
+    dest = tmp_path / "marked.pdf"
+    report = export_pdf_result(before, after, dest, ComparisonOptions(exclude=exclude),
+                               collect_comparisons=True)
+    page, = report.page_comparisons
+    assert sum(e.kind == "hatch" for e in page.after_elements) == int("hatch" not in exclude)
+    image = render(dest, scale=12)
+    color = GOLD if shorten else RED
+    for y in (20, 32):
+        assert neighborhood(image, 86, y, color, scale=12)
+        assert neighborhood(image, 45, y, (0, 0, 0), scale=12)
+        assert not neighborhood(image, 45, y, RED, scale=12)
+        assert not neighborhood(image, 45, y, GOLD, scale=12)
+    if exclude:
+        assert not neighborhood(image, 86, 26, color, scale=12)
+
+
+@pytest.mark.parametrize("shared_path", [False, True])
+def test_clipped_hatch_pitch_change_leaves_frame_unchanged_when_excluded(tmp_path, shared_path):
+    before = clipped_test_wall(tmp_path, "dense.pdf", shared_path=shared_path)
+    after = clipped_test_wall(tmp_path, "sparse.pdf", pitch=7, shared_path=shared_path)
+    options = ComparisonOptions(exclude=frozenset())
+    included = export_pdf_result(before, after, tmp_path / "included.pdf", options,
+                                 collect_comparisons=True)
+    page, = included.page_comparisons
+    changed = [change for change in page.changes if change.category != "unchanged"]
+    assert len(changed) == 1
+    assert page.after_elements[changed[0].after_id].kind == "hatch"
+    excluded = export_pdf_result(before, after, tmp_path / "excluded.pdf", ComparisonOptions())
+    assert excluded.marked_changes == 0
+
+
+@pytest.mark.parametrize("exclude", [frozenset(), frozenset({"hatch"})])
+@pytest.mark.parametrize("native", [False, True])
+def test_narrow_clipped_transverse_hatch_keeps_contour_and_foreign_stroke(tmp_path, exclude, native):
+    def pattern(pdf, page):
+        cell = pdf.make_stream(b".14 w 0 1 m 2 1 l S")
+        cell.Type = pikepdf.Name.Pattern
+        cell.PatternType = cell.PaintType = cell.TilingType = 1
+        cell.BBox = pikepdf.Array([0, 0, 2, 4])
+        cell.XStep, cell.YStep = 2, 4
+        cell.Matrix = pikepdf.Array([1, 0, 0, 1, 49, 20])
+        cell.Resources = pikepdf.Dictionary()
+        page.Resources.Pattern = pikepdf.Dictionary(P=cell)
+
+    def plan(name, pitch, foreign_end, tiling=False):
+        frame = "1 w 49 20 2 60 re S"
+        clip = "q 49 20 2 60 re W n"
+        strokes = "".join(f"48 {y} m 52 {y} l S " for y in range(21, 80, pitch))
+        foreign = f"49 45.3 m {foreign_end} 45.3 l S"
+        hatch = "/Pattern cs /P scn 49 20 2 60 re f" if tiling else f".14 w {strokes}"
+        return make_pdf(tmp_path / name, f"{frame} {clip} {hatch} .14 w {foreign} Q".encode(),
+                        book=pattern if tiling else None)
+
+    before = plan("before.pdf", 4, 49.4, native)
+    after = plan("after.pdf", 4 if native else 3, 50.3)
+    output = tmp_path / "result.pdf"
+    report = export_pdf_result(before, after, output, ComparisonOptions(tolerance_mm=.1, exclude=exclude),
+                               collect_comparisons=True)
+    page, = report.page_comparisons
+    changed = [change for change in page.changes if change.category != "unchanged"]
+    kinds = {elements[ref].kind for change in changed for elements, ref in
+             ((page.before_elements, change.before_id), (page.after_elements, change.after_id)) if ref is not None}
+    assert kinds == ({"line"} if exclude or native else {"line", "hatch"})
+    assert sum(change.category != "unchanged" and change.after_id is not None
+               and page.after_elements[change.after_id].kind == "line" for change in changed) == 1
+    image = render(output, scale=12)
+    assert neighborhood(image, 49, 65, (0, 0, 0), scale=12, width=1)
+    if exclude:
+        assert not neighborhood(image, 50, 60, RED, scale=12, width=2)
 
 
 def test_bounded_stroke_hatch_export_filter(tmp_path):
@@ -817,7 +967,7 @@ def test_hatch_compares_extent_and_material_independently(tmp_path, encoding, re
             assert tinted(84, 46, yellow=True)
 
 
-@pytest.mark.parametrize("case", ["shift", "extend", "shorten", "label", "insert", "remove", "ambiguous"])
+@pytest.mark.parametrize("case", ["shift", "extend", "shorten", "label", "insert", "remove", "anchored", "parallel", "tied", "interior"])
 def test_experimental_dimension_comparison_marks_only_local_changes(tmp_path, case):
     from shapely import from_wkt
 
@@ -838,9 +988,17 @@ def test_experimental_dimension_comparison_marks_only_local_changes(tmp_path, ca
     new_labels = {"label": ("3,92",), "insert": ("1,80", "1,80")}.get(case, ("3,60",))
     old_ink = dimension(60, old_stations, old_labels)
     new_ink = dimension(70 if case == "shift" else 60, new_stations, new_labels, 4 if case == "shift" else 0)
-    if case == "ambiguous":
+    if case == "anchored":
         old_ink += " " + dimension(76, old_stations, ("4,60",))
         new_ink += " " + dimension(75, new_stations, ("4,60",))
+    elif case == "parallel":
+        old_ink += " " + dimension(80, old_stations, old_labels)
+        new_ink = dimension(66, new_stations, new_labels) + " " + dimension(86, new_stations, new_labels)
+    elif case == "interior":
+        old_ink = " ".join(dimension(y, (20, 50, 80), ("1,80", "1,80")) for y in (60, 80))
+        new_ink = " ".join(dimension(y, (20, 45, 80), ("1,50", "2,10")) for y in (60, 80))
+    elif case == "tied":
+        new_ink = dimension(50, new_stations, new_labels) + " " + dimension(70, new_stations, new_labels)
     # A crossing independent bauteil edge is still compared when dimensions are excluded.
     old = make_pdf(tmp_path / "old.pdf", (old_ink + " 36 28 m 36 100 l S").encode())
     new = make_pdf(tmp_path / "new.pdf", (new_ink + " 36 28 m 36 123 l S").encode())
@@ -854,9 +1012,18 @@ def test_experimental_dimension_comparison_marks_only_local_changes(tmp_path, ca
                              and page.after_elements[c.after_id].kind == "dimension"]
         if options is excluded:
             assert not dimension_changes
-        elif case == "ambiguous":
-            assert dimension_changes
-            assert all(c.after_region_wkt is None for c in dimension_changes)
+        elif case in {"anchored", "parallel"}:
+            assert len(dimension_changes) == 2
+            assert all(c.category == "unchanged" for c in dimension_changes)
+        elif case == "interior":
+            assert len(dimension_changes) == 2
+            for change in dimension_changes:
+                assert change.category == "geometry_changed"
+                assert from_wkt(change.after_region_wkt).bounds[0] > 20 * 25.4 / 72
+                assert from_wkt(change.after_region_wkt).bounds[2] < 80 * 25.4 / 72
+        elif case == "tied":
+            assert not dimension_changes
+            assert any(c.category == "uncertain" and len(c.candidate_after_ids) == 2 for c in page.changes)
         else:
             change, = dimension_changes
             if case == "shift":
@@ -935,3 +1102,147 @@ def test_experimental_drawn_dimension_compares_ink_without_inventing_a_value(tmp
     assert change.after_region_wkt
     page, = compare_pdfs(before, after, ComparisonOptions(experimental_dimensions=True)).pages
     assert not page.changes
+
+
+def _clipped_curve_plan(path, rise, *, branch=False, opening=False):
+    commands = [".4 w"]
+    for left in (30, 50):
+        clip = f"q {left} 20 4 48 re W n"
+        for y in (22, 34, 46, 58):
+            if opening and y == 46:
+                continue
+            points = [(left + x, y + rise * offset)
+                      for x, offset in ((0, 0), (.7, .45), (1.5, .75), (2.5, .75), (3.3, .45), (4, 0))]
+            for i, ((x, ya), (u, yb)) in enumerate(zip(points, points[1:])):
+                stroke = f"{x} {ya} m {u} {yb} l S"
+                commands.append(stroke if i == 2 else f"{clip} {stroke} Q")
+            if branch and left == 30 and y == 34:
+                x, ya = points[2]
+                commands.append(f"{clip} {x} {ya} m {x + .4} {ya + .2} l S Q")
+    commands.append(".65 w 20 35 m 65 35 l S")
+    return make_pdf(path, " ".join(commands).encode())
+
+
+@pytest.mark.parametrize("exclude", [frozenset(), frozenset({"hatch"})])
+def test_clipped_curve_hatches_compare_two_faces_and_keep_crossing(tmp_path, exclude):
+    before = _clipped_curve_plan(tmp_path / "before.pdf", 1)
+    after = _clipped_curve_plan(tmp_path / "after.pdf", 2)
+    dest = tmp_path / "out.pdf"
+    report = export_pdf_result(before, after, dest, ComparisonOptions(exclude=exclude),
+                               collect_comparisons=True)
+    page, = report.page_comparisons
+    lines = [element for element in page.after_elements if element.kind == "line"]
+    assert len(lines) == 1
+    assert lines[0].bounds_mm[0] == pytest.approx(20 * 25.4 / 72)
+    hatches = [element for element in page.after_elements if element.kind == "hatch"]
+    assert [len(item.object_paths) for item in hatches] == ([] if exclude else [20, 20])
+    assert report.marked_changes == (0 if exclude else 2)
+
+
+@pytest.mark.parametrize(("branch", "opening", "count"), [(True, False, 1), (False, True, 0)])
+def test_clipped_curve_candidates_stay_separate_at_branches_and_openings(tmp_path, branch, opening, count):
+    source = _clipped_curve_plan(tmp_path / "input.pdf", 1, branch=branch, opening=opening)
+    page, = analyze_pdf(source).pages
+    items, _ = normalize_page(page, frozenset({"line", "hatch"}), .1, compare_clipped_hatches=True)
+    assert sum(item.kind == "hatch" for item in items) == count
+    assert any(item.kind == "line" and len(item.object_paths) == 1 for item in items)
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize(("rise", "extension"), [(0, 0), (1, 0), (2, 0), (0, 8), (2, 8)])
+def test_mixed_hatch_encoding_compares_visible_stroke_shape(tmp_path, turned, rise, extension):
+    def make(name, native, height, length=48):
+        segments = [(0, 0), (4, 0)] if not height else [
+            (0, 0), (.7, .45 * height), (1.5, .75 * height),
+            (2.5, .75 * height), (3.3, .45 * height), (4, 0),
+        ]
+
+        def world(x, y):
+            return (90 - y, 25 + x) if turned else (39 + x, 20 + y)
+
+        def strokes(points):
+            return " ".join(f"{x} {y} m {u} {v} l S" for (x, y), (u, v) in zip(points, points[1:]))
+
+        def pattern(pdf, page):
+            cell = pdf.make_stream((".4 w " + strokes([(x, y + 2) for x, y in segments])).encode())
+            cell.Type = pikepdf.Name.Pattern
+            cell.PatternType = cell.PaintType = cell.TilingType = 1
+            cell.BBox = pikepdf.Array([0, 0, 4, 8])
+            cell.XStep, cell.YStep = 4, 8
+            cell.Matrix = pikepdf.Array([0, 1, -1, 0, 90, 25] if turned else [1, 0, 0, 1, 39, 20])
+            cell.Resources = pikepdf.Dictionary()
+            page.Resources.Pattern = pikepdf.Dictionary(P=cell)
+
+        frame = f"{90 - length} 25 {length} 4 re" if turned else f"39 20 4 {length} re"
+        if native:
+            ink = f"/Pattern cs /P scn {frame} f"
+        else:
+            ink = f".4 w q {frame} W n " + " ".join(
+                strokes([world(x, y + station) for x, y in segments]) for station in range(2, length, 8)
+            ) + " Q"
+        return make_pdf(tmp_path / name, ink.encode(), book=pattern if native else None)
+
+    before, after = make("native.pdf", True, min(rise, 1)), make("segments.pdf", False, rise, 48 + extension)
+    options = ComparisonOptions(exclude=frozenset())
+    out = tmp_path / "marked.pdf"
+    report = export_pdf_result(before, after, out, options, collect_comparisons=True)
+    change, = report.page_comparisons[0].changes
+    assert change.category == ("geometry_changed" if extension else
+                               "properties_changed" if rise == 2 else "unchanged")
+    assert report.marked_changes == int(rise == 2 or extension != 0)
+    if extension:
+        from shapely import from_wkt
+
+        assert change.before_region_wkt == ""
+        assert bool(change.changed_properties) == (rise == 2)
+        expected = 4 * (48 + extension if rise == 2 else extension) * (25.4 / 72) ** 2
+        assert from_wkt(change.after_region_wkt).area == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("exclude", [frozenset(), frozenset({"dimension"})])
+def test_shared_dimension_and_wall_paint_keeps_wall_change_only(tmp_path, exclude):
+    def drawing(name, y, wall_end):
+        ink = [f".35 w 20 {y} m 110 {y} l", f"20 33 m 20 {wall_end} l"]
+        for x in (20, 60, 110):
+            ink.extend((f"{x} {y-10} m {x} {y+4} l", f"{x-2} {y-2} m {x+2} {y+2} l"))
+        ink.append(f"S BT /F1 8 Tf 32 {y+2} Td (2,40) Tj ET BT /F1 8 Tf 77 {y+2} Td (3,00) Tj ET")
+        return make_pdf(tmp_path / name, " ".join(ink).encode())
+
+    before = drawing("before.pdf", 60, 92)
+    after = drawing("after.pdf", 71, 112)
+    options = ComparisonOptions(exclude=exclude, experimental_dimensions=True)
+    dest = tmp_path / "marked.pdf"
+    report = export_pdf_result(before, after, dest, options, collect_comparisons=True)
+    page, = report.page_comparisons
+    change, = (c for c in page.changes if c.category != "unchanged")
+    assert change.category == "geometry_changed"
+    assert page.before_elements[change.before_id].object_paths == ((0,),)
+    assert page.after_elements[change.after_id].kind == "line"
+    assert not change.before_sections_mm
+    assert change.after_sections_mm[0][0][1] == pytest.approx(92 * 25.4 / 72)
+    image = render(dest, scale=12)
+    assert neighborhood(image, 20, 104, RED, scale=12)
+    assert not neighborhood(image, 20, 67, RED, scale=12)
+    assert not neighborhood(image, 20, 67, GOLD, scale=12)
+
+
+@pytest.mark.parametrize("fill", [True, False])
+def test_experimental_comparison_marks_only_gap_between_collinear_wall_pieces(tmp_path, fill):
+    fragments = make_pdf(tmp_path / "fragments.pdf", b".7 w 30 80 m 70 80 l S 80 80 m 110 80 l S")
+    continuous = make_pdf(tmp_path / "continuous.pdf",
+                          b".7 w 30 80 m 110 80 l S .15 w 81 82 m 109 82 l S")
+    before, after = (fragments, continuous) if fill else (continuous, fragments)
+    result = tmp_path / "out.pdf"
+    report = export_pdf_result(before, after, result, ComparisonOptions(experimental_dimensions=True),
+                               collect_comparisons=True)
+    change, = (c for c in report.page_comparisons[0].changes if c.category == "geometry_changed")
+    assert change.after_sections_mm == () if not fill else change.before_sections_mm == ()
+    sections = change.after_sections_mm if fill else change.before_sections_mm
+    assert len(sections) == 1
+    assert sorted(x for x, _ in sections[0]) == pytest.approx((70 * 25.4 / 72, 80 * 25.4 / 72))
+    image = render(result, scale=12)
+    assert neighborhood(image, 75, 80, RED if fill else GOLD, scale=12)
+    for x in (45, 98):
+        assert neighborhood(image, x, 80, (0, 0, 0), scale=12, width=1)
+        assert not neighborhood(image, x, 80, RED, scale=12, width=1)
+        assert not neighborhood(image, x, 80, GOLD, scale=12, width=1)

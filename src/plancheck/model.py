@@ -90,6 +90,7 @@ class PathElement(Element):
     stroked: bool
     style: Style
     tiling_pattern: tuple | None = None
+    pattern_cell: tuple | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

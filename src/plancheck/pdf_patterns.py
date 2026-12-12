@@ -26,27 +26,58 @@ def tiling_pattern(resources, operands):
     return None
 
 
+def _cell_strokes(pattern):
+    """Read only opaque solid polylines with an explicit positive stroke width."""
+    if pattern.get("/PaintType") != 1:
+        return None
+    finished = []
+    paths = []
+    width, cap, join = None, 0, 0
+    for args, operator in pikepdf.parse_content_stream(pattern):
+        op = str(operator)
+        if op == "m" and len(args) == 2:
+            paths.append([tuple(map(float, args))])
+        elif op == "l" and paths and len(args) == 2:
+            paths[-1].append(tuple(map(float, args)))
+        elif op == "w" and len(args) == 1:
+            width = float(args[0])
+        elif op == "J" and len(args) == 1 and args[0] in (0, 1, 2):
+            cap = int(args[0])
+        elif op == "j" and len(args) == 1 and args[0] in (0, 1, 2):
+            join = int(args[0])
+        elif op == "S" and paths and width and width > 0 and all(len(p) >= 2 for p in paths):
+            finished.extend((tuple(points), width, cap, join) for points in paths)
+            paths = []
+        elif op not in {"G", "RG", "K"}:
+            return None
+    return tuple(finished) if finished and not paths else None
+
+
 def tagged_tiling_patterns(pdf):
     """Return an in-memory PDF with paint provenance and its pattern signatures."""
     from .pdf_content import instruction
 
     signatures = {}
     digests = {}
+    cells = {}
     visited = set()
 
-    def rewrite(owner, resources):
+    def rewrite(owner, resources, *, direct=False):
         patterns = resources.get("/Pattern", {})
         output = []
         path_start = None
         selected = None
         stack = []
         changed = False
+        safe = direct
         for item in pikepdf.parse_content_stream(owner):
             op = str(item.operator)
             if op == "q":
-                stack.append(selected)
+                stack.append((selected, safe))
             elif op == "Q":
-                selected = stack.pop() if stack else None
+                selected, safe = stack.pop() if stack else (None, False)
+            elif op in {"cm", "gs", "J", "j", "d", "M"}:
+                safe = False
             elif op in {"cs", "rg", "g", "k", "sc"}:
                 selected = None
             elif op == "scn":
@@ -65,12 +96,15 @@ def tagged_tiling_patterns(pdf):
                     tag = f"PCPattern{len(signatures)}"
                     if pattern.objgen not in digests:
                         digests[pattern.objgen] = _pattern_digest(pattern)
-                    signatures[tag] = (
-                        digests[pattern.objgen],
-                        tuple(map(float, pattern.get("/BBox", ()))),
-                        tuple(map(float, pattern.get("/Matrix", (1, 0, 0, 1, 0, 0))))[:4],
-                        float(pattern.get("/XStep", 0)), float(pattern.get("/YStep", 0)),
-                    )
+                    matrix = tuple(map(float, pattern.get("/Matrix", (1, 0, 0, 1, 0, 0))))
+                    bounds = tuple(map(float, pattern.get("/BBox", ())))
+                    xstep, ystep = float(pattern.get("/XStep", 0)), float(pattern.get("/YStep", 0))
+                    signature = digests[pattern.objgen], bounds, matrix[:4], xstep, ystep
+                    if safe and pattern.objgen not in cells:
+                        cells[pattern.objgen] = _cell_strokes(pattern)
+                    stroke_cell = cells.get(pattern.objgen) if safe else None
+                    signatures[tag] = signature, ((bounds, matrix, xstep, ystep, stroke_cell)
+                                                  if stroke_cell else None)
                     output.insert(path_start, instruction("BMC", pikepdf.Name("/" + tag)))
                     output.extend((item, instruction("EMC")))
                     path_start = None
@@ -97,7 +131,7 @@ def tagged_tiling_patterns(pdf):
 
     for page in pdf.pages:
         if "/Contents" in page.obj and has_patterns(page.resources, set()):
-            rewrite(page, page.resources)
+            rewrite(page, page.resources, direct=True)
     if not signatures:
         return None, signatures
     buffer = BytesIO()

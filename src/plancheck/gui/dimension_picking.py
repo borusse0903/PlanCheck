@@ -5,6 +5,8 @@ from dataclasses import dataclass, replace
 from itertools import combinations
 from math import dist, hypot
 
+from shapely.geometry import LineString
+
 from ..model import PathElement
 from ..normalize import _subpaths
 from .pattern_picking import Ink, _straight_ink, _unit
@@ -107,16 +109,18 @@ def _module_on_axis(ink, baseline):
     yield _Module(axis, baseline, stations, tuple(m for _, m in supports), found)
 
 
-def _label_ink(elements, module, sheet):
-    if not elements or len(elements) > 40:
+def _label_ink(elements, module, sheet, *, detailed_labels=False, leader_tip=None):
+    if not elements or (not detailed_labels and len(elements) > 40):
         return ()
     normal = (-module.axis[1], module.axis[0])
     lo, hi = module.stations
-    level = _dot(module.baseline.start, normal)
+    level = _dot(module.baseline.start if leader_tip is None else leader_tip, normal)
+    if leader_tip is not None:
+        lo = hi = _dot(leader_tip, module.axis)
     ink = []
     level_min = level_max = None
     along_min = along_max = None
-    for element in elements:
+    for element in elements[:40]:
         if (not isinstance(element, PathElement) or not element.stroked or element.style.fill_rule
                 or element.clip_paths):
             break
@@ -133,14 +137,14 @@ def _label_ink(elements, module, sheet):
             across.extend((level_min, level_max))
         x0, x1, y0, y1 = min(along), max(along), min(across), max(across)
         if (x1 - x0 > 17 or x0 < lo - 9 or x1 > hi + 9 or y1 - y0 > 5
-                or max(abs(y0), abs(y1)) > 6 or y0 < -.18 < .18 < y1):
+                or max(abs(y0), abs(y1)) > 6 or (leader_tip is None and y0 < -.18 < .18 < y1)):
             break
         ink.extend(candidate)
         along_min, along_max, level_min, level_max = x0, x1, y0, y1
     return tuple(ink) if len(ink) >= 3 and level_max - level_min >= .65 else ()
 
 
-def _with_label(module, elements, sheet):
+def _with_label(module, elements, sheet, *, detailed_labels):
     if elements and isinstance(elements[0], PathElement):
         element = elements[0]
         if element.stroked and not element.style.fill_rule and len(element.segments) == 3:
@@ -155,10 +159,17 @@ def _with_label(module, elements, sheet):
                 lo, hi = module.stations
                 if (lo - .08 <= at <= hi + .08 and abs(_dot(anchor, normal) - level) <= .12
                         and abs(_dot(tip, normal) - level) >= .65):
-                    label = _label_ink(elements[1:], module, sheet)
-                    if label and min(dist(tip, p) for mark in label for p in (mark.start, mark.end)) <= 1.4:
-                        return replace(module, label=label, leader=at, leader_ink=arrow)
-    return replace(module, label=_label_ink(elements, module, sheet))
+                    label = _label_ink(elements[1:], module, sheet, detailed_labels=detailed_labels,
+                                       leader_tip=tip if detailed_labels else None)
+                    if label:
+                        landing = min(arrow, key=lambda mark: min(dist(tip, mark.start), dist(tip, mark.end)))
+                        reference = LineString((landing.start, landing.end))
+                        gap = (min(reference.distance(LineString((mark.start, mark.end))) for mark in label)
+                               if detailed_labels else
+                               min(dist(tip, p) for mark in label for p in (mark.start, mark.end)))
+                        if gap <= 1.4:
+                            return replace(module, label=label, leader=at, leader_ink=arrow)
+    return replace(module, label=_label_ink(elements, module, sheet, detailed_labels=detailed_labels))
 
 
 def _nearby_tick(station, level, axis, marks):
@@ -177,24 +188,62 @@ def _nearby_tick(station, level, axis, marks):
     return None
 
 
-def drawn_dimensions(page, sheet):
+def _tick_style(element):
+    return (element.object_path[:-1], element.layer_name,
+            element.style.stroke_rgba, element.style.stroke_width)
+
+
+def _tick_pair(module, pair):
+    axis = module.axis
+    level = _dot(module.baseline.start, (-axis[1], axis[0]))
+    start, end = module.stations
+    first = _nearby_tick(start, level, axis, pair)
+    last = _nearby_tick(end, level, axis, pair)
+    if first is not None and last is not None and first != last:
+        return first, last
+    return None
+
+
+def _with_detached_ticks(module, pairs):
+    matches = {match for pair in pairs if (match := _tick_pair(module, pair)) is not None}
+    if len(matches) != 1:
+        return module
+    pair, = matches
+    missing = tuple((station, mark) for station, mark in zip(module.stations, pair)
+                    if not any(abs(at - station) <= .16 for at, _ in module.ticks))
+    return replace(module, ticks=(*module.ticks, *missing))
+
+
+def drawn_dimensions(page, sheet, *, detailed_labels=False):
     """Combine co-linear intervals only at their measured endpoint stations."""
     modules = []
     structural_ink = defaultdict(list)
+    detached = defaultdict(list)
+    module_styles = {}
     last = None
     elements = []
     for element in page.elements:
-        candidates = tuple(_modules(element, sheet)) if (
+        usable = (
             isinstance(element, PathElement) and element.stroked and not element.style.fill_rule
             and element.style.dash_array == () and not element.clip_paths
-        ) else ()
+        )
+        if usable and len(element.segments) == 4:
+            pair = tuple(_straight_ink(element, sheet))
+            if len(pair) == 2:
+                style = _tick_style(element)
+                detached[style].append(pair)
+                if last is not None and style == module_styles[last[1].baseline.ref] and _tick_pair(last[1], pair):
+                    # A detached tick path can precede the outlined number.
+                    continue
+        candidates = tuple(_modules(element, sheet)) if usable else ()
         if candidates:
             if last is not None:
                 bucket, module = last
-                modules.append((bucket, _with_label(module, elements, sheet)))
+                modules.append((bucket, _with_label(module, elements, sheet, detailed_labels=detailed_labels)))
             last = None
             if len(candidates) == 1:
                 module, = candidates
+                module_styles[module.baseline.ref] = _tick_style(element)
                 structural_ink[element.layer_name].extend(_straight_ink(element, sheet))
                 along = tuple(round(v, 3) for v in module.axis)
                 level = _dot(module.baseline.start, (-module.axis[1], module.axis[0]))
@@ -204,10 +253,12 @@ def drawn_dimensions(page, sheet):
             elements.append(element)
     if last is not None:
         bucket, module = last
-        modules.append((bucket, _with_label(module, elements, sheet)))
+        modules.append((bucket, _with_label(module, elements, sheet, detailed_labels=detailed_labels)))
 
     rows = defaultdict(list)
     for bucket, module in modules:
+        if len({at for at, _ in module.ticks}) < 2:
+            module = _with_detached_ticks(module, detached[module_styles[module.baseline.ref]])
         rows[bucket].append(module)
     groups = []
     for (parent, layer, direction, _), row in rows.items():

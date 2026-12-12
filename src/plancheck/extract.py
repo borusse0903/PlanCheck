@@ -127,10 +127,11 @@ def _extract_element(obj, path, parent, image_digests, warnings, clips, patterns
             **(_stroke_properties(obj) if stroke.value else {}),
         )
         pattern = next((patterns[name] for name in _marked_names(obj) if name in patterns), None) if patterns else None
+        signature, pattern_cell = pattern or (None, None)
         return PathElement(
             object_path=path, transform=transform, bounds=parent.bounds(obj.get_bounds()),
             segments=tuple(_segments(obj, transform)), stroked=bool(stroke.value), style=style,
-            clip_paths=clips, tiling_pattern=pattern, layer_name=layer_name,
+            clip_paths=clips, tiling_pattern=signature, pattern_cell=pattern_cell, layer_name=layer_name,
         )
 
     quad = tuple(parent.apply(point) for point in obj.get_quad_points())

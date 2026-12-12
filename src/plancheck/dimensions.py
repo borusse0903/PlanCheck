@@ -147,9 +147,10 @@ def dimension_groups(items, *, include_label_members=False):
         if labels:
             members.update(j for _, tick, support in stations for j in (tick, support))
             points = tuple((y, pt) if along else (pt, y) for pt, _, _ in stations)
-            # A compound PDF path can only be highlighted or removed as a whole.
+            # The experimental comparison claims primitives, so a separate
+            # wall subpath in the same paint operation can remain a line.
             claimed_refs = Counter(ref for j in members for ref in items[j].object_paths)
-            if all(references[ref] == count for ref, count in claimed_refs.items()):
+            if include_label_members or all(references[ref] == count for ref, count in claimed_refs.items()):
                 claims.append((members, points, tuple(labels), label_members,
                                tuple(tick for _, tick, _ in stations),
                                {support for _, _, support in stations}))

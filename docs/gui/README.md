@@ -1,4 +1,4 @@
-# PlanCheck 0.12 – Desktop-Oberfläche
+# PlanCheck 0.13 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 

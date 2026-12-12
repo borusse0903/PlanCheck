@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)]
-    [string]$BuildDirectory
+    [string]$BuildDirectory,
+    [string]$RequiredFile = 'PlanCheck.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,9 +19,9 @@ $pfxBase64 = $env:CODE_SIGNING_PFX
 $env:CODE_SIGNING_PASSWORD = $null
 $env:CODE_SIGNING_PFX = $null
 
-$launcher = Join-Path $BuildDirectory 'PlanCheck.exe'
+$launcher = Join-Path $BuildDirectory $RequiredFile
 if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
-    throw 'The PlanCheck launcher is missing.'
+    throw "The required binary is missing: $RequiredFile."
 }
 # The bundled Python and Qt binaries under runtime come from third parties.
 $targets = Get-ChildItem -LiteralPath $BuildDirectory -Force |

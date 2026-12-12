@@ -1,6 +1,6 @@
 """Räumlich indizierter, konservativer Vergleich normalisierter Blattelemente."""
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 from math import dist, hypot, isclose, isfinite
@@ -12,6 +12,7 @@ from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 from .extract import analyze_pdf
+from .hatch_ink import same_mixed_hatch_ink
 from .line_patterns import corroborate_patterns, pattern_period, same_pattern, same_visible_carrier
 from .model import Document
 from .normalize import KINDS, Kind, ObjectPaths, Primitive, is_exterior_wall, normalize_page
@@ -165,6 +166,24 @@ def _text_revision(old, new, offset, tolerance):
     return dx * ux + dy * uy >= 0.99 * hypot(dx, dy) * hypot(ux, uy)
 
 
+def _same_straight_carrier(old, new):
+    """Anchor parallel solid edges at PDF precision before matching nearby edges."""
+    if any(item.kind != "line" or item.visible is not None
+           or item.properties.get("dash_array_mm") != ()
+           or item.properties.get("line_type") or len(item.geometry.coords) != 2 for item in (old, new)):
+        return False
+    a, b = old.geometry.coords
+    length = old.geometry.length
+    if length <= .002 or new.geometry.length <= .002:
+        return False
+    dx, dy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+    c, d = new.geometry.coords
+    if any(abs((x - a[0]) * dy - (y - a[1]) * dx) > .002 for x, y in (c, d)):
+        return False
+    start, stop = sorted((x - a[0]) * dx + (y - a[1]) * dy for x, y in (c, d))
+    return min(length, stop) - max(0, start) > .002
+
+
 def _line_end_sections(old, new, tolerance):
     """Find changed ends of two overlapping straight lines on one carrier."""
     cross_layer = old.layer_name and new.layer_name and old.layer_name != new.layer_name
@@ -238,6 +257,9 @@ def _match_change(category, i, j, old, new, offset, tolerance, sections=None):
     left = old.primitive.properties
     right = new.primitive.properties
     properties = _changed_properties(left, right)
+    if (category in {"unchanged", "geometry_changed"} and old.primitive.kind == "hatch"
+            and same_mixed_hatch_ink(old.primitive, new.primitive, changed_extent=category == "geometry_changed")):
+        properties = ()
     if (category == "unchanged" and old.primitive.kind == "line"
             and "stroke_spans_mm" in properties
             and old.primitive.visible is None and new.primitive.visible is None
@@ -589,10 +611,11 @@ class _Matcher:
                     incoming[j] += len(group)
 
         if stage == "unchanged":
-            # Reserve exact same-layer wall edges before allowing a match
-            # across neighbouring faces within the sheet tolerance.
+            # Reserve same-carrier edges first. Otherwise parallel strokes
+            # within the comparison tolerance can steal one another's matches.
             equal_properties = {}
             coincident_walls = {}
+            shared_carriers = {}
             for i, matches in candidates.items():
                 old = self.before[i]
                 ordered = tuple(sorted(matches, key=lambda j: (dist(old.center, self.after[j].center), j)))
@@ -601,6 +624,10 @@ class _Matcher:
                     j for j in ordered if not _changed_properties(old.primitive.properties,
                                                                   self.after[j].primitive.properties)
                 )
+                if old.primitive.kind == "line":
+                    shared_carriers[i] = tuple(
+                        j for j in ordered if _same_straight_carrier(old.primitive, self.after[j].primitive)
+                    )
                 if old.primitive.kind == "line" and is_exterior_wall(old.primitive):
                     coincident_walls[i] = tuple(
                         j for j in ordered if self.after[j].primitive.layer_name == old.primitive.layer_name
@@ -608,9 +635,14 @@ class _Matcher:
                     )
             pairs = self._match_same_position(
                 {i: tuple(j for j in matches if j in equal_properties[i])
-                 for i, matches in coincident_walls.items()}, {},
+                 for i, matches in shared_carriers.items()}, {},
             )
-            self._match_same_position(coincident_walls, pairs)
+            self._match_same_position(shared_carriers, pairs, frozenset(pairs))
+            self._match_same_position(
+                {i: tuple(j for j in matches if j in equal_properties[i])
+                 for i, matches in coincident_walls.items()}, pairs, frozenset(pairs),
+            )
+            self._match_same_position(coincident_walls, pairs, frozenset(pairs))
             fixed = frozenset(pairs)
             self._match_same_position(equal_properties, pairs, fixed)
             self._match_same_position(candidates, pairs, fixed)
@@ -653,6 +685,7 @@ class _Matcher:
     def compare(self):
         if self.options.experimental_dimensions:
             self._match_dimensions()
+            self._match_split_line_extents()
         self._apply_stage("unchanged")
         self._match_hatch_extents()
         self._match_line_ends()
@@ -781,6 +814,64 @@ class _Matcher:
             self.remaining_before.remove(i)
             self.remaining_after.difference_update(matches)
 
+    def _match_split_line_extents(self):
+        """Reserve an exact shared carrier before proximity can claim its fragments."""
+        sides = (self.before, self.after)
+        remaining = (self.remaining_before, self.remaining_after)
+        lines = [
+            {i: records[i].primitive for i in sorted(ids) if records[i].primitive.kind == "line"}
+            for records, ids in zip(sides, remaining)
+        ]
+        proposals = []
+        for side, originals in enumerate(lines):
+            opposite = lines[1-side]
+            ids = list(opposite)
+            tree = STRtree([item.geometry for item in opposite.values()])
+            for i, original in originals.items():
+                axis = original.geometry
+                if axis.length <= 2 * self.options.tolerance_mm:
+                    continue
+                fragments = []
+                aperture = axis.buffer(.002)
+                for pos in tree.query(aperture):
+                    j = ids[pos]
+                    other = opposite[j]
+                    if (original.layer_name != other.layer_name
+                            or _changed_properties(original.properties, other.properties)
+                            or not _same_straight_carrier(original, other)
+                            or not aperture.covers(other.geometry)):
+                        continue
+                    lo, hi = sorted(axis.project(Point(p)) for p in other.geometry.coords)
+                    fragments.append((lo, hi, j))
+                if len(fragments) < 2:
+                    continue
+                fragments.sort()
+                if fragments[0][0] > .002 or axis.length - fragments[-1][1] > .002:
+                    continue
+                gaps = [b[0] - a[1] for a, b in zip(fragments, fragments[1:])]
+                if min(gaps) <= self.options.tolerance_mm + 1e-6:
+                    continue
+                sections = tuple(
+                    (tuple(axis.interpolate(a[1]).coords[0]), tuple(axis.interpolate(b[0]).coords[0]))
+                    for a, b in zip(fragments, fragments[1:])
+                )
+                proposals.append((side, i, tuple(j for _, _, j in fragments), sections))
+
+        claims = Counter(key for side, i, fragments, _ in proposals
+                         for key in ((side, i), *((1-side, j) for j in fragments)))
+        for side, i, fragments, sections in proposals:
+            if claims[side, i] != 1 or any(claims[1-side, j] != 1 for j in fragments):
+                continue
+            j = fragments[0]
+            before, after = (i, j) if side == 0 else (j, i)
+            previous, revised = (sections, ()) if side == 0 else ((), sections)
+            self.changes.append(Change(
+                "geometry_changed", before, after, geometric_heuristic=True,
+                before_sections_mm=previous, after_sections_mm=revised,
+            ))
+            remaining[side].remove(i)
+            remaining[1-side].difference_update(fragments)
+
     def _match_line_ends(self):
         tolerance = self.options.tolerance_mm + 1e-6
         padding = min(.1, tolerance)
@@ -887,7 +978,7 @@ def _compare_page(before, after, options):
     normalization_tolerance = min(options.tolerance_mm, 0.1)
     left, left_warnings = normalize_page(
         before, kinds, normalization_tolerance, ignore_colors=True, join_across_layers=True,
-        experimental_dimensions=options.experimental_dimensions,
+        experimental_dimensions=options.experimental_dimensions, compare_clipped_hatches=True,
     ) if before else ([], [])
     if before is not None and before is after:
         left_refs = _references(left)
@@ -896,7 +987,7 @@ def _compare_page(before, after, options):
     else:
         right, right_warnings = normalize_page(
             after, kinds, normalization_tolerance, ignore_colors=True, join_across_layers=True,
-            experimental_dimensions=options.experimental_dimensions,
+            experimental_dimensions=options.experimental_dimensions, compare_clipped_hatches=True,
         ) if after else ([], [])
         left, right = (
             corroborate_patterns(left, right, options.tolerance_mm, options.max_move_mm),

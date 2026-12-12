@@ -138,7 +138,6 @@ def framed_hatches(items, clip_by_ref):
     groups = defaultdict(list)
     frame_edges = set()
     lines = []
-    references = Counter(ref for item in items for ref in item.object_paths)
 
     def key(bounds, layer):
         return layer, tuple(round(value, 2) for value in bounds)
@@ -162,6 +161,7 @@ def framed_hatches(items, clip_by_ref):
             continue
         frame = box(*bounds)
         search = frame.buffer(.01)
+        contour = frame.boundary.buffer(.01)
         styles = {_stroke_style(items[i]) for i in seeds}
         members = set(seeds)
         for position in tree.query(search):
@@ -171,11 +171,48 @@ def framed_hatches(items, clip_by_ref):
                     and all(len(ref) == 1 and clip_by_ref.get(ref, bounds) == bounds for ref in item.object_paths)
                     and search.covers(item.comparison_geometry)):
                 members.add(i)
-        counts = Counter(ref for i in members for ref in items[i].object_paths)
-        # Repainting or removing a PDF object must not affect other primitives.
-        if len(counts) < 5 or any(references[ref] != count for ref, count in counts.items()):
+        # Keep frame segments as lines, including when a paint operation
+        # also contains hatch strokes. Round dots may touch the boundary.
+        members = {i for i in members if items[i].comparison_geometry.length == 0
+                   or not contour.covers(items[i].comparison_geometry)}
+        if len(members) >= 5:
+            yield sorted(members), frame
+
+
+def clipped_transverse_hatches(items, clips, excluded):
+    """Recognize regular strokes spanning the width of one shared rectangular clip."""
+    groups = defaultdict(list)
+    for index, item in enumerate(items):
+        if index in excluded or item.kind != "line" or len(item.object_paths) != 1:
             continue
-        yield sorted(members), frame
+        bounds = clips.get(item.object_paths[0])
+        if bounds is None or item.properties.get("dash_array_mm") != ():
+            continue
+        x0, y0, x1, y1 = bounds
+        along = int(y1 - y0 > x1 - x0)
+        across = 1 - along
+        if bounds[along + 2] - bounds[along] < 4 * (bounds[across + 2] - bounds[across]):
+            continue
+        line = item.comparison_geometry
+        if line.geom_type != "LineString" or len(line.coords) != 2:
+            continue
+        a, b = sorted(line.coords, key=lambda point: point[across])
+        if (abs(a[across] - bounds[across]) <= .002
+                and abs(b[across] - bounds[across + 2]) <= .002
+                and abs(a[along] - b[along]) <= .002
+                and bounds[along] + .002 < a[along] < bounds[along + 2] - .002):
+            groups[bounds, along, _stroke_style(item)].append(((a[along] + b[along]) / 2, index))
+    for (bounds, along, _), strokes in groups.items():
+        if len(strokes) < 5:
+            continue
+        ordered = sorted(strokes)
+        gaps = [b[0] - a[0] for a, b in zip(ordered, ordered[1:])]
+        pitch = median(gaps)
+        if (pitch <= .002 or any(abs(gap - pitch) > min(.02, pitch * .05) for gap in gaps)
+                or ordered[0][0] - bounds[along] > pitch + .002
+                or bounds[along + 2] - ordered[-1][0] > pitch + .002):
+            continue
+        yield [index for _, index in ordered], box(*bounds)
 
 
 def _stroke_style(item):
@@ -393,3 +430,131 @@ def _diagonal_styles(items, members, frame, rising):
     if len(dashed_parity) == len(solid_parity) == 1 and dashed_parity.isdisjoint(solid_parity):
         return "dashed", "solid"
     return ()
+
+
+def _clipped_curve_chains(strokes, bounds, along):
+    """Yield unbranched curved runs spanning both long edges of a clip."""
+    across = 1 - along
+    joints = defaultdict(list)
+    representatives = {}
+    snapped = {}
+    for index, (a, b, clipped) in strokes.items():
+        keys = [tuple(round(v, 3) for v in point) for point in (a, b)]
+        u, v = (representatives.setdefault(key, point) for key, point in zip(keys, (a, b)))
+        if u == v:
+            continue
+        snapped[index] = u, v, clipped
+        joints[u].append(index)
+        joints[v].append(index)
+    strokes = snapped
+
+    unseen = set(strokes)
+    while unseen:
+        queue = [unseen.pop()]
+        tips = []
+        branched = False
+        for index in queue:
+            for point in strokes[index][:2]:
+                incident = joints[point]
+                if len(incident) == 1:
+                    tips.append(point)
+                branched |= len(incident) > 2
+                for other in incident:
+                    if other in unseen:
+                        unseen.remove(other)
+                        queue.append(other)
+        if branched or len(tips) != 2 or len(queue) < 3:
+            continue
+        if not all(strokes[joints[tip][0]][2] for tip in tips):
+            continue
+        points = sorted({point for index in queue for point in strokes[index][:2]},
+                        key=lambda point: point[across])
+        a, b = points[0], points[-1]
+        width = b[across] - a[across]
+        if (width <= .002 or a not in tips or b not in tips
+                or abs(a[across] - bounds[across]) > .002
+                or abs(b[across] - bounds[across + 2]) > .002):
+            continue
+        ordered = {frozenset((u, v)) for u, v in zip(points, points[1:])}
+        if ordered != {frozenset(strokes[index][:2]) for index in queue}:
+            continue
+        chord = LineString((a, b))
+        line = LineString(points)
+        if line.hausdorff_distance(chord) < .04 * width:
+            continue
+        # Reject sharp corners in otherwise connected ink.
+        angles = [atan2(v[along] - u[along], v[across] - u[across])
+                  for u, v in zip(points, points[1:])]
+        if any(abs(u - v) > radians(50) for u, v in zip(angles, angles[1:])):
+            continue
+        # Sample in transverse coordinates so a different polyline subdivision
+        # of the same visible curve produces the same profile.
+        samples = []
+        pairs = list(zip(points, points[1:]))
+        for step in range(1, 8):
+            x = a[across] + width * step / 8
+            u, v = next((u, v) for u, v in pairs if u[across] <= x < v[across])
+            p = (x - u[across]) / (v[across] - u[across])
+            samples.append(u[along] + p * (v[along] - u[along]) - a[along])
+        yield a[along], (*samples, b[along] - a[along]), queue
+
+
+def clipped_curved_hatches(items, clips, masked, excluded):
+    """Recognize translation repeats of clipped curves while retaining source segments."""
+    segments = {}
+    groups = defaultdict(list)
+    for index, item in enumerate(items):
+        if index in excluded or item.kind != "line" or len(item.object_paths) != 1:
+            continue
+        if item.properties.get("dash_array_mm") != ():
+            continue
+        line = item.comparison_geometry
+        if line.geom_type != "LineString" or len(line.coords) != 2 or line.length <= .001:
+            continue
+        segments[index] = line
+        if (bounds := clips.get(item.object_paths[0])) is not None:
+            groups[bounds, _stroke_style(item)].append(index)
+
+    indices = list(segments)
+    tree = STRtree(list(segments.values()))
+    proposals = []
+    for (bounds, style), seeds in groups.items():
+        if len(seeds) < 6:
+            continue
+        face = box(*bounds)
+        along = int(bounds[3] - bounds[1] > bounds[2] - bounds[0])
+        across = 1 - along
+        width = bounds[across + 2] - bounds[across]
+        if width <= .002 or bounds[along + 2] - bounds[along] < 2 * width:
+            continue
+        search = face.buffer(.002)
+        edges = face.boundary.buffer(.002)
+        strokes = {}
+        for candidate in tree.query(search):
+            index = indices[candidate]
+            line = segments[index]
+            ref, = items[index].object_paths
+            if (ref in masked and clips.get(ref) != bounds
+                    or _stroke_style(items[index]) != style
+                    or not search.covers(line) or edges.covers(line)):
+                continue
+            strokes[index] = (*line.coords, ref in masked)
+        curves = sorted(_clipped_curve_chains(strokes, bounds, along))
+        if len(curves) < 3:
+            continue
+        gaps = [b[0] - a[0] for a, b in zip(curves, curves[1:])]
+        pitch = median(gaps)
+        if (pitch <= .002 or any(abs(gap - pitch) > min(.02, pitch * .05) for gap in gaps)
+                or curves[0][0] - bounds[along] > pitch + .002
+                or bounds[along + 2] - curves[-1][0] > pitch + .002):
+            continue
+        profile = tuple(median(curve[1][i] for curve in curves) for i in range(8))
+        if any(abs(value - mean) > max(.002, .05 * width)
+               for _, samples, _ in curves for value, mean in zip(samples, profile)):
+            continue
+        members = [index for _, _, chain in curves for index in chain]
+        signature = along, round(pitch, 2), tuple(round(value, 3) for value in profile)
+        proposals.append((members, face, signature))
+    claims = Counter(index for members, _, _ in proposals for index in members)
+    yield from ((members, face, signature) for members, face, signature in proposals
+                if all(claims[index] == 1 for index in members))

@@ -40,7 +40,7 @@ CHANGE_LABELS = {
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.12")
+        self.setWindowTitle("PlanCheck 0.13")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -268,7 +268,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.12\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.13\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -420,7 +420,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.12", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.13", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -668,10 +668,12 @@ class Window(QMainWindow):
         path_revision = self.path_revisions[index]
         canvas = self.previews[index].canvas
         source, page = canvas.path, canvas.index
+        view_revision = (canvas.document_revision, canvas.page_revision)
 
         def current():
             return (not self.closing and revision == self.pick_revision
                     and path_revision == self.path_revisions[index] and not canvas.hand
+                    and view_revision == (canvas.document_revision, canvas.page_revision)
                     and (canvas.path, canvas.index) == (source, page))
 
         def ready(hit, error):
@@ -706,11 +708,22 @@ class Window(QMainWindow):
                 elif plan is not None and any(layer.filter_key in previous for layer in plan.layers):
                     self._refresh_layer_preview(plan_index)
         elif source is not None:
+            key = (source, page)
+
             def start_pick():
                 if current():
-                    self.jobs.start(partial(pick_element, source, page, point, tolerance), ready, priority=1)
+                    # A click can start the cold grouping before the idle
+                    # timer fires. Reserve the same page until it finishes.
+                    self.selection_preparing[key] = None
 
-            key = (source, page)
+                    def complete(hit, error):
+                        pending = self.selection_preparing.pop(key)
+                        ready(hit, error)
+                        if pending is not None:
+                            pending()
+
+                    self.jobs.start(partial(pick_element, source, page, point, tolerance), complete, priority=1)
+
             if key in self.selection_preparing:
                 self.selection_preparing[key] = start_pick
             else:
@@ -1215,7 +1228,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.12")
+    app.setApplicationVersion("0.13")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

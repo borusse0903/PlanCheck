@@ -23,7 +23,6 @@ _CLIP_JOIN_ERROR = .006
 @dataclass(frozen=True)
 class _Region:
     face: Polygon
-    border_refs: frozenset
     clip: tuple = ()
 
 
@@ -52,29 +51,26 @@ def _regions(elements, seed, sheet, point):
             if len(points) >= 4 and points[0] == points[-1]:
                 closed.append(LineString(points))
             if _width(element) > 1.35 * _width(seed):
-                borders.append((element.object_path, LineString(points)))
+                borders.append(LineString(points))
         if closed:
             # Nested contours describe bounded faces including any holes.
             for face in polygonize(unary_union(closed)):
                 if face.covers(point):
-                    rings.append(_Region(face, frozenset({element.object_path})))
+                    rings.append(_Region(face))
 
     if seed.clip_paths:
         clip = _clip_mask(seed.clip_paths, sheet, [], seed.object_path)
         if clip is not None and clip.geom_type == "Polygon":
-            rings.append(_Region(clip, frozenset(), seed.clip_paths))
+            rings.append(_Region(clip, seed.clip_paths))
 
     # Wall outlines often use individual lines. Use the thicker linework
     # only so that transverse hatch ink does not subdivide a wall into cells.
     if borders:
-        snapped = [(ref, set_precision(line, .015)) for ref, line in borders]
-        edges = unary_union([line for _, line in snapped])
+        edges = unary_union([set_precision(line, .015) for line in borders])
         for face in polygonize(edges):
             if face.area < .5 or not face.covers(point):
                 continue
-            boundary = face.boundary.buffer(.025)
-            refs = frozenset(ref for ref, line in snapped if boundary.covers(line))
-            rings.append(_Region(face, refs))
+            rings.append(_Region(face))
     return sorted(rings, key=lambda region: region.face.area)
 
 
@@ -234,15 +230,18 @@ class HatchIndex:
     def _region_ink(self, region, seed):
         face = region.face
         support = face.buffer(_EDGE_ERROR)
+        contour = face.boundary.buffer(.025)
         ink = []
         for element in self._bounds_query(support.bounds):
-            if (not self._same_ink(seed, element) or element.object_path in region.border_refs
+            if (not self._same_ink(seed, element)
                     or element.clip_paths and element.clip_paths != seed.clip_paths):
                 continue
             for mark in _straight_ink(element, self.sheet):
                 if mark.start == mark.end:
                     continue
                 line = LineString((mark.start, mark.end))
+                if contour.covers(line):
+                    continue
                 if support.covers(line):
                     ink.append(mark)
                 elif region.clip and element.clip_paths == region.clip:
@@ -289,7 +288,7 @@ class HatchIndex:
                         or face.intersection(neighbor).area > seam.length * _CLIP_JOIN_ERROR
                         or self._drawn_joint(seam)):
                     continue
-                adjacent = _Region(neighbor, frozenset(), clip)
+                adjacent = _Region(neighbor, clip)
                 connected[clip] = (adjacent, element)
                 pending.append(adjacent)
                 if len(connected) > 8:
@@ -309,7 +308,7 @@ class HatchIndex:
         axis = _unit(_longest(ink))
         if axis is None:
             return group
-        combined = _fit_face(_Region(union, frozenset()), ink, axis)
+        combined = _fit_face(_Region(union), ink, axis)
         # Re-evaluate the entire face as one hatch. A shared seam alone
         # does not justify joining independently phased marks.
         recognized = set(combined)
@@ -344,7 +343,7 @@ class HatchIndex:
 
         for region in _regions(nearby, seed, self.sheet, point):
             face = region.face
-            if (not .5 <= face.area <= 12000 or ref in region.border_refs or not face.covers(point)
+            if (not .5 <= face.area <= 12000 or not face.covers(point)
                     or not region.clip and face.boundary.distance(point) <= .045):
                 continue
             ink = self._region_ink(region, seed)

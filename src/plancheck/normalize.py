@@ -6,6 +6,7 @@ from itertools import chain
 from math import atan2, degrees, dist, floor, hypot, isclose
 from typing import Literal
 
+from shapely import get_coordinates
 from shapely.errors import GEOSException
 from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
@@ -13,8 +14,9 @@ from shapely.ops import polygonize, unary_union
 
 from .dimensions import dimension_groups
 from .dimension_geometry import geometric_dimension_groups
+from .hatch_ink import drawn_ink, native_ink
 from .hatches import (
-    compound_diagonal_strips, diagonal_hatches, framed_hatches, framed_pattern, hatch_strips, masonry_hatches,
+    clipped_curved_hatches, clipped_transverse_hatches, compound_diagonal_strips, diagonal_hatches, framed_hatches, framed_pattern, hatch_strips, masonry_hatches,
 )
 from .line_patterns import recognize_line_patterns
 from .model import Affine, Page, PathElement, Point, Style, TextElement
@@ -50,6 +52,7 @@ class Primitive:
     dimension_glyphs: tuple[BaseGeometry, ...] = ()
     dimension_members: tuple["Primitive", ...] = ()
     dimension_label_refs: tuple[ObjectPaths, ...] = ()
+    hatch_ink: tuple = ()
 
     @property
     def pattern_inferred(self):
@@ -281,10 +284,21 @@ def _path_primitives(page, sheet, element, kinds, tolerance):
             )
 
 
-def _join_candidates(lines, tolerance, tangents=None, turn_limit=.02, *, endpoints_only=False):
+def _line_endpoints(lines):
+    if len(lines) < 32:
+        return [(coords[0], coords[-1]) for coords in (line.geometry.coords for line in lines)]
+    # Read each geometry once without a separate Python/GEOS call per endpoint.
+    points, owners = get_coordinates([line.geometry for line in lines], return_index=True)
+    starts = [0, *((owners[1:] != owners[:-1]).nonzero()[0] + 1)]
+    if len(starts) != len(lines):
+        return [(coords[0], coords[-1]) for coords in (line.geometry.coords for line in lines)]
+    ends = [*(index - 1 for index in starts[1:]), len(points) - 1]
+    return list(zip(map(tuple, points[starts].tolist()), map(tuple, points[ends].tolist())))
+
+
+def _join_candidates(endpoints, tolerance, tangents=None, turn_limit=.02, *, endpoints_only=False):
     """Find mutually unique endpoint connections, optionally requiring alignment."""
     buckets = defaultdict(list)
-    endpoints = [(line.geometry.coords[0], line.geometry.coords[-1]) for line in lines]
     candidates = {}
     representatives = {}
     multiplicity = defaultdict(int)
@@ -343,7 +357,7 @@ def _join_candidates(lines, tolerance, tangents=None, turn_limit=.02, *, endpoin
                         break
             if len(found) == 1:
                 candidates[idx, side] = found[0]
-    return endpoints, {
+    return {
         side: target for side, target in candidates.items() if candidates.get(target) == side
     }
 
@@ -366,7 +380,8 @@ def _merge_lines(lines):
         if len(group) == 1:
             yield group[0]
             continue
-        endpoints, joins = _join_candidates(group, tolerance)
+        endpoints = _line_endpoints(group)
+        joins = _join_candidates(endpoints, tolerance)
         visited = set()
         for idx in range(len(group)):
             if idx in visited or ((idx, 0) in joins and (idx, 1) in joins):
@@ -527,17 +542,17 @@ def _group_circles(items, tolerance):
     for group in groups.values():
         tangents = []
         controls = []
-        for item in group:
-            a, b = item.geometry.coords[0], item.geometry.coords[-1]
+        endpoints = _line_endpoints(group)
+        for item, (a, b) in zip(group, endpoints):
             segments = _curve_segments(item) if item.kind == "curve" else [(a, b)]
             controls.append(segments)
             tangents.append((_tangent(a, *segments[0][1:]), _tangent(b, *reversed(segments[-1][:-1]))))
-        _, joins = _join_candidates(group, tolerance, tangents, turn_limit=.72)
+        joins = _join_candidates(endpoints, tolerance, tangents, turn_limit=.72)
         visited = set()
         for index, item in enumerate(group):
             if index in visited:
                 continue
-            if item.geometry.is_ring:
+            if endpoints[index][0] == endpoints[index][1] and item.geometry.is_ring:
                 visited.add(index)
                 if _is_circle(tuple(item.geometry.coords)):
                     yield replace(item, properties=_circle_properties(item))
@@ -585,7 +600,7 @@ def _circle_properties(item):
 
 
 def _endpoint_chains(group):
-    _, joins = _join_candidates(group, _LINE_JOIN_MM, endpoints_only=True)
+    joins = _join_candidates(_line_endpoints(group), _LINE_JOIN_MM, endpoints_only=True)
     visited = set()
     starts = sorted(range(len(group)), key=lambda index: ((index, 0) in joins and (index, 1) in joins))
     for index in starts:
@@ -733,7 +748,7 @@ def _apply_clip(item, mask):
 
 def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False,
                    join_across_layers=False, experimental_dimensions=False, geometric_dimensions=False,
-                   preserve_hatch_segments=False):
+                   preserve_hatch_segments=False, compare_clipped_hatches=False):
     requested = kinds
     kinds = kinds | {"line", "text", "area", "hatch", "curve"}
     sheet = _sheet_transform(page)
@@ -741,6 +756,8 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
     warnings = []
     masks = {}
     hatch_clips = {}
+    transverse_clips = {}
+    masked_strokes = set()
     frame_refs = (set(page.frame_paths) if page.frame_paths is not None
                   else {element.object_path for element in detect_frame(page)})
     for element in page.elements:
@@ -758,16 +775,25 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
             masks[element.clip_paths] = _clip_mask(element.clip_paths, sheet, warnings, element.object_path)
         mask = masks.get(element.clip_paths)
         if isinstance(element, PathElement):
+            if compare_clipped_hatches and mask is not None:
+                masked_strokes.add(element.object_path)
             if (len(element.object_path) == 1 and element.stroked and not element.style.fill_rule
                     and mask is not None and mask.geom_type == "Polygon" and not mask.is_empty):
                 x0, y0, x1, y1 = mask.bounds
-                if (1 <= min(x1 - x0, y1 - y0) <= 35 and max(x1 - x0, y1 - y0) <= 500
-                        and mask.equals(box(*mask.bounds))):
-                    hatch_clips[element.object_path] = mask.bounds
+                width, height = x1 - x0, y1 - y0
+                if max(width, height) <= 500 and mask.equals(box(*mask.bounds)):
+                    if 1 <= min(width, height) <= 35:
+                        hatch_clips[element.object_path] = mask.bounds
+                    if compare_clipped_hatches:
+                        transverse_clips[element.object_path] = mask.bounds
             try:
                 for item in _path_primitives(page, sheet, element, kinds, tolerance):
                     clipped = _apply_clip(replace(item, layer_name=element.layer_name), mask)
                     if clipped is not None:
+                        if (compare_clipped_hatches and clipped.kind == "hatch" and element.pattern_cell
+                                and "hatch" in requested):
+                            clipped = replace(clipped, hatch_ink=native_ink(
+                                element.pattern_cell, sheet, clipped.comparison_geometry))
                         items.append(clipped)
             except (ValueError, GEOSException) as error:
                 warnings.append(f"{element.object_path}: {error}")
@@ -828,6 +854,24 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
     strokes = list(_group_circles([item for item in items if item.kind in {"line", "curve"}], tolerance / 4))
     strokes = list(_group_revision_clouds(strokes))
     line_items = [item for item in strokes if item.kind == "line"]
+    curved_hatches = []
+    if transverse_clips:
+        claimed = set()
+        source_counts = Counter(ref for item in items for ref in item.object_paths)
+        for members, geometry, signature in clipped_curved_hatches(
+                line_items, transverse_clips, masked_strokes, set()):
+            claimed.update(members)
+            parts = [line_items[i] for i in members]
+            counts = Counter(ref for part in parts for ref in part.object_paths)
+            paths = tuple(sorted(counts))
+            curved_hatches.append(Primitive(
+                "hatch", geometry, paths,
+                {**parts[0].properties, "hatch_pattern": signature, "dash_phase_mm": None},
+                layer_name=parts[0].layer_name,
+                hatch_ink=drawn_ink(parts, geometry) if "hatch" in requested else (),
+                partial_object_paths=tuple(ref for ref in paths if counts[ref] != source_counts[ref]),
+            ))
+        line_items = [item for i, item in enumerate(line_items) if i not in claimed]
     preserved = set()
     if preserve_hatch_segments and "hatch" in requested:
         # A branch can continue individual hatch carriers into a neighboring
@@ -839,18 +883,21 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
     result = [item for item in items if item.kind not in {"line", "curve"}] + lines + list(curves)
     grouped = set()
     dimension_claims = dimension_groups(result, include_label_members=experimental_dimensions)
+    source_counts = Counter(ref for item in result for ref in item.object_paths) if experimental_dimensions else {}
     for members, stations, labels, *details in dimension_claims:
         grouped.update(members)
         label_members, tick_members = details if details else ((), ())
         origin = stations[0]
         offsets = tuple((x - origin[0], y - origin[1]) for x, y in stations)
-        paths = tuple(sorted({ref for i in members for ref in result[i].object_paths}))
+        counts = Counter(ref for i in members for ref in result[i].object_paths)
+        paths = tuple(sorted(counts))
         dimensions.append(Primitive(
             "dimension", LineString(stations), paths, {"measurements": labels, "station_offsets_mm": offsets},
             vector=(("m", (stations[0],)), *(("l", (point,)) for point in stations[1:])),
             dimension_labels=tuple(unary_union([result[j].geometry for j in group]) for group in label_members)
             if len(labels) == len(stations) - 1 else (),
             dimension_ticks=tuple(result[j].geometry for j in tick_members),
+            partial_object_paths=tuple(ref for ref in paths if counts[ref] < source_counts.get(ref, 0)),
         ))
     if geometric_dimensions or experimental_dimensions:
         references = Counter(ref for item in result for ref in item.object_paths)
@@ -875,10 +922,17 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
         return dimensions, warnings
     remaining = [item for i, item in enumerate(result) if i not in grouped]
     framed = set()
-    hatches = []
+    hatches = curved_hatches
     references = Counter(ref for item in remaining for ref in item.object_paths)
-    bounded = [(members, geometry, None) for members, geometry in framed_hatches(remaining, hatch_clips)]
+    bounded = [(members, geometry, None) for members, geometry in framed_hatches(
+        remaining, hatch_clips)]
     framed.update(i for members, _, _ in bounded for i in members)
+    transverse = set()
+    if transverse_clips:
+        for members, geometry in clipped_transverse_hatches(remaining, transverse_clips, framed):
+            bounded.append((members, geometry, None))
+            transverse.add(members[0])
+            framed.update(members)
     masonry = list(masonry_hatches(remaining, framed))
     framed.update(i for members, _, _ in masonry for i in members)
     bounded.extend(masonry)
@@ -895,6 +949,7 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
         hatches.append(Primitive(
             "hatch", geometry, paths, {**strokes[0].properties, "hatch_pattern": signature, "dash_phase_mm": None},
             vector=vector, layer_name=strokes[0].layer_name,
+            hatch_ink=drawn_ink(strokes, geometry) if members[0] in transverse and "hatch" in requested else (),
             partial_object_paths=tuple(ref for ref in paths if counts[ref] != references[ref]),
         ))
     remaining = [item for i, item in enumerate(remaining) if i not in framed]

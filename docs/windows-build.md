@@ -1,9 +1,9 @@
 # PlanCheck für Windows x64
 
-Die Windows-Ausgabe ist ein portables ZIP. Nach vollständigem Entpacken
+Die Windows-Ausgabe umfasst ein portables ZIP und einen Installer für den aktuellen Benutzer. Nach vollständigem Entpacken des ZIP
 startet `PlanCheck.exe` die Anwendung mit der mitgelieferten Python-Laufzeit.
 Der Ordner `Beispiele` enthält ein synthetisches Planpaar. Die separate
-SHA-256-Datei ermöglicht die Prüfung der ZIP-Datei.
+SHA-256-Dateien ermöglichen die Prüfung beider Downloads. Der Installer verwendet standardmäßig `%LOCALAPPDATA%\Programs\PlanCheck`.
 
 ## Build nachbauen
 
@@ -30,7 +30,7 @@ Nach dem Entpacken lässt sich der integrierte Probelauf vom Repository aus
 mit der Python-Laufzeit der Windows-Ausgabe starten.
 
 ```powershell
-$build = "C:\Test\PlanCheck-0.12-windows-x64-portabel"
+$build = "C:\Test\PlanCheck-0.13-windows-x64-portabel"
 & "$build\runtime\python.exe" -I -B tools\windows\smoke.py "$build"
 ```
 
@@ -45,7 +45,7 @@ Der Workflow [PlanCheck Windows release](../.github/workflows/windows-release.ym
 baut die portable Ausgabe auf Linux und übergibt den entpackten Paketinhalt
 als kurzlebiges Staging-Artefakt für die Übergabe an einen
 Windows-Runner. Die Versionsnummer stammt aus `pyproject.toml`. Ein Push
-eines passenden Tags (zum Beispiel `v0.8.2`) kann einen Release auslösen,
+eines passenden Tags (zum Beispiel `v0.13-rc.1` für eine Vorabversion) kann einen Release auslösen,
 wenn sein Commit in `main` enthalten ist. Ein manueller Lauf auf `main` oder
 ein Push auf `main` mit Änderungen am Workflow oder an `tools/windows`
 erzeugt ein signiertes Test-Artefakt ohne GitHub-Release. Pull Requests
@@ -63,15 +63,14 @@ Zertifikat samt privatem Schlüssel und den temporären Vertrauenseintrag.
 
 SignTool signiert die selbst erzeugten EXE- und gegebenenfalls MSI-Dateien
 außerhalb der mitgelieferten Laufzeit mit SHA-256 und einem RFC-3161-Zeitstempel
-von DigiCert. Das aktuelle Paket enthält als eigene EXE
-`PlanCheck.exe` und wird ohne Installer ausgeliefert. Für jede signierte
+von DigiCert. Signiert werden `PlanCheck.exe` und die separat mit Inno Setup erzeugte Setup-EXE. Der Installer enthält den bereits signierten Launcher. Für jede signierte
 Datei erwartet der Workflow den Authenticode-Status `Valid`, einen
 Zeitstempel und den Thumbprint
 `68CEE60ACC07E3A03A48DEF96A79E603B20F4294` des Zertifikats von
 Horn und Horn Ingenieure.
 
-Erst nach erfolgreicher Prüfung werden ZIP und Prüfsumme erstellt. Der
-Windows-Probelauf prüft das entpackte ZIP und den PDF-Export. Bei einem
+Erst nach erfolgreicher Signaturprüfung werden ZIP und Prüfsummen erstellt. Der
+Windows-Probelauf prüft das entpackte ZIP, die stille Installation im Benutzerprofil und den PDF-Export aus beiden Laufzeiten. Bei einem
 Fehler stoppt der Workflow vor der Veröffentlichung. Das bereits veröffentlichte
 ZIP eines älteren Releases bleibt wie veröffentlicht verfügbar.
 

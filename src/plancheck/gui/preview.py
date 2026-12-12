@@ -32,6 +32,7 @@ class Canvas(QWidget):
         self.drag = None
         self.tile_cache = TileCache()
         self.document_revision = 0
+        self.page_revision = 0
         self.selection_revision = 0
         self.painted_state = None
         self.rendering = False
@@ -298,6 +299,7 @@ class Canvas(QWidget):
         old = self.index
         self.index = new_index
         if new_index != old:
+            self.page_revision += 1
             self.selected = None
             self.setToolTip("")
         self.zoom = max(.35, min(16, zoom))

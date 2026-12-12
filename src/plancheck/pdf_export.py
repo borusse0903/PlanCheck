@@ -11,9 +11,11 @@ from typing import Literal
 
 import pikepdf
 from shapely import from_wkt
-from shapely.geometry import LineString
+from shapely.geometry import LineString, box
+from shapely.ops import unary_union
+from shapely.strtree import STRtree
 
-from .compare import ComparisonOptions, PageComparison, _analyze_pair, _compare_page
+from .compare import ComparisonOptions, PageComparison, _analyze_pair, _compare_page, _same_straight_carrier
 from .extract import analyze_pdf
 from .normalize import KINDS, Kind, _sheet_transform
 from .pdf_assets import grouped_paints, read_assets
@@ -103,6 +105,14 @@ def _stroke_width(item):
     return max(0.30, item.properties.get("stroke_width_mm") or 0)
 
 
+def _outline_width(item, old, opposite):
+    width = _stroke_width(item)
+    if old:
+        # Keep an outer band visible when the revised stroke follows the same path.
+        width = max(width, _stroke_width(opposite) if opposite else width) + 0.65
+    return width
+
+
 def _draw_mark_outline(item, color, old, opposite=None):
     spans = item.properties.get("stroke_spans_mm")
     if spans:
@@ -112,10 +122,7 @@ def _draw_mark_outline(item, color, old, opposite=None):
             section = replace(item, geometry=LineString(points), properties=dict(style))
             commands.extend(_draw_mark_outline(section, color, old, opposite))
         return commands
-    width = _stroke_width(item)
-    if old:
-        # Keep an outer band visible when the revised stroke follows the same path.
-        width = max(width, _stroke_width(opposite) if opposite else width) + 0.65
+    width = _outline_width(item, old, opposite)
     path = _vector(item)
     commands = ["q", _command("RG", *color), _command("w", width)]
     if item.kind in {"line", "curve"}:
@@ -244,7 +251,47 @@ def _change_layer(pdf, old):
     return layer
 
 
-def _append_overlay(pdf, page, page_model, index, marks, mark_regions, old_assets, new_assets, options, warnings, layers):
+def _protect_adjacent_ink(item, old, opposite, tree, retained):
+    """Remove only the part of a line marker that extends beyond the source stroke."""
+    if item.kind != "line" or len(item.geometry.coords) != 2 or not item.geometry.length:
+        return []
+    radius = _outline_width(item, old, opposite) / 2
+    width = max(item.properties.get("stroke_width_mm") or 0, *(
+        dict(style).get("stroke_width_mm") or 0
+        for _, _, style in item.properties.get("stroke_spans_mm", ())
+    ), 0)
+    cap = {0: "flat", 1: "round", 2: "square"}.get(item.properties.get("line_cap"), "flat")
+    stroke = item.geometry.buffer(width / 2, cap_style=cap)
+    marker = item.geometry.buffer(radius, cap_style=cap)
+    window = box(*item.geometry.buffer(radius + 1).bounds)
+    clipped = []
+    for index in tree.query(window):
+        other, half_width = retained[index]
+        if marker.distance(other) >= half_width:
+            continue
+        overlap = marker.intersection(other.buffer(half_width, cap_style="flat"))
+        # True crossings and coincident ink still carry the change color.
+        excess = overlap.difference(stroke)
+        if not excess.is_empty:
+            clipped.append(excess)
+    if not clipped:
+        return []
+    return [*_region_path(window.difference(unary_union(clipped))), "W* n"]
+
+
+def _tint_without_boundary_ink(geometry, tree, retained):
+    """Keep the original stroke visible where a hatch tint meets an unchanged edge."""
+    boundary = geometry.boundary.buffer(.002)
+    strokes = [
+        line.buffer(width, cap_style="flat")
+        for index in tree.query(boundary)
+        for line, width in (retained[index],)
+        if boundary.intersection(line).length > .01
+    ]
+    return geometry.difference(unary_union(strokes)) if strokes else geometry
+
+
+def _append_overlay(pdf, page, page_model, index, marks, mark_regions, retained, old_assets, new_assets, options, warnings, layers):
     if not marks and not mark_regions:
         return
     old_color, new_color = _color(options.old_color), _color(options.new_color)
@@ -270,6 +317,7 @@ def _append_overlay(pdf, page, page_model, index, marks, mark_regions, old_asset
         resources.Properties[name] = layers[old]
         content.extend([f"/OC {name} BDC", *commands, "EMC"])
 
+    retained_index = STRtree([line for line, _ in retained])
     prepared = []
     for old, item, opposite, replay_old, sections in marks:
         assets = old_assets if old else new_assets
@@ -300,6 +348,8 @@ def _append_overlay(pdf, page, page_model, index, marks, mark_regions, old_asset
     for old, geometry, translucent in mark_regions:
         color = old_color if old else new_color
         tint = ["/PCTint gs"] if translucent else []
+        if translucent:
+            geometry = _tint_without_boundary_ink(geometry, retained_index, retained)
         paint(old, ["q", _command("rg", *color), *tint, *_region_path(geometry), "f*", "Q"])
     for old, item, _, _, clip in prepared:
         if item.kind == "area":
@@ -307,7 +357,8 @@ def _append_overlay(pdf, page, page_model, index, marks, mark_regions, old_asset
             paint(old, ["q", *clip, _command("rg", *color), "/PCTint gs", *_vector(item),
                         "f*" if item.fill_rule == "evenodd" else "f", "Q"])
     for old, item, opposite, _, clip in prepared:
-        paint(old, ["q", *clip, *_draw_mark_outline(item, old_color if old else new_color, old, opposite), "Q"])
+        protect = _protect_adjacent_ink(item, old, opposite, retained_index, retained)
+        paint(old, ["q", *clip, *protect, *_draw_mark_outline(item, old_color if old else new_color, old, opposite), "Q"])
     if not content:
         return
 
@@ -372,7 +423,14 @@ def export_pdf_result(
             comparisons.append(report)
         old_marks, new_marks = [], []
         mark_regions = []
+        retained = []
         for change in report.changes:
+            if change.category == "unchanged" and "line" not in options.hide_excluded:
+                old, new = old_primitives[change.before_id], new_primitives[change.after_id]
+                width = new.properties.get("stroke_width_mm") or 0
+                color = new.properties.get("stroke_rgba")
+                if width and color and color[:3] == (0, 0, 0) and color[3] == 255 and _same_straight_carrier(old, new):
+                    retained.append((new.geometry, width / 2))
             if change.category == "uncertain":
                 uncertain += 1
                 continue
@@ -407,7 +465,7 @@ def export_pdf_result(
                 new_requests.setdefault(index, set()).update(new.object_paths)
         warnings.extend(f"Seite {index + 1}, Alt: {value}" for value in report.before_warnings)
         warnings.extend(f"Seite {index + 1}, Neu: {value}" for value in report.after_warnings)
-        jobs.append((new_page or old_page, old_marks + new_marks, mark_regions))
+        jobs.append((new_page or old_page, old_marks + new_marks, mark_regions, retained))
 
     old_assets = read_assets(before, old_document, old_requests, image_requests, warnings)
     new_assets = read_assets(after, new_document, new_requests, {}, warnings)
@@ -437,7 +495,7 @@ def export_pdf_result(
         if new_count != len(new_document.pages):
             raise ValueError("Die Ausgabegrundlage hat eine andere Seitenanzahl als Plan B.")
         change_layers = {}
-        for index, (model, marks, mark_regions) in enumerate(jobs):
+        for index, (model, marks, mark_regions, retained) in enumerate(jobs):
             if index < new_count:
                 page = output.pages[index]
                 editor.rewrite_page(page, paints.get(index))
@@ -450,7 +508,7 @@ def export_pdf_result(
             else:
                 page = _blank_from_old(output, old_pdf.pages[index])
                 frame = old_frame(index)
-            _append_overlay(output, page, model, index, marks, mark_regions, old_assets, new_assets,
+            _append_overlay(output, page, model, index, marks, mark_regions, retained, old_assets, new_assets,
                             options, warnings, change_layers)
             if frame:
                 append_frame(output, page, frame, options.plan_mode)
