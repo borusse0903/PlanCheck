@@ -561,7 +561,7 @@ def test_ambiguous_changes_never_get_marker(tmp_path):
     assert render(after).tobytes() == render(output).tobytes()
 
 
-MIXED_DRAWING_KINDS = tuple(kind for kind in KINDS if kind not in {"hatch", "dimension"})
+MIXED_DRAWING_KINDS = tuple(kind for kind in KINDS if kind not in {"hatch", "dimension", "axis"})
 
 
 @pytest.mark.parametrize("hidden", [

@@ -10,7 +10,7 @@ from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
 
 from .dimensions import _NUMBER, _label_groups
-from .gui.dimension_values import LabelEvidence, check_measurements
+from .gui.dimension_values import LabelEvidence, check_measurements, match_displaced_pdf_labels
 
 
 def _frame(carrier):
@@ -93,7 +93,7 @@ def _leader_anchors(carrier, project, stations, items, short, mark_index):
     return anchors
 
 
-def _candidate_labels(carrier, project, stations, items, texts, index, excluded, leaders):
+def _candidate_labels(carrier, project, stations, items, texts, index, excluded, leaders, recover_displaced):
     rows = defaultdict(list)
     heights = {}
     for position in index.query(carrier, predicate="dwithin", distance=3.35):
@@ -114,15 +114,22 @@ def _candidate_labels(carrier, project, stations, items, texts, index, excluded,
         rows[center_level > 0].append((lo, hi, level, j, b[0] > a[0]))
 
     groups_by_row = []
+    crowded_rows = []
     for runs in rows.values():
         values = {run[3]: items[run[3]].properties["text"].strip() for run in runs}
         claims = defaultdict(list)
+        aligned_numbers = defaultdict(list)
         for group in _label_groups(runs, values, heights.__getitem__):
             center = (group[0][0] + group[-1][1]) / 2
             level = median(run[2] for run in group)
             hints = [(anchor, ref) for anchor, (x, y), ref in leaders
                      if group[0][0]-.55 <= x <= group[-1][1]+.55 and abs(y-level) <= .55]
             where, leader = hints[0] if len(hints) == 1 else (center, None)
+            ordered = group if group[0][4] else reversed(group)
+            value = "".join(values[run[3]] for run in ordered)
+            if recover_displaced and not hints and _NUMBER.fullmatch(value):
+                aligned_numbers[round(level / .18)].append(
+                    (value.replace(",", "."), tuple(run[3] for run in group), center, None))
             section = bisect_right(stations, where)-1
             if not 0 <= section < len(stations)-1:
                 continue
@@ -131,12 +138,11 @@ def _candidate_labels(carrier, project, stations, items, texts, index, excluded,
             # unique positional anchor remains an unclaimed text object.
             if min(where-lo, hi-where) < min(.16, .08*(hi-lo)) or len(hints) > 1:
                 continue
-            ordered = group if group[0][4] else reversed(group)
-            value = "".join(values[run[3]] for run in ordered)
             if _NUMBER.fullmatch(value):
                 offset = abs(where-(lo+hi)/2)/(hi-lo) if leader is None else -.2
                 claims[section].append((offset, value.replace(",", "."), tuple(run[3] for run in group), where, leader))
         groups_by_row.append({i: candidates[0] for i, candidates in claims.items() if len(candidates) == 1})
+        crowded_rows.extend(aligned_numbers.values())
     chosen, ambiguous = {}, {}
     section_ids = set().union(*(row.keys() for row in groups_by_row))
     for i in section_ids:
@@ -157,6 +163,18 @@ def _candidate_labels(carrier, project, stations, items, texts, index, excluded,
                     passing.append((value, refs, center, leader))
             if len(passing) == 1:
                 chosen[i] = passing[0]
+    if recover_displaced and len(chosen) < max(1, (len(stations) + 1) // 3):
+        recovered = []
+        for row in crowded_rows:
+            evidence = [LabelEvidence(value, center=center, source_pdf_text=True)
+                        for value, _, center, _ in row]
+            matches = match_displaced_pdf_labels(stations, evidence)
+            minimum = max(4, len(stations) // 2)
+            if len(matches) >= minimum and all(matches.get(i) is not None
+                    and row[matches[i]][1] == refs for i, (_, refs, _, _) in chosen.items()):
+                recovered.append({i: row[j] for i, j in matches.items()})
+        if len(recovered) == 1:
+            chosen = recovered[0]
     return {i: (value, refs, leader) for i, (value, refs, _, leader) in chosen.items()}
 
 
@@ -200,7 +218,7 @@ def _join_fragments(claims):
         yield carriers, members, points, values, labels, marks, supports
 
 
-def geometric_dimension_groups(items, reserved):
+def geometric_dimension_groups(items, reserved, *, recover_displaced=False):
     """Recognize separate rows and yield only geometrically owned pieces."""
     lines = [i for i, item in enumerate(items) if item.kind == "line" and item.visible is None
              and item.properties.get("dash_array_mm") == ()]
@@ -225,7 +243,7 @@ def geometric_dimension_groups(items, reserved):
             continue
         offsets = tuple(at for at, *_ in stations)
         leaders = _leader_anchors(carrier, project, offsets, items, short, mark_index)
-        labels = _candidate_labels(carrier, project, offsets, items, texts, text_index, reserved, leaders)
+        labels = _candidate_labels(carrier, project, offsets, items, texts, text_index, reserved, leaders, recover_displaced)
         supported = sum(support for *_, support in stations)
         minimum = max(1, (len(stations)-1+2)//3)
         if len(labels) < minimum or (supported < 2 and len(labels) < len(stations)-1):

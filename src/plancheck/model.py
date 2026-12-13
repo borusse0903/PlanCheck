@@ -91,6 +91,8 @@ class PathElement(Element):
     style: Style
     tiling_pattern: tuple | None = None
     pattern_cell: tuple | None = None
+    pattern_origin: Point | None = None
+    pattern_preview_digest: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

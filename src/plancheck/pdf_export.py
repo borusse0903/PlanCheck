@@ -456,12 +456,19 @@ def export_pdf_result(
             marked += int(show_old or show_new)
             if show_old:
                 replay = _replay_old(old, new)
-                old_marks.append((True, old, new, replay, change.before_sections_mm))
+                if old.kind == "axis":
+                    old_marks.extend((True, member, None, member.kind == "text", None)
+                                     for member in old.axis_members)
+                else:
+                    old_marks.append((True, old, new, replay, change.before_sections_mm))
                 old_requests.setdefault(index, set()).update(old.object_paths)
                 if replay and old.kind == "image":
                     image_requests.setdefault(index, set()).add(old.object_paths[0])
             if show_new:
-                new_marks.append((False, new, old, False, change.after_sections_mm))
+                if new.kind == "axis":
+                    new_marks.extend((False, member, None, False, None) for member in new.axis_members)
+                else:
+                    new_marks.append((False, new, old, False, change.after_sections_mm))
                 new_requests.setdefault(index, set()).update(new.object_paths)
         warnings.extend(f"Seite {index + 1}, Alt: {value}" for value in report.before_warnings)
         warnings.extend(f"Seite {index + 1}, Neu: {value}" for value in report.after_warnings)
@@ -481,7 +488,7 @@ def export_pdf_result(
         paints = {}
         grouped_kinds = frozenset(
             kind for kind, affected in (("dimension", {"dimension", "line", "text"}), ("hatch", {"hatch", "line"}),
-                                        ("curve", {"line", "curve"}))
+                                        ("curve", {"line", "curve"}), ("axis", {"axis", "line", "curve", "area", "text"}))
             if affected & options.hide_excluded
         )
         output_document = new_document if base == after else analyze_pdf(base)

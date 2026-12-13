@@ -23,8 +23,8 @@ from .model import Affine, Page, PathElement, Point, Style, TextElement
 from .plan_frame import detect_frame
 from .text_groups import group_text
 
-Kind = Literal["line", "curve", "area", "text", "image", "hatch", "dimension"]
-KINDS = ("line", "curve", "area", "text", "image", "hatch", "dimension")
+Kind = Literal["line", "curve", "area", "text", "image", "hatch", "dimension", "axis"]
+KINDS = ("line", "curve", "area", "text", "image", "hatch", "dimension", "axis")
 _LINE_JOIN_MM = .002
 _LINE_ANGLE_SINE = .00001
 ObjectPaths = tuple[tuple[int, ...], ...]
@@ -53,6 +53,7 @@ class Primitive:
     dimension_members: tuple["Primitive", ...] = ()
     dimension_label_refs: tuple[ObjectPaths, ...] = ()
     hatch_ink: tuple = ()
+    axis_members: tuple["Primitive", ...] = ()
 
     @property
     def pattern_inferred(self):
@@ -746,9 +747,33 @@ def _apply_clip(item, mask):
     return replace(item, visible=visible)
 
 
+def _axis_primitives(page, sheet, items):
+    from .axes import axis_groups
+
+    by_ref = defaultdict(list)
+    for item in items:
+        by_ref[item.object_paths[0]].append(item)
+    paths = {element.object_path: element for element in page.elements
+             if element.object_path in by_ref and isinstance(element, PathElement)}
+    texts = {element.object_path: element for element in page.elements
+             if element.object_path in by_ref and isinstance(element, TextElement)}
+    assignments = dict(axis_groups(paths, texts, sheet))
+    for refs in sorted(set(assignments.values())):
+        if any(assignments.get(ref) != refs for ref in refs):
+            continue
+        members = tuple(item for ref in refs for item in by_ref[ref])
+        labels = tuple(sorted(item.properties["text"] for item in members if item.kind == "text"))
+        if labels:
+            yield Primitive(
+                "axis", unary_union([item.comparison_geometry for item in members]), refs,
+                {"labels": labels}, layer_name=paths[next(ref for ref in refs if ref in paths)].layer_name,
+                axis_members=members,
+            )
+
+
 def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False,
                    join_across_layers=False, experimental_dimensions=False, geometric_dimensions=False,
-                   preserve_hatch_segments=False, compare_clipped_hatches=False):
+                   preserve_hatch_segments=False, compare_clipped_hatches=False, classify_axes=False):
     requested = kinds
     kinds = kinds | {"line", "text", "area", "hatch", "curve"}
     sheet = _sheet_transform(page)
@@ -843,6 +868,11 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
                 if color is not None:
                     item.properties[key] = (0, 0, 0, color[3])
 
+    axes = list(_axis_primitives(page, sheet, items)) if classify_axes or "axis" in requested else []
+    if axes:
+        axis_refs = {ref for axis in axes for ref in axis.object_paths}
+        items = [item for item in items if item.object_paths[0] not in axis_refs]
+
     dimensions = []
     if experimental_dimensions:
         from .dimension_compare import annotation_dimensions, drawn_comparison_dimensions
@@ -901,7 +931,8 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
         ))
     if geometric_dimensions or experimental_dimensions:
         references = Counter(ref for item in result for ref in item.object_paths)
-        additional = list(geometric_dimension_groups(result, grouped))
+        additional = list(geometric_dimension_groups(
+            result, grouped, recover_displaced=geometric_dimensions))
         for members, stations, labels, label_members, tick_members in additional:
             grouped.update(members)
             origin = stations[0]
@@ -973,6 +1004,8 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
         result.extend(hatches)
     if "dimension" in requested:
         result.extend(dimensions)
+    if "axis" in requested:
+        result.extend(axes)
     result = list(_join_continuous_lines(recognize_line_patterns(group_text(result)), across_layers=join_across_layers))
     result.sort(key=lambda item: (item.kind, item.comparison_geometry.bounds, item.object_paths))
     return result, warnings

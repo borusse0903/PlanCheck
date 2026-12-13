@@ -160,3 +160,41 @@ def check_measurements(stations, labels):
         replace(check, status="ambiguous", section=None, reading=None, normalized_value=None)
         if claims[check.section] > 1 else check for check in checks
     )
+
+
+def match_displaced_pdf_labels(stations, labels):
+    """Recover a crowded text row using independent, aligned decimal labels."""
+    sections = tuple(zip(stations, stations[1:]))
+    candidates = [tuple(_readings(item)) for item in labels]
+    aligned = {}
+    for i, (label, readings) in enumerate(zip(labels, candidates)):
+        if len(readings) != 1 or readings[0].explicit or "." not in label.original:
+            continue
+        for j, (lo, hi) in enumerate(sections):
+            if abs(label.center - (lo + hi) / 2) <= .25 * (hi - lo):
+                aligned.setdefault(j, []).append((i, readings[0]))
+    anchors = {j: entries[0] for j, entries in aligned.items() if len(entries) == 1}
+    matches = {}
+    for i, (label, readings) in enumerate(zip(labels, candidates)):
+        if len(readings) != 1 or readings[0].explicit:
+            continue
+        scale = _estimate([(sections[j][1] - sections[j][0], reading)
+                           for j, (ref, reading) in anchors.items() if ref != i], False)
+        if scale is None:
+            continue
+        reading, = readings
+        forms = (reading,)
+        if label.original.isdecimal():
+            forms += (replace(reading, value=reading.value / 100, rounding=reading.rounding / 100),)
+        compatible = [
+            (max(0., lo - label.center, label.center - hi), abs(label.center - (lo + hi) / 2), j)
+            for j, (lo, hi) in enumerate(sections)
+            if max(0., lo - label.center, label.center - hi) <= 8
+            and any(_fits(hi - lo, scale.factor, form) for form in forms)
+        ]
+        if compatible:
+            ranked = sorted(compatible)
+            if len(ranked) == 1 or ranked[1][0] - ranked[0][0] > .15:
+                matches[i] = ranked[0][2]
+    counts = Counter(matches.values())
+    return {section: i for i, section in matches.items() if counts[section] == 1}

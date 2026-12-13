@@ -978,7 +978,7 @@ def _compare_page(before, after, options):
     normalization_tolerance = min(options.tolerance_mm, 0.1)
     left, left_warnings = normalize_page(
         before, kinds, normalization_tolerance, ignore_colors=True, join_across_layers=True,
-        experimental_dimensions=options.experimental_dimensions, compare_clipped_hatches=True,
+        experimental_dimensions=options.experimental_dimensions, compare_clipped_hatches=True, classify_axes=True,
     ) if before else ([], [])
     if before is not None and before is after:
         left_refs = _references(left)
@@ -987,7 +987,7 @@ def _compare_page(before, after, options):
     else:
         right, right_warnings = normalize_page(
             after, kinds, normalization_tolerance, ignore_colors=True, join_across_layers=True,
-            experimental_dimensions=options.experimental_dimensions, compare_clipped_hatches=True,
+            experimental_dimensions=options.experimental_dimensions, compare_clipped_hatches=True, classify_axes=True,
         ) if after else ([], [])
         left, right = (
             corroborate_patterns(left, right, options.tolerance_mm, options.max_move_mm),

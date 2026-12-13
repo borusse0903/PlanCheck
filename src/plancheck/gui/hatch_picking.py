@@ -7,10 +7,10 @@ from statistics import median
 from threading import Lock
 
 from shapely import set_precision
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import polygonize, snap, unary_union
 
-from ..model import PathElement
+from ..model import Affine, PathElement
 from ..normalize import _clip_mask, _subpaths
 from .pattern_picking import Ink, _distance, _straight_ink, _unit
 
@@ -40,23 +40,52 @@ def _width(element):
     return (element.style.stroke_width or 0) * hypot(element.transform.a, element.transform.b)
 
 
+def _wall_strips(borders, point):
+    # Some contours only draw the two longitudinal edges. Use them as
+    # a boundary candidate when both ends agree and the click is between them.
+    rails = []
+    for border in borders:
+        coordinates = tuple(border.coords)
+        for a, b in zip(coordinates, coordinates[1:]):
+            length = hypot(b[0] - a[0], b[1] - a[1])
+            if length >= 2 and LineString((a, b)).distance(point) <= 8:
+                rails.append((min(a, b), max(a, b), length))
+
+    for i, (a, b, length) in enumerate(rails):
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        for c, d, other_length in rails[:i]:
+            if abs(length - other_length) > _EDGE_ERROR:
+                continue
+            dx, dy = c[0] - a[0], c[1] - a[1]
+            width = abs(dx * uy - dy * ux)
+            if not .3 <= width <= min(8, length / 2):
+                continue
+            if (abs(dx * ux + dy * uy) > _EDGE_ERROR
+                    or hypot(d[0] - b[0] - dx, d[1] - b[1] - dy) > _EDGE_ERROR):
+                continue
+            face = Polygon((a, b, d, c))
+            if face.is_valid and face.covers(point):
+                yield _Region(face)
+
+
 def _regions(elements, seed, sheet, point):
     rings = []
+    fills = []
     borders = []
     for element in elements:
-        if element.clip_paths or element.style.dash_array != ():
+        if element.clip_paths or (element.stroked and element.style.dash_array != ()):
             continue
         closed = []
         for points in _paths(element, sheet):
             if len(points) >= 4 and points[0] == points[-1]:
                 closed.append(LineString(points))
-            if _width(element) > 1.35 * _width(seed):
+            if element.stroked and _width(element) > 1.35 * _width(seed):
                 borders.append(LineString(points))
         if closed:
             # Nested contours describe bounded faces including any holes.
             for face in polygonize(unary_union(closed)):
                 if face.covers(point):
-                    rings.append(_Region(face))
+                    (fills if element.style.fill_rule and not element.stroked else rings).append(_Region(face))
 
     if seed.clip_paths:
         clip = _clip_mask(seed.clip_paths, sheet, [], seed.object_path)
@@ -71,7 +100,11 @@ def _regions(elements, seed, sheet, point):
             if face.area < .5 or not face.covers(point):
                 continue
             rings.append(_Region(face))
-    return sorted(rings, key=lambda region: region.face.area)
+    return [
+        *sorted(rings, key=lambda region: region.face.area),
+        *sorted(fills, key=lambda region: region.face.area),
+        *sorted(_wall_strips(borders, point), key=lambda region: region.face.area),
+    ]
 
 
 def _parts(geometry):
@@ -91,15 +124,18 @@ def _repeats_between_lanes(solid, broken, count):
     known = [(index, True) for index in solid if index not in (0, count - 1)]
     known.extend((index, False) for index in broken)
     for period in range(2, min(count // 2, 8) + 1):
-        phases = {}
+        phases = [Counter() for _ in range(period)]
         for index, complete in known:
-            phase = index % period
-            if phase in phases and phases[phase] != complete:
-                break
-            phases[phase] = complete
-        else:
-            if len(phases) == period and set(phases.values()) == {False, True}:
-                return True
+            phases[index % period][complete] += 1
+        if not all(phases):
+            continue
+        dominant = [phase.most_common(1)[0] for phase in phases]
+        # An isolated interrupted carrier can occur where an overlaid
+        # detail masks part of an otherwise consistently repeated hatch.
+        mismatches = len(known) - sum(votes for _, votes in dominant)
+        if ({complete for complete, _ in dominant} == {False, True}
+                and (mismatches == 0 or mismatches == 1 and min(votes for _, votes in dominant) >= 8)):
+            return True
     return False
 
 
@@ -200,7 +236,7 @@ def _family_directions(ink, direction):
 
 
 class HatchIndex:
-    def __init__(self, page, sheet):
+    def __init__(self, page, sheet, native_faces, axis_refs):
         self.page = page
         self.sheet = sheet
         self.inverse = sheet.inverse()
@@ -208,10 +244,92 @@ class HatchIndex:
         self.lock = Lock()
         self.groups = {}
         self.paths = None
+        self.native_faces = native_faces
+        self.native_groups = {}
+        self.axis_refs = axis_refs
 
     def pick(self, ref, position, tolerance):
         with self.lock:
             return self._pick(ref, position, tolerance)
+
+    def _prepare_paths(self):
+        if self.paths is None:
+            self.paths = {element.object_path: element for element in self.page.elements
+                          if isinstance(element, PathElement) and (element.stroked or element.style.fill_rule)}
+
+    def pick_native(self, ref):
+        with self.lock:
+            self._prepare_paths()
+            if ref in self.native_groups:
+                return self.native_groups[ref]
+            seed = self.paths[ref]
+            if ref not in self.native_faces or seed.pattern_origin is None:
+                return (ref,)
+            candidates = {candidate: face for candidate, face in self.native_faces.items()
+                          if self._same_native_pattern(seed, self.paths[candidate])}
+            connected = {ref}
+            pending = deque([self.native_faces[ref]])
+            candidates.pop(ref, None)
+            while pending:
+                face = pending.popleft()
+                for candidate, other in tuple(candidates.items()):
+                    if other.distance(face) > _CLIP_JOIN_ERROR:
+                        continue
+                    aligned = snap(other, face, _CLIP_JOIN_ERROR)
+                    if not aligned.is_valid:
+                        continue
+                    if not self._native_connection(face, aligned):
+                        continue
+                    connected.add(candidate)
+                    del candidates[candidate]
+                    pending.append(other)
+            group = tuple(sorted(connected))
+            self.native_groups.update((member, group) for member in group)
+            return group
+
+    def _same_native_pattern(self, seed, candidate):
+        if (seed.layer_name != candidate.layer_name or seed.object_path[:-1] != candidate.object_path[:-1]
+                or seed.tiling_pattern[1:] != candidate.tiling_pattern[1:]
+                or seed.pattern_preview_digest != candidate.pattern_preview_digest
+                or seed.style.fill_rgba != candidate.style.fill_rgba or candidate.pattern_origin is None):
+            return False
+        _, _, basis, xstep, ystep = seed.tiling_pattern
+        if not xstep or not ystep:
+            return False
+        try:
+            matrix = Affine(*basis)
+            inverse = matrix.inverse()
+        except ValueError:
+            return False
+        offset = tuple(b - a for a, b in zip(seed.pattern_origin, candidate.pattern_origin))
+        steps = (xstep, ystep)
+        residual = tuple(value - round(value / step) * step
+                         for value, step in zip(inverse.apply(offset), steps))
+        return (hypot(*matrix.apply(residual)) * self.scale <= _CLIP_JOIN_ERROR
+                and all(abs(error / step) <= .03 for error, step in zip(residual, steps)))
+
+    def _native_connection(self, face, other):
+        overlap = face.intersection(other)
+        if overlap.area <= _CLIP_JOIN_ERROR ** 2:
+            seam = face.boundary.intersection(other.boundary)
+            return seam.length >= .35 and not self._drawn_joint(seam)
+
+        # A CAD export can extend one rectangular strip under the next.
+        # Require a narrow shared strip and the same transverse boundaries.
+        if overlap.area > .45 * min(face.area, other.area):
+            return False
+        for part in (face, other, overlap):
+            if part.geom_type != "Polygon" or not part.equals(box(*part.bounds)):
+                return False
+        x0, y0, x1, y1 = face.bounds
+        a0, b0, a1, b1 = other.bounds
+        if max(abs(y0 - b0), abs(y1 - b1)) <= _CLIP_JOIN_ERROR:
+            seams = [LineString(((x, y0), (x, y1))) for x in (overlap.bounds[0], overlap.bounds[2])]
+        elif max(abs(x0 - a0), abs(x1 - a1)) <= _CLIP_JOIN_ERROR:
+            seams = [LineString(((x0, y), (x1, y))) for y in (overlap.bounds[1], overlap.bounds[3])]
+        else:
+            return False
+        return all(seam.length >= .35 and not self._drawn_joint(seam) for seam in seams)
 
     def _bounds_query(self, bounds):
         left, bottom, right, top = self.inverse.bounds(bounds)
@@ -222,7 +340,7 @@ class HatchIndex:
 
     @staticmethod
     def _same_ink(seed, element):
-        return (element.layer_name == seed.layer_name and not element.style.fill_rule
+        return (element.stroked and element.layer_name == seed.layer_name and not element.style.fill_rule
                 and element.style.dash_array == ()
                 and element.style.stroke_rgba == seed.style.stroke_rgba
                 and abs(_width(element) - _width(seed)) <= .008)
@@ -252,7 +370,10 @@ class HatchIndex:
     def _drawn_joint(self, seam):
         coverage = []
         for element in self._bounds_query(seam.buffer(_EDGE_ERROR).bounds):
-            if element.clip_paths or element.style.dash_array != ():
+            if (not element.stroked or element.object_path in self.axis_refs
+                    or element.style.dash_array != ()):
+                continue
+            if element.clip_paths:
                 continue
             for points in _paths(element, self.sheet):
                 covered = seam.intersection(LineString(points).buffer(.035))
@@ -318,9 +439,7 @@ class HatchIndex:
         return group
 
     def _pick(self, ref, position, tolerance):
-        if self.paths is None:
-            self.paths = {element.object_path: element for element in self.page.elements
-                          if isinstance(element, PathElement) and element.stroked}
+        self._prepare_paths()
         seed = self.paths.get(ref)
         if seed is None or seed.style.fill_rule or seed.style.dash_array != ():
             return ()
@@ -335,7 +454,7 @@ class HatchIndex:
         radius = _SEARCH_RADIUS/self.scale
         nearby = []
         for element in self.paths.values():
-            if element.layer_name != seed.layer_name:
+            if element.layer_name != seed.layer_name or element.object_path in self.axis_refs:
                 continue
             a, b, c, d = element.bounds
             if a <= x+radius and c >= x-radius and b <= y+radius and d >= y-radius:

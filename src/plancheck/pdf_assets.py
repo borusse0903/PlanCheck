@@ -120,7 +120,8 @@ def grouped_paints(pdf, document, kinds, *, frames=None):
         other_refs = {ref for item in primitives if item.kind != "hatch" for ref in item.object_paths}
         groups = {
             ref[0]: group.kind for group in primitives for ref in group.object_paths
-            if group.kind == "dimension" or (group.kind == "hatch" and group.fill_rule is None)
+            if (group.kind == "dimension" or (group.kind == "hatch" and group.fill_rule is None)
+                or (group.kind == "axis" and all(len(path) == 1 for path in group.object_paths)))
             if ref not in group.partial_object_paths or ref not in other_refs
         }
         groups.update((item.object_path[0], "frame") for item in frames.get(index, ()))

@@ -16,8 +16,8 @@ from .backend import Preferences
 from .widgets import Check, Dropdown
 
 TYPE_NAMES = {
-    "line": "Linien", "curve": "Kurven", "hatch": "Schraffuren", "area": "Flächen",
-    "text": "Texte", "dimension": "Bemaßungen", "image": "Bilder",
+    "line": "Linien", "curve": "Kurven", "hatch": "Schraffuren", "text": "Texte",
+    "axis": "Achsen", "dimension": "Bemaßungen", "image": "Bilder", "area": "Flächen",
 }
 PLAN_MODES = (("Schwarz", "black"), ("Grau", "gray"), ("Graustufen", "grayscale"), ("Originalfarben", "original"))
 STANDARD_COLOR_ROWS = (
@@ -55,6 +55,9 @@ def load_preferences(settings: QSettings):
         settings.sync()
     if not settings.value("filter/dimensionConfigured", False, type=bool):
         excluded |= {"dimension"}
+    if not settings.value("filter/axisConfigured", False, type=bool):
+        excluded |= {"axis"}
+        hidden -= {"axis"}
     prefs = Preferences(
         excluded=excluded, hidden=hidden & excluded,
         plan_mode=str(settings.value("colors/mode", "original")),
@@ -71,6 +74,7 @@ def load_preferences(settings: QSettings):
 def store_preferences(settings: QSettings, prefs):
     settings.setValue("filter/migratedHatchComparisonDefault", True)
     settings.setValue("filter/dimensionConfigured", True)
+    settings.setValue("filter/axisConfigured", True)
     settings.setValue("filter/excluded", ",".join(sorted(prefs.excluded)))
     settings.setValue("filter/hidden", ",".join(sorted(prefs.hidden)))
     settings.setValue("colors/mode", prefs.plan_mode)
@@ -83,7 +87,7 @@ class SettingsDialog(QDialog):
     def __init__(self, prefs, parent):
         super().__init__(parent)
         self.setObjectName("settingsDialog")
-        self.setWindowTitle("PlanCheck 0.13 – Einstellungen")
+        self.setWindowTitle("PlanCheck 0.14 – Einstellungen")
         self.setMinimumWidth(470)
         self.colors = {"new_color": prefs.new_color, "old_color": prefs.old_color}
         self.types = {}

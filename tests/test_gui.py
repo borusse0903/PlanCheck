@@ -371,7 +371,7 @@ def test_hatch_continues_across_supported_clip_seams(app, tmp_path, case):
 
 def test_picking_native_tiling_hatch_keeps_its_fill_separate(app, tmp_path):
     import pikepdf
-    from plancheck.gui.picking import ObjectGroupSelection, pick_element
+    from plancheck.gui.picking import NativeHatchSelection, pick_element
 
     path = tmp_path / "tiling-hatch.pdf"
     with pikepdf.Pdf.new() as pdf:
@@ -388,7 +388,7 @@ def test_picking_native_tiling_hatch_keeps_its_fill_separate(app, tmp_path):
 
     first, _ = pick_element(path, 0, (.2, .8), .1)
     other, _ = pick_element(path, 0, (.3, .7), .1)
-    assert first == other == ObjectGroupSelection(((0,),))
+    assert first == other == NativeHatchSelection(((0,),))
     assert pick_element(path, 0, (.7, .8), .1) == ((1,), None)
 
 
@@ -595,6 +595,67 @@ def test_picking_axis_groups_labelled_marker_with_native_dash(app, tmp_path):
     assert isinstance(selected, AxisSelection)
     assert selected == select(108.5, 63.5) == select(111, 59)
     assert not isinstance(select(24, 43), AxisSelection)
+
+
+@pytest.mark.parametrize("opening", [False, True])
+def test_picking_axis_with_two_heads_and_split_strokes(app, tmp_path, opening):
+    import pikepdf
+    from plancheck.gui.picking import AxisSelection, pick_element
+
+    source = tmp_path / "split-axis.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(180, 90))
+        page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(
+            F1=pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
+                                  BaseFont=pikepdf.Name.Helvetica)))
+        long_strokes = " ".join(
+            f"{x} 60 m {x + 8} 60 l" for x in range(27, 140, 14)
+            if not opening or x != 83
+        )
+        short_strokes = " ".join(f"{x} 60 m {x + 2} 60 l" for x in range(37, 136, 14))
+        page.Contents = pdf.make_stream(
+            (".4 w "
+             "13 60 m 20 67 l 27 60 l 20 53 l h S "
+             "147 60 m 154 67 l 161 60 l 154 53 l h S "
+             "BT /F1 5 Tf 17 58 Td (R) Tj ET "
+             "BT /F1 5 Tf 151 58 Td (R) Tj ET "
+             f"{long_strokes} S {short_strokes} S "
+             "[8 3] 0 d 27 44 m 153 44 l S").encode()
+        )
+        pdf.save(source)
+
+    def select(x, y):
+        return pick_element(source, 0, (x / 180, 1 - y / 90), .12)[0]
+
+    picks = [select(x, y) for x, y in ((17, 64), (32, 60), (38, 60), (145, 60), (151, 64))]
+    if opening:
+        assert not all(result == picks[0] for result in picks)
+    else:
+        assert isinstance(picks[0], AxisSelection)
+        assert all(result == picks[0] for result in picks)
+        assert len(picks[0].object_paths) == 6
+
+        from plancheck.compare import ComparisonOptions, compare_pdfs
+        from plancheck.pdf_export import PdfExportOptions, export_pdf_result
+
+        changed = tmp_path / "moved-axis.pdf"
+        with pikepdf.open(source) as pdf:
+            page = pdf.pages[0]
+            page.Contents = pdf.make_stream(b"1 0 0 1 0 4 cm " + page.Contents.read_bytes())
+            pdf.save(changed)
+        before, = compare_pdfs(source, source).pages
+        assert [(element.kind, element.object_paths) for element in before.before_elements
+                if element.kind == "axis"] == [("axis", picks[0].object_paths)]
+        comparison = ComparisonOptions(exclude={"axis"})
+        filtered, = compare_pdfs(source, source, comparison).pages
+        assert {element.kind for element in filtered.before_elements} == {"line"}
+        included_pdf = tmp_path / "included.pdf"
+        assert export_pdf_result(source, changed, included_pdf).marked_changes
+        output = tmp_path / "hidden-axis.pdf"
+        export_pdf_result(source, source, output, comparison, PdfExportOptions(hide_excluded={"axis"}))
+        hidden, = compare_pdfs(output, output).pages
+        assert {element.kind for element in hidden.before_elements} == {"line"}
+    assert not isinstance(select(30, 44), AxisSelection)
 
 
 def test_picking_dimension_follows_leader_to_offset_vector_label(app, tmp_path):
@@ -807,6 +868,118 @@ def test_picking_hatch_and_outline_in_same_pdf_path(app, tmp_path):
     assert isinstance(edge, LineSelection)
     assert len(edge.segments) == 1
     assert all(y == pytest.approx(20) for _, y in edge.segments[0])
+
+
+@pytest.mark.parametrize("paint_type", [1, 2])
+def test_native_hatch_selection_recolors_only_its_pattern_strokes(app, tmp_path, paint_type):
+    import pikepdf
+    from plancheck.gui.backend import page_sizes, render_region
+    from plancheck.gui.picking import NativeHatchSelection, pick_element
+
+    source = tmp_path / "native-hatch-selection.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        cell = pdf.make_stream(b"1 w 0 2 m 8 2 l S")
+        cell.PatternType = 1
+        cell.PaintType = paint_type
+        cell.TilingType = 1
+        cell.BBox = pikepdf.Array([0, 0, 8, 8])
+        cell.XStep = 8
+        cell.YStep = 8
+        cell.Resources = pikepdf.Dictionary()
+        page.Resources = pikepdf.Dictionary(Pattern=pikepdf.Dictionary(P=cell))
+        if paint_type == 2:
+            page.Resources.ColorSpace = pikepdf.Dictionary(
+                PCS=pikepdf.Array([pikepdf.Name.Pattern, pikepdf.Name.DeviceRGB])
+            )
+        paint = b"/Pattern cs /P scn" if paint_type == 1 else b"/PCS cs 0 0 0 /P scn"
+        page.Contents = pdf.make_stream(paint + b" 10 10 26 26 re f 54 10 26 26 re f")
+        pdf.save(source)
+
+    selection, _ = pick_element(source, 0, (.2, .82), .08)
+    assert isinstance(selection, NativeHatchSelection)
+    size, = page_sizes(source)
+    marked = render_region(source, 0, size, (0, 0, 100, 100), 4, selected=selection)
+    original = render_region(source, 0, size, (0, 0, 100, 100), 4)
+    for x, y in ((18, 18), (18, 26)):
+        red = marked.pixelColor(4*x, 4*(100-y))
+        assert red.red() > 200 and red.green() < 30 and red.blue() < 30
+    for x, y in ((18, 22), (62, 18), (8, 18)):
+        assert marked.pixelColor(4*x, 4*(100-y)) == original.pixelColor(4*x, 4*(100-y))
+
+
+@pytest.mark.parametrize("overlap", [0, 3])
+def test_native_hatch_continues_across_axis_but_stops_at_solid_joint(app, tmp_path, overlap):
+    import pikepdf
+    from plancheck.gui.backend import page_sizes, render_region
+    from plancheck.gui.picking import NativeHatchSelection, pick_element
+
+    path = tmp_path / "axis-crossing-native-hatch.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        cell = pdf.make_stream(b"1 w 0 2 m 8 2 l S")
+        cell.PatternType = cell.PaintType = cell.TilingType = 1
+        cell.BBox = pikepdf.Array([0, 0, 8, 8])
+        cell.XStep = cell.YStep = 8
+        cell.Resources = pikepdf.Dictionary()
+        page.Resources = pikepdf.Dictionary(Pattern=pikepdf.Dictionary(P=cell))
+        page.Contents = pdf.make_stream(
+            (f"/Pattern cs /P scn 10 10 26 26 re f {36-overlap} 10 m "
+             f"62 10 l 62 20 l 62 36 l {36-overlap} 36 l h f "
+             "62 10 26 26 re f .4 w [8 3] 0 d 36 5 m 36 45 l S [] 0 d 62 10 m 62 36 l S").encode()
+        )
+        pdf.save(path)
+
+    def select(x):
+        return pick_element(path, 0, (x/100, .82), .08)[0]
+
+    group = select(18)
+    assert group == select(48) == NativeHatchSelection(((0,), (1,)))
+    assert select(72) == NativeHatchSelection(((2,),))
+    size, = page_sizes(path)
+    marked = render_region(path, 0, size, (0, 0, 100, 100), 4, selected=group)
+    for x in (18, 48):
+        assert marked.pixelColor(4*x, 4*82).red() > 200
+        assert marked.pixelColor(4*x, 4*82).green() < 30
+    assert marked.pixelColor(4*72, 4*82).red() < 30
+    assert marked.pixelColor(4*48, 4*78).green() > 230
+
+
+def test_picking_hatch_uses_solid_fill_as_boundary(app, tmp_path):
+    import pikepdf
+    from plancheck.gui.picking import PatternSelection, pick_element
+
+    source = tmp_path / "filled-walls.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        # Two filled walls and an open outline share one hatch path with an unrelated line.
+        marks = " ".join(
+            f"{x} {y} m {x + 6} {y + 6} l"
+            for x in (20, 32, 48) for y in (22, 30, 38, 46)
+        )
+        page.Contents = pdf.make_stream(
+            (f".9 g 20 20 6 34 re f 32 20 6 34 re f .4 w {marks} 20 20 m 20 54 l S "
+             "1.2 w 48 20 m 48 54 l 54 20 m 54 54 l S").encode()
+        )
+        pdf.save(source)
+
+    def select(x, y):
+        return pick_element(source, 0, (x / 100, 1 - y / 100), .08)[0]
+
+    first = select(23, 25)
+    assert isinstance(first, PatternSelection)
+    assert len(first.segments) == 4
+    assert select(23, 49) == first
+    second = select(35, 25)
+    assert isinstance(second, PatternSelection)
+    assert len(second.segments) == 4
+    assert second != first
+    assert not isinstance(select(20, 42), PatternSelection)
+    strip = select(51, 25)
+    assert isinstance(strip, PatternSelection)
+    assert len(strip.segments) == 4
+    assert select(51, 49) == strip
+    assert not isinstance(select(48, 42), PatternSelection)
 
 
 @pytest.mark.parametrize("shape", ["L", "T", "joint"])
@@ -1075,8 +1248,10 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
         click(display)
         popup = display.view()
         wait(app, popup.isVisible)
+        app.processEvents()
         geometry = popup.window().geometry()
-        assert geometry.bottom() + 1 == display.mapToGlobal(QPoint()).y()
+        assert geometry.bottom() + 1 == display.mapToGlobal(QPoint()).y() + display.popup_join.overlap
+        assert geometry.left() == display.mapToGlobal(QPoint()).x()
         popup_positions.append(geometry.topLeft())
         QTest.keyClick(popup, Qt.Key.Key_Home)
         for _ in range(mode):
@@ -1115,7 +1290,7 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
     window.layer_excluded.add("test")
     window.highlighted_layers.add("test")
     click(start)
-    wait(app, menu.isVisible)
+    wait(app, lambda: menu.isVisible() and menu.mask().isEmpty())
     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[0]).center())
     assert window.paths == window.plans == [None, None] and window.stack.currentIndex() == 0
     assert all(preview.canvas.path is None for preview in window.previews)
@@ -1168,14 +1343,14 @@ def test_settings_preferences(app, window):
     prefs = dialog.preferences()
     store_preferences(window.settings, prefs)
     assert load_preferences(window.settings) == prefs
-    assert prefs.comparison().exclude == {"area", "image", "hatch", "dimension", "text"}
+    assert prefs.comparison().exclude == {"area", "image", "hatch", "dimension", "text", "axis"}
     assert prefs.export().hide_excluded == {"area"}
     assert prefs.export().plan_mode == "grayscale"
     hatch[0].setChecked(True)
     image[0].setChecked(True)
     row[0].setChecked(True)
     store_preferences(window.settings, dialog.preferences())
-    assert load_preferences(window.settings).excluded == {"dimension", "text"}
+    assert load_preferences(window.settings).excluded == {"dimension", "text", "axis"}
 
 
 def test_layer_sidebar_sorts_unique_names_across_sources(app, window, tmp_path):
@@ -1281,7 +1456,7 @@ def test_settings_dialog_applies_and_persists_via_start_menu(app, window):
     def accept():
         dialog = app.activeModalWidget()
         assert isinstance(dialog, SettingsDialog)
-        assert tuple(dialog.types) == ("line", "curve", "hatch", "area", "text", "dimension", "image")
+        assert tuple(dialog.types) == ("line", "curve", "hatch", "text", "axis", "dimension", "image", "area")
         assert [kind for kind, (compare, _) in dialog.types.items() if compare.isChecked()] == [
             "line", "curve", "hatch",
         ]
@@ -1294,12 +1469,12 @@ def test_settings_dialog_applies_and_persists_via_start_menu(app, window):
     start = window.findChild(QToolButton, "footerLogo")
     menu = start.findChild(QMenu, "startMenu")
     click(start)
-    wait(app, menu.isVisible)
+    wait(app, lambda: menu.isVisible() and menu.mask().isEmpty())
     settings = next(action for action in menu.actions() if action.text() == "Einstellungen")
     QTimer.singleShot(0, accept)
     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(settings).center())
     assert window.prefs.plan_mode == "black"
-    assert window.prefs.excluded == {"area", "image", "dimension"}
+    assert window.prefs.excluded == {"area", "image", "dimension", "axis"}
     assert window.prefs.hidden == frozenset()
     assert load_preferences(window.settings) == window.prefs
 
@@ -1313,7 +1488,7 @@ def test_saved_filters_enable_hatch_once_and_keep_other_choices(tmp_path):
     settings.setValue("filter/excluded", "curve,hatch,image")
     settings.setValue("filter/hidden", "curve,hatch")
     prefs = load_preferences(settings)
-    assert prefs.excluded == {"curve", "image"}
+    assert prefs.excluded == {"curve", "image", "axis"}
     assert prefs.hidden == {"curve"}
     assert load_preferences(settings) == prefs
     choice = replace(prefs, excluded=prefs.excluded | {"hatch"})
@@ -1403,7 +1578,12 @@ def test_start_menu_opens_above_full_height_button(app, window, monkeypatch):
     calls = []
     monkeypatch.setattr(QMessageBox, "about", lambda *args: calls.append(args[1]))
     click(button)
-    wait(app, menu.isVisible)
+    assert menu.isVisible()
+    assert 0 < menu.mask().boundingRect().height() < menu.height()
+    assert menu.y() + menu.mask().boundingRect().height() == window.mapToGlobal(
+        QPoint(0, window.height() - 80)
+    ).y()
+    wait(app, lambda: menu.isVisible() and menu.mask().isEmpty())
     assert menu.pos().x() == window.mapToGlobal(QPoint(8, 0)).x()
     assert menu.geometry().bottom() + 1 == window.mapToGlobal(QPoint(0, window.height() - 80)).y()
     actions = menu.actions()
@@ -1413,7 +1593,16 @@ def test_start_menu_opens_above_full_height_button(app, window, monkeypatch):
     QTest.keyClick(menu, Qt.Key.Key_Escape)
     assert not menu.isVisible()
     click(button)
-    wait(app, menu.isVisible)
+    wait(app, lambda: menu.isVisible() and menu.mask().isEmpty())
+    opened_at = menu.y()
+    button_position = menu.mapFromGlobal(button.mapToGlobal(button.rect().center()))
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=button_position)
+    assert menu.isVisible()
+    wait(app, lambda: not menu.mask().isEmpty())
+    assert menu.y() > opened_at
+    wait(app, lambda: not menu.isVisible())
+    click(button)
+    wait(app, lambda: menu.isVisible() and menu.mask().isEmpty())
     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(actions[2]).center())
     assert calls == ["Über PlanCheck"]
     assert not menu.isVisible()

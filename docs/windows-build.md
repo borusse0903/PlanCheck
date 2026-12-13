@@ -30,7 +30,7 @@ Nach dem Entpacken lässt sich der integrierte Probelauf vom Repository aus
 mit der Python-Laufzeit der Windows-Ausgabe starten.
 
 ```powershell
-$build = "C:\Test\PlanCheck-0.13-windows-x64-portabel"
+$build = "C:\Test\PlanCheck-0.14-windows-x64-portabel"
 & "$build\runtime\python.exe" -I -B tools\windows\smoke.py "$build"
 ```
 
@@ -45,7 +45,7 @@ Der Workflow [PlanCheck Windows release](../.github/workflows/windows-release.ym
 baut die portable Ausgabe auf Linux und übergibt den entpackten Paketinhalt
 als kurzlebiges Staging-Artefakt für die Übergabe an einen
 Windows-Runner. Die Versionsnummer stammt aus `pyproject.toml`. Ein Push
-eines passenden Tags (zum Beispiel `v0.13-rc.1` für eine Vorabversion) kann einen Release auslösen,
+eines passenden Tags (zum Beispiel `v0.14-rc.1` für eine Vorabversion) kann einen Release auslösen,
 wenn sein Commit in `main` enthalten ist. Ein manueller Lauf auf `main` oder
 ein Push auf `main` mit Änderungen am Workflow oder an `tools/windows`
 erzeugt ein signiertes Test-Artefakt ohne GitHub-Release. Pull Requests

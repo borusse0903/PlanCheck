@@ -18,7 +18,7 @@ from PySide6.QtGui import QPainterPath, QPolygonF
 from shapely.geometry import LineString, MultiPoint, Point
 
 from .arc_picking import chord_arcs
-from .axis_picking import axis_groups
+from ..axes import axis_groups
 from .dimension_ocr import check_drawn_dimension
 from .dimension_picking import drawn_dimensions
 from .dimension_values import LabelEvidence, check_measurements
@@ -262,6 +262,11 @@ class ObjectGroupSelection:
 
 
 @dataclass(frozen=True)
+class NativeHatchSelection:
+    object_paths: tuple[tuple[int, ...], ...]
+
+
+@dataclass(frozen=True)
 class AxisSelection(ObjectGroupSelection):
     pass
 
@@ -458,7 +463,8 @@ def _group_selections(source, index, modified, size):
     for selection in _vector_label_selections(page, sheet):
         if not any(ref in objects for ref in selection.object_paths):
             objects.update((ref, selection) for ref in selection.object_paths)
-    for ref, members in axis_groups(paths, texts, sheet):
+    axes = dict(axis_groups(paths, texts, sheet))
+    for ref, members in axes.items():
         objects.setdefault(ref, AxisSelection(members))
     for element in page.elements:
         if isinstance(element, PathElement) and element.object_path not in objects:
@@ -484,7 +490,10 @@ def _group_selections(source, index, modified, size):
             by_ref.setdefault(mark.ref, []).append(LineString(segment))
         for ref, ink in by_ref.items():
             dimensions.setdefault(ref, []).append((selection, ink, baseline, group))
-    return lines, objects, PatternIndex(page, sheet), HatchIndex(page, sheet), sheet_to_pdf, dimensions, paths
+    native_faces = {item.object_paths[0]: item.comparison_geometry for item in primitives
+                    if item.kind == "hatch" and "tiling_pattern" in item.properties and len(item.object_paths) == 1}
+    hatches = HatchIndex(page, sheet, native_faces, frozenset(axes))
+    return lines, objects, PatternIndex(page, sheet), hatches, sheet_to_pdf, dimensions, paths
 
 
 def prepare_selection(source, index):
@@ -529,6 +538,9 @@ def pick_element(source, index, position, tolerance):
         return None
     _, _, _, path, layer, stroke_limit = hit
     lines, objects, patterns, hatches, inverse, dimensions, paths = prepare_selection(source, index)
+    source_path = paths.get(path)
+    if source_path is not None and source_path.tiling_pattern is not None:
+        return NativeHatchSelection(hatches.pick_native(path)), layer
     if stroke_limit is not None and (path not in objects or isinstance(objects[path], VectorLabelSelection)):
         point = Point(x.value, y.value)
         nearby = [(min(line.distance(point) for line in ink), baseline.distance(point), selection, group)

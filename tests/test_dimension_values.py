@@ -55,3 +55,14 @@ def test_shifted_label_uses_leader_to_disambiguate_equal_sections():
     assert result.section is None
     result = check_measurements(stations, (*anchors, LabelEvidence("0.115", center=61.15, leader=61.7)))[-1]
     assert (result.status, result.section) == ("confirmed", 4)
+
+
+def test_crowded_pdf_row_uses_independent_scale_for_displaced_centimetres():
+    from plancheck.gui.dimension_values import LabelEvidence, match_displaced_pdf_labels
+
+    stations = (0., 20., 23., 37., 39., 69., 73., 123.)
+    printed = (("2.00", 10), ("30", 18), ("1.40", 30), ("20", 35),
+               ("3.00", 54), ("40", 67), ("5.00", 98), ("99", 44))
+    labels = [LabelEvidence(text, center=center, source_pdf_text=True) for text, center in printed]
+    assert match_displaced_pdf_labels(stations, labels) == {i: i for i in range(7)}
+    assert match_displaced_pdf_labels(stations, labels[:4]) == {}

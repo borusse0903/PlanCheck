@@ -6,8 +6,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 from shapely import from_wkt
-from PySide6.QtCore import QCollator, QEvent, QLocale, QPoint, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QAbstractAnimation, QCollator, QEasingCurve, QEvent, QLocale, QPoint, QSettings, QSize, Qt, QTimer, Signal, QVariantAnimation
+from PySide6.QtGui import QKeySequence, QRegion, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QToolButton,
@@ -37,10 +37,33 @@ CHANGE_LABELS = {
 }
 
 
+class _StartMenu(QMenu):
+    start_button_pressed = Signal()
+
+    def _over_start_button(self, event):
+        button = self.parentWidget()
+        return (event.button() == Qt.MouseButton.LeftButton
+                and button.rect().contains(button.mapFromGlobal(event.globalPosition().toPoint())))
+
+    def mousePressEvent(self, event):
+        # A visible Qt popup receives the mouse press outside its own window.
+        if self._over_start_button(event):
+            self.start_button_pressed.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._over_start_button(event):
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.13")
+        self.setWindowTitle("PlanCheck 0.14")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -216,7 +239,7 @@ class Window(QMainWindow):
         button.setIcon(theme.application_icon())
         button.setAccessibleName("PlanCheck-Startmenü")
         button.setCursor(Qt.CursorShape.PointingHandCursor)
-        menu = QMenu(button, objectName="startMenu")
+        menu = _StartMenu(button, objectName="startMenu")
         menu.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         menu.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
         menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -225,7 +248,27 @@ class Window(QMainWindow):
         menu.addAction("Über PlanCheck", self._about)
         menu.addAction("Beenden", self.close)
 
-        def open_menu():
+        reveal = QVariantAnimation(menu)
+        reveal.setDuration(250)
+        reveal.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anchor = QPoint()
+
+        def move_menu(offset):
+            menu.move(anchor + QPoint(0, offset))
+            if offset:
+                # The menu slides through a fixed opening above the footer.
+                menu.setMask(QRegion(0, 0, menu.width(), menu.height() - offset))
+            else:
+                menu.clearMask()
+
+        def toggle_menu():
+            nonlocal anchor
+            if menu.isVisible():
+                reveal.setDirection(QAbstractAnimation.Direction.Backward)
+                reveal.start()
+                return
+            reveal.stop()
+            reveal.setDirection(QAbstractAnimation.Direction.Forward)
             new.setEnabled(not self.comparing and not self.saving)
             settings.setEnabled(not self.comparing and not self.saving)
             menu.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
@@ -235,11 +278,28 @@ class Window(QMainWindow):
             menu.setMinimumHeight(height)
             top = self.height() - theme.FOOTER_HEIGHT - height + 1
             anchor = self.mapToGlobal(QPoint(8, top))
+            offset = height - 1
+            reveal.setStartValue(offset)
+            reveal.setEndValue(0)
+            menu.setMask(QRegion(0, 0, menu.sizeHint().width(), 1))
             menu.popup(anchor)
-            menu.move(anchor)
+            move_menu(offset)
+            reveal.start()
 
-        button.clicked.connect(open_menu)
-        menu.aboutToHide.connect(lambda: button.setDown(False))
+        def close_menu():
+            reveal.stop()
+            menu.clearMask()
+            button.setDown(False)
+
+        def finish_animation():
+            if reveal.direction() == QAbstractAnimation.Direction.Backward:
+                menu.hide()
+
+        reveal.valueChanged.connect(move_menu)
+        reveal.finished.connect(finish_animation)
+        menu.start_button_pressed.connect(toggle_menu)
+        button.clicked.connect(toggle_menu)
+        menu.aboutToHide.connect(close_menu)
         return button
 
     def _new_comparison(self):
@@ -268,7 +328,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.13\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.14\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -420,7 +480,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.13", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.14", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -1228,7 +1288,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.13")
+    app.setApplicationVersion("0.14")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

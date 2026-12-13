@@ -1,5 +1,6 @@
 """Identify explicit tiling-pattern fills in PDF content streams."""
 
+from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
 
@@ -16,6 +17,17 @@ def _pattern_digest(pattern):
             and isinstance(item.operands[-1], pikepdf.Name))
     ]
     return sha256(pikepdf.unparse_content_stream(commands)).hexdigest()
+
+def _preview_pattern_digest(pattern):
+    # CAD exports can round an otherwise identical curve differently in
+    # neighboring pattern resources. Keep paint operators and colors.
+    commands = [
+        (str(item.operator), tuple(round(float(value), 5) if isinstance(value, Decimal)
+                                   else str(value) for value in item.operands))
+        for item in pikepdf.parse_content_stream(pattern)
+    ]
+    return sha256(repr(commands).encode()).hexdigest()
+
 
 def tiling_pattern(resources, operands):
     if not operands or not isinstance(operands[-1], pikepdf.Name):
@@ -53,12 +65,38 @@ def _cell_strokes(pattern):
     return tuple(finished) if finished and not paths else None
 
 
-def tagged_tiling_patterns(pdf):
+def _red_stroke_pattern(pdf, pattern):
+    from .pdf_content import instruction
+
+    commands = []
+    strokes = False
+    uncolored = pattern.get("/PaintType") == 2
+    for item in pikepdf.parse_content_stream(pattern):
+        op = str(item.operator)
+        if uncolored and op in {"f", "F", "f*", "B", "B*", "b", "b*", "Do", "sh", "INLINE IMAGE"}:
+            return None
+        if op in {"S", "s", "B", "B*", "b", "b*"}:
+            commands.append(instruction("RG", Decimal("0.901961"), 0, 0))
+            strokes = True
+        commands.append(item)
+    if not strokes:
+        return None
+    clone = pdf.make_stream(pikepdf.unparse_content_stream(commands))
+    for key in ("/Type", "/PatternType", "/PaintType", "/TilingType", "/BBox", "/XStep",
+                "/YStep", "/Matrix", "/Resources"):
+        if key in pattern:
+            clone[key] = pattern[key]
+    clone.PaintType = 1
+    return clone
+
+
+def tagged_tiling_patterns(pdf, *, highlights=frozenset()):
     """Return an in-memory PDF with paint provenance and its pattern signatures."""
     from .pdf_content import instruction
 
     signatures = {}
     digests = {}
+    preview_digests = {}
     cells = {}
     visited = set()
 
@@ -67,22 +105,27 @@ def tagged_tiling_patterns(pdf):
         output = []
         path_start = None
         selected = None
+        selected_paint = None
+        color_space = None
         stack = []
         changed = False
         safe = direct
         for item in pikepdf.parse_content_stream(owner):
             op = str(item.operator)
             if op == "q":
-                stack.append((selected, safe))
+                stack.append((selected, selected_paint, color_space, safe))
             elif op == "Q":
-                selected, safe = stack.pop() if stack else (None, False)
+                selected, selected_paint, color_space, safe = stack.pop() if stack else (None, None, None, False)
             elif op in {"cm", "gs", "J", "j", "d", "M"}:
                 safe = False
             elif op in {"cs", "rg", "g", "k", "sc"}:
                 selected = None
+                if op == "cs":
+                    color_space = item
             elif op == "scn":
                 pattern = tiling_pattern(resources, item.operands) if patterns else None
                 selected = pattern
+                selected_paint = item
             elif op == "Do":
                 form = resources.get("/XObject", {}).get(str(item.operands[0]))
                 if form is not None and form.get("/Subtype") == pikepdf.Name.Form and form.objgen not in visited:
@@ -96,6 +139,7 @@ def tagged_tiling_patterns(pdf):
                     tag = f"PCPattern{len(signatures)}"
                     if pattern.objgen not in digests:
                         digests[pattern.objgen] = _pattern_digest(pattern)
+                        preview_digests[pattern.objgen] = _preview_pattern_digest(pattern)
                     matrix = tuple(map(float, pattern.get("/Matrix", (1, 0, 0, 1, 0, 0))))
                     bounds = tuple(map(float, pattern.get("/BBox", ())))
                     xstep, ystep = float(pattern.get("/XStep", 0)), float(pattern.get("/YStep", 0))
@@ -104,9 +148,34 @@ def tagged_tiling_patterns(pdf):
                         cells[pattern.objgen] = _cell_strokes(pattern)
                     stroke_cell = cells.get(pattern.objgen) if safe else None
                     signatures[tag] = signature, ((bounds, matrix, xstep, ystep, stroke_cell)
-                                                  if stroke_cell else None)
+                                                  if stroke_cell else None), matrix[4:], preview_digests[pattern.objgen]
                     output.insert(path_start, instruction("BMC", pikepdf.Name("/" + tag)))
-                    output.extend((item, instruction("EMC")))
+                    uncolored = pattern.get("/PaintType") == 2
+                    red = (_red_stroke_pattern(pdf, pattern)
+                           if tag in highlights and (not uncolored or color_space is not None) else None)
+                    if red is not None:
+                        if direct:
+                            name = owner.add_resource(red, pikepdf.Name.Pattern, prefix="PCSelectedHatch")
+                        else:
+                            form_resources = pikepdf.Dictionary(owner.get("/Resources", resources))
+                            form_patterns = pikepdf.Dictionary(form_resources.get("/Pattern", patterns))
+                            name = pikepdf.Name("/PCSelectedHatch")
+                            while name in form_patterns:
+                                name = pikepdf.Name(str(name) + "_")
+                            form_patterns[name] = red
+                            form_resources.Pattern = form_patterns
+                            owner.Resources = form_resources
+                        paint = [instruction("scn", name)]
+                        if uncolored:
+                            paint.insert(0, instruction("cs", pikepdf.Name.Pattern))
+                        output[path_start + 1:path_start + 1] = paint
+                        output.append(item)
+                        if uncolored:
+                            output.append(color_space)
+                        output.append(selected_paint)
+                    else:
+                        output.append(item)
+                    output.append(instruction("EMC"))
                     path_start = None
                     changed = True
                     continue

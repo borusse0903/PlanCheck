@@ -1,7 +1,7 @@
 """Bausteine der PlanCheck-Fensteransichten."""
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRegion
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
     QHBoxLayout, QLabel, QLineEdit,
@@ -103,7 +103,7 @@ class TitleBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.13</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.14</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -327,19 +327,81 @@ def swatch(color, size=22):
     return mark
 
 
+class _DropdownJoin(QWidget):
+    overlap = 8
+    shadow_depth = 2
+
+    def __init__(self, field, popup):
+        super().__init__(popup)
+        self.field = field
+
+    def paintEvent(self, event):
+        field = self.field
+        origin = field.mapToGlobal(QPoint()) - self.mapToGlobal(QPoint())
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(origin.x(), origin.y(), field.width(), field.height()), 8, 8)
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(theme.WHITE))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for width, opacity in ((4, 8), (2, 18)):
+            painter.setPen(QPen(QColor(21, 33, 47, opacity), width))
+            painter.drawPath(shape)
+        # Native combo popups are above their parent window. Composite the
+        # actual rounded field over the popup at the join.
+        painter.setClipPath(shape)
+        painter.drawPixmap(origin, field.grab())
+        painter.end()
+
+    def mousePressEvent(self, event):
+        self.field.hidePopup()
+        event.accept()
+
+
 class Dropdown(QComboBox):
     def __init__(self, *, open_upward=False, **kwargs):
         super().__init__(**kwargs)
         self.open_upward = open_upward
         self.setItemDelegate(QStyledItemDelegate(self))
+        if self.open_upward:
+            popup = self.view().window()
+            self.popup_join = _DropdownJoin(self, popup)
+            layout = popup.layout()
+            margins = layout.contentsMargins()
+            margins.setBottom(margins.bottom() + self.popup_join.overlap + self.popup_join.shadow_depth)
+            layout.setContentsMargins(margins)
 
     def showPopup(self):
         super().showPopup()
         if self.open_upward:
             popup = self.view().window()
             if popup.isVisible():
-                top = self.mapToGlobal(QPoint()).y() - popup.height()
-                popup.move(popup.x(), max(top, self.screen().availableGeometry().top()))
+                popup.resize(popup.width(), popup.height() + self.popup_join.overlap + self.popup_join.shadow_depth)
+            self._anchor_popup_above()
+            # Some window systems finish placing the popup after Qt's show call.
+            QTimer.singleShot(0, self, self._anchor_popup_above)
+
+    def _anchor_popup_above(self):
+        popup = self.view().window()
+        if popup.isVisible():
+            anchor = self.mapToGlobal(QPoint())
+            screen = self.screen().availableGeometry()
+            left = max(screen.left(), min(anchor.x(), screen.right() + 1 - popup.width()))
+            position = QPoint(left, max(anchor.y() + self.popup_join.overlap - popup.height(), screen.top()))
+            if popup.pos() != position:
+                popup.move(position)
+            radius = theme.DISPLAY_POPUP_RADIUS
+            outline = QPainterPath()
+            outline.addRoundedRect(QRectF(popup.rect()), radius, radius)
+            rounded = QRegion(outline.toFillPolygon().toPolygon())
+            square_base = QRegion(0, radius, popup.width(), popup.height() - radius)
+            popup.setMask(rounded.united(square_base))
+            join_top = min(self.view().geometry().bottom() + 1,
+                           anchor.y() - popup.y() - self.popup_join.shadow_depth)
+            self.popup_join.setGeometry(0, join_top, popup.width(), popup.height() - join_top)
+            self.popup_join.show()
+            self.popup_join.raise_()
+            self.popup_join.update()
 
     def paintEvent(self, event):
         super().paintEvent(event)

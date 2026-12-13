@@ -31,6 +31,8 @@ LIGHT = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #ffffff,stop:.6 #fcfcfd,stop
 ACCENT = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #ff150e,stop:.38 #e90000,stop:1 #a40000)"
 CONTROL_RED = "#c52e32"
 CONTROL_RED_GRADIENT = f"qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {CONTROL_RED},stop:1 #9f2429)"
+DISPLAY_POPUP_RADIUS = 7
+
 STYLESHEET = f"""
 QWidget {{ color:{INK}; font-family:"{FONT}","Arial"; font-size:14px; }}
 QWidget#shell {{ background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #dbe1e8,stop:.47 #fbfcfd,stop:1 #c5cdd6); }}
@@ -76,6 +78,10 @@ QLabel#zoom {{ font-size:20px; font-weight:750; }}
 QComboBox {{ background:{LIGHT}; border:1px solid #bcc5cf; border-radius:8px; min-height:30px; padding:2px 10px; font-weight:700; }}
 QComboBox#planColors, QComboBox#displayMode {{ combobox-popup: 0; }}
 QComboBox#planColors QAbstractItemView {{ outline: 0; }}
+QComboBox#displayMode QAbstractItemView {{
+    outline:0; border-bottom:0;
+    border-top-left-radius:{DISPLAY_POPUP_RADIUS}px; border-top-right-radius:{DISPLAY_POPUP_RADIUS}px;
+}}
 QComboBox::drop-down {{ border:0; width:25px; }}
 QComboBoxPrivateContainer {{ background:{WHITE}; }}
 QComboBox QAbstractItemView {{

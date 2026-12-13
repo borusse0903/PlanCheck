@@ -1,6 +1,8 @@
 """Adapter für PDFium und die PlanCheck-Engine. Aufrufe laufen im Worker."""
 
+from collections import Counter
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from itertools import groupby, repeat
 from math import ceil, isfinite, sqrt
 import os
@@ -14,14 +16,16 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 
 from ..compare import ComparisonOptions
-from ..extract import _pdfium_lock
+from ..extract import _marked_names, _pdfium_lock
 from ..pdf_export import (
     DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR, PdfExportOptions, export_pdf_result, protect_pdf_inputs,
 )
+from ..pdf_patterns import tagged_tiling_patterns
 from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
 
 from .picking import (
-    DimensionAnnotationSelection, LineSelection, NativeDimensionInkSelection, ObjectGroupSelection, highlight_object,
+    DimensionAnnotationSelection, LineSelection, NativeDimensionInkSelection, NativeHatchSelection,
+    ObjectGroupSelection, highlight_object,
 )
 
 PREVIEW_PIXEL_BUDGET = 3_200_000
@@ -92,8 +96,44 @@ def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=N
 
 
 
+@lru_cache(maxsize=3)
+def _highlighted_hatch(path, index, object_paths, modified, size):
+    with pikepdf.open(path) as source:
+        tagged, patterns = tagged_tiling_patterns(source)
+    if tagged is None:
+        return None
+    with _pdfium_lock, pypdfium2.PdfDocument(tagged) as document:
+        page = document[index]
+        try:
+            def tags(form=None, prefix=()):
+                if len(prefix) >= 32:
+                    return
+                for number, obj in enumerate(page.get_objects(max_depth=1, form=form)):
+                    address = (*prefix, number)
+                    if obj.type == pypdfium2.raw.FPDF_PAGEOBJ_FORM:
+                        yield from tags(obj, address)
+                    else:
+                        yield from ((address, name) for name in _marked_names(obj) if name in patterns)
+
+            addresses = dict(tags())
+            occurrences = Counter(addresses.values())
+            highlights = frozenset(addresses[ref] for ref in object_paths
+                                   if ref in addresses and occurrences[addresses[ref]] == 1)
+        finally:
+            page.close()
+    if not highlights:
+        return None
+    with pikepdf.open(path) as source:
+        highlighted, _ = tagged_tiling_patterns(source, highlights=highlights)
+    return highlighted
+
+
 def _render_regions(path, index, crops, scale, grayscale, selected):
-    with _pdfium_lock, pypdfium2.PdfDocument(path) as document:
+    source = path
+    if isinstance(selected, NativeHatchSelection):
+        info = Path(path).stat()
+        source = _highlighted_hatch(path, index, selected.object_paths, info.st_mtime_ns, info.st_size) or path
+    with _pdfium_lock, pypdfium2.PdfDocument(source) as document:
         page = document[index]
         try:
             line, quad = _prepare_preview_marks(page, selected)
@@ -114,7 +154,7 @@ def _prepare_preview_marks(page, selected):
     elif isinstance(selected, ObjectGroupSelection):
         for ref in selected.object_paths:
             highlight_object(page, ref)
-    elif selected and line is None:
+    elif selected and line is None and not isinstance(selected, NativeHatchSelection):
         quad = highlight_object(page, selected)
     return line, quad
 
@@ -186,7 +226,7 @@ def _render_bitmap(page, crop, scale, grayscale, line, quad, selected):
 
 @dataclass(frozen=True)
 class Preferences:
-    excluded: frozenset[str] = (ComparisonOptions().exclude - {"hatch"}) | {"image", "area", "text"}
+    excluded: frozenset[str] = (ComparisonOptions().exclude - {"hatch"}) | {"image", "area", "text", "axis"}
     hidden: frozenset[str] = frozenset()
     plan_mode: str = "original"
     new_color: str = DEFAULT_NEW_COLOR
