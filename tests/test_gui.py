@@ -1246,11 +1246,11 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
     popup_positions = []
     for mode, visibility in ((1, (True, False)), (2, (False, True)), (0, (True, True))):
         click(display)
-        popup = display.view()
+        popup = display.display_popup.choices
         wait(app, popup.isVisible)
         app.processEvents()
         geometry = popup.window().geometry()
-        assert geometry.bottom() + 1 == display.mapToGlobal(QPoint()).y() + display.popup_join.overlap
+        assert geometry.bottom() + 1 == display.mapToGlobal(QPoint()).y() + display.display_popup.join.overlap
         assert geometry.left() == display.mapToGlobal(QPoint()).x()
         popup_positions.append(geometry.topLeft())
         QTest.keyClick(popup, Qt.Key.Key_Home)
@@ -1261,6 +1261,22 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
         assert display.currentIndex() == mode
         assert tuple(preview.isVisible() for preview in window.previews) == visibility
     assert popup_positions[0] == popup_positions[1] == popup_positions[2]
+    click(display)
+    last_item = popup.visualRect(display.model().index(2, 0))
+    assert popup.viewport().rect().contains(last_item)
+    QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=last_item.center())
+    assert display.currentIndex() == 2
+    assert not popup.isVisible()
+    click(display)
+    first_item = popup.visualRect(display.model().index(0, 0))
+    assert popup.viewport().rect().contains(first_item)
+    QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=first_item.center())
+    assert display.currentText() == "Nebeneinander"
+    assert all(preview.isVisible() for preview in window.previews)
+    assert not popup.isVisible()
+    click(display)
+    QTest.keyClick(popup, Qt.Key.Key_Escape)
+    assert not popup.isVisible() and display.currentIndex() == 0
 
     click(window.compare_button)
     assert window.comparing

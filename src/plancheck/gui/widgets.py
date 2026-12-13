@@ -1,10 +1,10 @@
 """Bausteine der PlanCheck-Fensteransichten."""
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRegion
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
-    QHBoxLayout, QLabel, QLineEdit,
+    QHBoxLayout, QLabel, QLineEdit, QListView,
     QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionFrame, QStyleOptionToolButton,
     QToolButton, QVBoxLayout, QWidget,
 )
@@ -103,7 +103,7 @@ class TitleBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.14</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.14.1</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -334,6 +334,8 @@ class _DropdownJoin(QWidget):
     def __init__(self, field, popup):
         super().__init__(popup)
         self.field = field
+        self.field_image = QPixmap()
+        self.setFixedHeight(self.overlap + self.shadow_depth)
 
     def paintEvent(self, event):
         field = self.field
@@ -350,7 +352,7 @@ class _DropdownJoin(QWidget):
         # Native combo popups are above their parent window. Composite the
         # actual rounded field over the popup at the join.
         painter.setClipPath(shape)
-        painter.drawPixmap(origin, field.grab())
+        painter.drawPixmap(origin, self.field_image)
         painter.end()
 
     def mousePressEvent(self, event):
@@ -358,50 +360,94 @@ class _DropdownJoin(QWidget):
         event.accept()
 
 
+class _DisplayPopup(QWidget):
+    def __init__(self, field):
+        super().__init__(field, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(1, 1, 1, 0)
+        layout.setSpacing(0)
+        self.choices = QListView(self, objectName="displayChoices")
+        self.choices.setModel(field.model())
+        self.choices.setMouseTracking(True)
+        self.choices.entered.connect(self.choices.setCurrentIndex)
+        self.choices.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.choices.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.choices.viewport().setAutoFillBackground(False)
+        layout.addWidget(self.choices)
+        self.join = _DropdownJoin(field, self)
+        layout.addWidget(self.join)
+
+    def paintEvent(self, event):
+        radius = theme.DISPLAY_POPUP_RADIUS
+        bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, radius)
+        outline = QPainterPath()
+        outline.addRoundedRect(bounds, radius, radius)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QColor(theme.WHITE))
+        painter.setPen(QPen(QColor("#bcc5cf"), 1))
+        painter.drawPath(outline)
+        painter.end()
+
+
 class Dropdown(QComboBox):
     def __init__(self, *, open_upward=False, **kwargs):
         super().__init__(**kwargs)
-        self.open_upward = open_upward
+        self.display_popup = _DisplayPopup(self) if open_upward else None
         self.setItemDelegate(QStyledItemDelegate(self))
-        if self.open_upward:
-            popup = self.view().window()
-            self.popup_join = _DropdownJoin(self, popup)
-            layout = popup.layout()
-            margins = layout.contentsMargins()
-            margins.setBottom(margins.bottom() + self.popup_join.overlap + self.popup_join.shadow_depth)
-            layout.setContentsMargins(margins)
+        if self.display_popup is not None:
+            self.display_popup.installEventFilter(self)
+            self.display_popup.choices.installEventFilter(self)
+            self.display_popup.choices.clicked.connect(self._select_display_index)
 
     def showPopup(self):
-        super().showPopup()
-        if self.open_upward:
-            popup = self.view().window()
-            if popup.isVisible():
-                popup.resize(popup.width(), popup.height() + self.popup_join.overlap + self.popup_join.shadow_depth)
-            self._anchor_popup_above()
-            # Some window systems finish placing the popup after Qt's show call.
-            QTimer.singleShot(0, self, self._anchor_popup_above)
+        popup = self.display_popup
+        if popup is None:
+            super().showPopup()
+            return
+        view = popup.choices
+        view.ensurePolished()
+        view.setFixedHeight(sum(view.sizeHintForRow(row) for row in range(self.count())))
+        popup.setFixedWidth(self.width())
+        popup.adjustSize()
+        anchor = self.mapToGlobal(QPoint())
+        screen = self.screen().availableGeometry()
+        left = max(screen.left(), min(anchor.x(), screen.right() + 1 - popup.width()))
+        top = max(anchor.y() + popup.join.overlap - popup.height(), screen.top())
+        popup.join.field_image = self.grab()
+        view.setCurrentIndex(self.model().index(self.currentIndex(), self.modelColumn()))
+        popup.move(left, top)
+        popup.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+        popup.show()
+        view.setFocus(Qt.FocusReason.PopupFocusReason)
 
-    def _anchor_popup_above(self):
-        popup = self.view().window()
-        if popup.isVisible():
-            anchor = self.mapToGlobal(QPoint())
-            screen = self.screen().availableGeometry()
-            left = max(screen.left(), min(anchor.x(), screen.right() + 1 - popup.width()))
-            position = QPoint(left, max(anchor.y() + self.popup_join.overlap - popup.height(), screen.top()))
-            if popup.pos() != position:
-                popup.move(position)
-            radius = theme.DISPLAY_POPUP_RADIUS
-            outline = QPainterPath()
-            outline.addRoundedRect(QRectF(popup.rect()), radius, radius)
-            rounded = QRegion(outline.toFillPolygon().toPolygon())
-            square_base = QRegion(0, radius, popup.width(), popup.height() - radius)
-            popup.setMask(rounded.united(square_base))
-            join_top = min(self.view().geometry().bottom() + 1,
-                           anchor.y() - popup.y() - self.popup_join.shadow_depth)
-            self.popup_join.setGeometry(0, join_top, popup.width(), popup.height() - join_top)
-            self.popup_join.show()
-            self.popup_join.raise_()
-            self.popup_join.update()
+    def hidePopup(self):
+        if self.display_popup is not None:
+            self.display_popup.hide()
+        super().hidePopup()
+
+    def _select_display_index(self, index):
+        if index.isValid():
+            self.setCurrentIndex(index.row())
+            self.activated.emit(index.row())
+            self.textActivated.emit(self.currentText())
+            self.hidePopup()
+
+    def eventFilter(self, watched, event):
+        popup = getattr(self, "display_popup", None)
+        if popup is not None:
+            if watched is popup and event.type() == QEvent.Type.Hide:
+                super().hidePopup()
+            if watched is popup.choices and event.type() == QEvent.Type.KeyPress:
+                if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+                    self._select_display_index(popup.choices.currentIndex())
+                    return True
+                if event.key() == Qt.Key.Key_Escape:
+                    self.hidePopup()
+                    return True
+        return super().eventFilter(watched, event)
 
     def paintEvent(self, event):
         super().paintEvent(event)

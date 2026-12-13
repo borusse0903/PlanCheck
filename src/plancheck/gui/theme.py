@@ -78,10 +78,6 @@ QLabel#zoom {{ font-size:20px; font-weight:750; }}
 QComboBox {{ background:{LIGHT}; border:1px solid #bcc5cf; border-radius:8px; min-height:30px; padding:2px 10px; font-weight:700; }}
 QComboBox#planColors, QComboBox#displayMode {{ combobox-popup: 0; }}
 QComboBox#planColors QAbstractItemView {{ outline: 0; }}
-QComboBox#displayMode QAbstractItemView {{
-    outline:0; border-bottom:0;
-    border-top-left-radius:{DISPLAY_POPUP_RADIUS}px; border-top-right-radius:{DISPLAY_POPUP_RADIUS}px;
-}}
 QComboBox::drop-down {{ border:0; width:25px; }}
 QComboBoxPrivateContainer {{ background:{WHITE}; }}
 QComboBox QAbstractItemView {{
@@ -90,6 +86,9 @@ QComboBox QAbstractItemView {{
 }}
 QComboBox QAbstractItemView::item {{ min-height:26px; padding:2px 8px; }}
 QComboBox QAbstractItemView::item:selected {{ background:#dce4ee; color:{INK}; }}
+QListView#displayChoices {{ outline:0; border:0; background:transparent; color:{INK}; font-weight:700; }}
+QListView#displayChoices::item {{ min-height:26px; padding:2px 8px; }}
+QListView#displayChoices::item:selected {{ background:#dce4ee; color:{INK}; }}
 QScrollArea, QWidget#rows {{ background:transparent; border:0; }}
 QScrollBar#sidebarScrollBar:vertical {{ width:12px; margin:0; border:0; background:#edf0f3; }}
 QScrollBar#sidebarScrollBar::handle:vertical {{ min-height:24px; background:#69747f; }}
