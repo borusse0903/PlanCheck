@@ -4,3 +4,8 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+# Local drawing audits
+/tools/reference_audit/private/
+/tools/reference_audit/*.pdf
+/tools/reference_audit/*.zip
