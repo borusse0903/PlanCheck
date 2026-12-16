@@ -29,3 +29,5 @@ Alte Klickkoordinaten als eigene Regression erhalten. Ein Treffer im Innenraum e
 A und B bezeichnen bestätigte Gruppen ohne beziehungsweise mit Besonderheit. C bezeichnet teilweise bestätigte, D mehrdeutige, E fehlerhafte und F unzureichend untersuchte Gruppen. Nur bestätigte Gruppen in die Hauptwertung aufnehmen. Die Zahl ausgeschlossener Fälle und den Nenner offenlegen. Auf bekannte Entwicklungsblätter gestützte Ergebnisse messen Regression. Die Übertragbarkeit separat an bislang ungenutzten Exporten untersuchen.
 
 `python tools/reference_audit/review.py VERZEICHNIS` prüft IDs, Katalogverweise, Wertungsausschlüsse und Sichtbarkeitsmasken der privaten Tabellen. Die fachliche Prüfung der Geometrie erfolgt separat.
+
+[Geometrische Validierung und Bewertungsgrenzen](Geometrische-Validierung.md)
