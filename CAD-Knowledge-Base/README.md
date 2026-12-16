@@ -1,0 +1,24 @@
+# CAD-Wissensbasis · PlanCheck
+
+**Phase 1 · Rekonstruktion auf Basis von 0.14.1, Commit 8a55e7c.** Die letzte reproduzierte Messung umfasst 300 Testfälle. Die 287 historischen Sollachsen konnten ohne Originalpläne und Kataloge nicht ausgewertet werden.
+
+| Arbeitsfrage | Einstieg |
+|---|---|
+| Was ist vorhanden, was fehlt? | [Bestandsmatrix](Bestand.md) und [Quellregister](Register.md) |
+| Wo entstehen Auswahl, Vergleich und Export? | [Architektur und Geometrie](Technik.md) |
+| Was funktionierte historisch, was blieb offen? | [Achsen und Klickpriorität](Achsen.md), [Prüfserien](Historie.md) |
+| Wie lässt sich ein Fehler isolieren? | [Fehlerkatalog](Fehlerkatalog.md) und [JSON](Fehlerkatalog.json) |
+| Was ist reproduziert? | [Testinventar](Tests.md), [Prüfverfahren](Pruefung.md) |
+| Welche Unterlagen fehlen? | [Wiederherstellung und Planung](Wiederherstellung.md) und [Arbeitsanweisung](../AGENTS.md) |
+
+## Quellen und Nachweisgrade
+
+- **Q · bestätigt im Quellcode** des genannten Commits. Symbole und Pfade beziehen sich auf diesen Stand.
+- **T · bestätigt im Test** durch die in Tests.md protokollierte Ausführung. Ein Test belegt nur seine konkreten Assertions.
+- **H · historisch dokumentiert** in der übergebenen technischen Zusammenfassung (Kapitelnummern als Fundstellen) oder in verlinkten Altberichten. Keine neue Messung.
+- **R · rekonstruiert** als prüfbare Hypothese oder vorgeschlagene Regel. **S · Soll** bezeichnet eine fachliche Anforderung.
+- **O · offen** mangels eindeutiger Evidenz. **W · Widerspruch** erfordert einen getrennten Nachweis. Fehlende Funktionsnamen schließen alternative Implementierungen nicht aus.
+
+## Änderungshistorie
+
+Erstausgabe der Rekonstruktion. Bestehende Berichte bleiben unverändert. Die öffentlichen Plan-Aliase P01–P12 ersetzen Originalnamen. Die private Zuordnung und Positionsdaten sind bewusst aus Git ausgeschlossen. Diese Ausgabe enthält keine reproduzierten Originalkataloge. Spätere Änderungen mit Beleg, Versionsbezug und Auswirkungen ergänzen.

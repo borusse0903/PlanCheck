@@ -1,0 +1,43 @@
+# Vom PDF zur Entscheidung
+
+**Q · 8a55e7c** für die Codebeschreibungen. Alle Modulpfade relativ zu [src/plancheck](../src/plancheck). [Register](Register.md) verlinkt auf die Funktionen. Anforderungen aus Kap. 8–24 und 28 sind als S markiert.
+
+## Koordinaten und Objektidentität
+
+1. Die GUI öffnet über gui/backend.py (inspect_plan, page_sizes, render_overview). Die erste Vorschau kann vor der Analyse erscheinen. extract.analyze_pdf liest Seiten und _walk durchläuft verschachtelte Formobjekte. model.py hält Geometrie, Stil, Objektpfade und Transformationen. _clip_paths und _layer_info liefern Zusatzkontext. Dieselbe Form kann mehrfach platziert sein. Eine Ressourcenkennung reicht zur Identifikation nicht aus.
+2. normalize._sheet_transform verwendet Seitenbounds (l,b,r,t). Vor Skalierung sind die Punkte bei 0°, 90°, 180°, 270° jeweils (x−l,y−b), (y−b,r−x), (r−x,t−y), (t−y,x−l). Danach mit UserUnit × 25,4 / 72 multiplizieren. Bei 90° wird die rechte untere Ecke zum Ursprung. Inverse Transformation für die Rückprojektion verwenden. Gerätepixel und PDF-Punkte getrennt halten.
+3. _subpaths und _flatten_cubic zerlegen Pfade. _filled_geometry berücksichtigt die Füllregel, _apply_clip die sichtbare Geometrie. _merge_lines und _merge_curves bilden größere Einheiten, _group_circles und _group_revision_clouds bewerten Sonderformen. gui/arc_picking.chord_arcs prüft polygonale Bogenfolgen. Eine geschlossene Kontur belegt allein keinen Achskopf.
+4. S · Originalpfad, Teilsegment und sichtbares Intervall gemeinsam protokollieren. Bei einer Kreuzung getrennte Fortsetzungen entlang ihrer Tangenten prüfen. Eine Schraffur und ihre Kontur können demselben Pfad angehören. Strichbreite, Farbe und Layer stützen die Zuordnung, dürfen sie allein nicht entscheiden.
+
+## Gruppierung
+
+| Objekt | Q · Mechanismus | S / O · Grenze und Gegenprobe |
+|---|---|---|
+| Musterlinie | line_patterns._intervals, _runs, _fit und _uniform_runs untersuchen explizite Strichelung und sichtbare Wiederholungen. gui/pattern_picking._carrier_runs und _periodic_groups arbeiten für die Auswahl. | Projektion entlang der Trägerlinie und seitliche Abweichung getrennt prüfen. Kurze Endstücke gegen stabilen Mitteltakt testen. Große reale Lücken und Nachbarlinien getrennt lassen. Gepunktete Vorwand offen. |
+| Achse | axes.axis_groups kombiniert Körper, Text, Kopf und Punkte. normalize._axis_primitives bildet Vergleichsprimitive. | [Kopf- und Taktbedingungen](Achsen.md) vor einer Prioritätsänderung prüfen. |
+| Text | text_groups.group_text gruppiert nach Layer, Elternpfad, gerundeter Richtung und Schriftmaß. _join_row verbindet Fragmente. gui/picking._vector_label_selections behandelt Pfadbeschriftung. | Wechsel der Schriftgröße kann Gruppen trennen. Hochgestelltes ² einer Fläche und ⁵ als Maßbestandteil getrennt bewerten. Nachbarspalte, gedrehte Zeile und Index als Gegenproben. |
+| Bemaßung | dimensions.dimension_groups, dimension_geometry._frame, _end_marks, _leader_anchors und _join_fragments bilden Reihen. gui/dimension_picking._with_detached_ticks sucht separate Endmarken. Native Annotationen haben einen eigenen Auswahlweg. | Drei parallele Reihen, kurze Teilmaße, versetzte Zahlen und gemeinsam verwendete Hilfslinien einzeln anklicken. Eine Gruppe kann auf Teilsegmente beschränkt sein. |
+| Zahl | gui/dimension_values._readings akzeptiert Dezimalpunkt oder Komma und optional mm, cm, m. check_measurements nutzt Maßstabsbelege. gui/dimension_ocr.check_drawn_dimension sucht optional Tesseract. | Kein verlässlicher Wert aus unbekannter Pfadschrift. Separates hochgestelltes Zeichen zuerst geometrisch über Grundlinie, Abstand und Schriftgröße prüfen. |
+| Schraffur | hatches erkennt u.a. gerahmte, diagonale, quer beschnittene und gekrümmte Folgen. gui/hatch_picking._fit_face und _crossed_face bestimmen Flächen. pdf_patterns und hatch_ink trennen native Kachel und gezeichnete Tinte. | Beide Richtungen einer Kreuzschraffur aufnehmen. Offene L-/T-Verbindungen verfolgen, vor Öffnung oder massiver Fuge stoppen. Nur Striche markieren. Eine kreuzende Achse ist keine Wandgrenze. |
+| Dämmung | hatches._clipped_curve_chains und clipped_curved_hatches behandeln Kurvenzüge. hatch_ink.same_mixed_hatch_ink prüft unterschiedliche Kodierungen. | Kurze Striche nur mit Wiederholung und Flächenbeleg zuordnen. Gemeinsame Endpunkte, unbeschnittene Zwischenstücke und mehrdeutige Abzweige prüfen. Musterwechsel gegen reine Umkodierung abgrenzen. |
+| Bild und Fläche | extract._image_digest liefert Bildinhalt, normalize._filled_geometry rekonstruiert Flächen. compare._same_geometry und _changed_properties trennen Form und Eigenschaften. | Gleiche Box bei anderem Bildinhalt, fehlender Fingerabdruck, Loch und impliziter Pfadschluss sind eigene Fälle. |
+
+## Auswahlpfad
+
+Q · gui/picking.pick_element liest Ebenen über pikepdf, verwendet bei Bedarf eine temporär umbenannte Kopie im Speicher und wandelt die normierte Klickposition mit FPDF_DeviceToPage um. Bemaßungsannotation im Trefferrechteck kommt vor _hit. Text und Bild werden über Vierecke geprüft, unsichtbare Textmodi 3 und 7 übersprungen. Flächeninneres ist Rückfall. Bei gleichrangigen Strichen entscheidet der Mittellinienabstand, sonst bleibt die Zeichenreihenfolge relevant.
+
+prepare_selection ruft _group_selections auf (LRU 4, Schlüssel aus Quelle, Seite, mtime_ns und Größe). Normalisierung mit 0,1 mm, geometric_dimensions und preserve_hatch_segments. Nach dem Einzelobjekt folgen u.a. native Muster, Maßkandidaten, Achsen und Vektorlabels. Die Differenzen 0,03 und 0,08 bei Maßkandidaten entscheiden zwischen Tinten- und Grundlinienabständen. Sie belegen keine Zeichenlückenprüfung. gui/backend._prepare_preview_marks und _render_bitmap betreffen die Anzeige. Eine korrekte Auswahl kann falsch dargestellt sein.
+
+## Vergleich, Filter und Ausgabe
+
+Q · gui/backend.build_result bereitet Ebenen vor. compare.compare_documents normalisiert paarweise mit min(tolerance_mm, 0,1), ruft corroborate_patterns in beiden Richtungen auf und vergleicht räumlich indizierte Kandidaten (STRtree). ComparisonOptions setzt 1 mm Toleranz und 10 mm maximale Verschiebung. _line_end_sections isoliert Enddifferenzen, _match_hatch_extents bewertet Ausdehnungen. Mehrdeutige Zuordnungen können als uncertain zurückbleiben. Bilder und Flächen besitzen eigene Filter.
+
+Q · ComparisonOptions schließt standardmäßig Schraffur und Maß aus. Die GUI setzt über Preferences andere Vorgaben. load_preferences aktiviert bei Migration Schraffuren und hält unkonfigurierte Achsen von der Prüfung ausgenommen, aber sichtbar. Verbergen und von der Prüfung ausschließen sind getrennte Entscheidungen. Der experimentelle Maßvergleich ist standardmäßig aus (CLI-Option bzw. GUI-Umgebungsvariable PLANCHECK_EXPERIMENTAL_DIMENSIONS=1). dimension_compare.dimension_pairs und dimension_delta sind vom bloßen Anklicken zu unterscheiden.
+
+Q · pdf_export.export_pdf_result verwendet unter anderem _end_section_clip, _protect_adjacent_ink und _append_overlay. gui/backend.save_result sichert das Ergebnis. S · Für eine Verlängerung nur den Zuwachs rot, bei Verkürzung nur den Wegfall gelb und die gemeinsame Strecke schwarz prüfen. Echter Versatz, geänderte Breite, Kappen und echte Kreuzungen dürfen weder verschmelzen noch durch pauschale Masken verschwinden. Vor dem Rendern Änderungsobjekte und danach getrennt Vorschau und gespeicherte PDF prüfen.
+
+## Oberfläche und Paketgrenzen
+
+Q · gui/settings.TYPE_NAMES folgt Linien, Kurven, Schraffuren, Texte, Achsen, Bemaßungen, Bilder, Flächen. gui/app.py animiert das Startmenü 250 ms nach oben und beim erneuten Button-Klick rückwärts. close_menu entfernt die Maske und setzt den Button zurück. O · Kein explizites Zurücksetzen des aktiven Menüeintrags nachgewiesen. Alle vier Aktionen nach Schließen und Neuöffnen mit ruhender Maus prüfen. Dropdown(open_upward=True) bietet Nebeneinander, Nur Plan A und Nur Plan B. gui/widgets._DropdownJoin gestaltet den Übergang. Schatten, Fokus, Rundungen, Auswahl und Flackern unter Windows sind offen.
+
+Q · [pyproject](../pyproject.toml) verlangt Python ≥3.11, pypdfium2 5.15.2, pikepdf ≥10.18.2 unter 11 und Shapely ≥2.1 unter 3. Optional PySide6-Essentials ≥6.8 unter 7 für Qt und pytest ≥8 unter 10 für Tests. PyMuPDF/fitz ist keine deklarierte Laufzeitabhängigkeit. [build.py](../tools/windows/build.py) baut ein Wheel, kopiert ausgewählte Ressourcen und Beispiele und archiviert das vorbereitete Verzeichnis. Die Wissensbasis liegt außerhalb von src und der Paketdaten. Kein Import oder Laufzeitdownload vorgesehen. Risiko bei künftigem rekursivem Kopieren der Repositorywurzel. Vor Freigabe Wheel, entpackte Distribution und ZIP auf Wissensbasis und private Anlagen prüfen. Kein Build in Phase 1.

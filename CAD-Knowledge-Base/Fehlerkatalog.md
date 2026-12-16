@@ -1,0 +1,47 @@
+# Fehlerkatalog · Schema 1.0
+
+H · Historische Symptome und Prüfaufträge, keine aktuelle Reproduktion. R · Priorität, Prüfmodul, Regelvorschlag und Gegenprobe sind redaktionelle Zuordnungen. P1 zuerst. Unbekannte oder nicht veröffentlichte Werte sind null. Kein historischer Fix erhält den Commit der Rekonstruktion. IDs nicht neu vergeben. Bei späterer Prüfung Sollversion, tatsächliche Ergebnisse und Commit ergänzen und alte Fassung in Git erhalten.
+
+PR01–PR17 sind Einzelpunkte. PR13 und PR14 gehören zu derselben Gruppe. Sammelfälle wie AX05 sind keine Einzelzählung. Der [Datensatz](Fehlerkatalog.json) enthält zusätzliche Nachweisfelder. [Ergebnisse](Historie.md) und [Prüfprotokoll](Pruefung.md) getrennt auswerten.
+
+|ID|Plan / Gruppe|P|Befund|Soll|Gegenprobe|Historischer Status|
+|---|---|---:|---|---|---|---|
+|AX01|P07 |2|Getrennte offene Hälften ergeben keinen Kopf (Halbkreise)|beide Bögen und Label|zwei gleichseitige Bögen|historisch behoben|
+|AX02|P07 |2|Berührende Endstriche verfälschen Längen (Randtakt)|komplette Musterfolge|Störung in der Mitte|historisch behoben|
+|KL01|P07 |2|Maßtext gewinnt in freier Lücke (Zeichenlücke)|Achse|direkte Ziffer bleibt Maß|historisch behoben|
+|AX03|P04 |1|Zwei Endrauten beinahe deckungsgleich (Endrauten)|getrennte Achsen|eindeutig getrennte Endpunkte|offen|
+|AX04|P04 |1|Fremde Achse bei konkurrierender Füllung (Füllobjekt)|zugehörige Achse|direkter Fremdtreffer|offen|
+|AX05|P05 |1|Nur vier Striche je Restfall (Kurze Folge)|gesicherte Fortsetzung|kurze unabhängige Linie|offen|
+|AX06|P05 |1|Neun versetzte Überlappungen (Phasenkonflikt)|Zuordnung offen|gleicher Takt mit doppelter Tinte|offen|
+|AX07|P05 |1|Widersprüchliche Beschriftung (Gegenkopf)|keine erzwungene Verbindung|identische Namen an anderem Ort|offen|
+|AX08|P06 |2|Visuelle Referenz ließ Striche aus (Referenzfehler)|vollständige Anschlüsse|fremde Striche|historisch korrigiert|
+|AX09|P09 |2|Mittelteil ohne Köpfe (Endstücke)|Achse mit beiden Enden|Unterbrechung ohne Fortsetzung|historisch behoben|
+|MA01|P03 |2|Kurzmaße und separate Ticks gefährdet (Parallelreihen)|eine ganze Reihe|Nachbarreihe|offen|
+|MA02|P12 |2|Separater Millimeteranteil kann fehlen (Hochstellung)|Maß inklusive Hochzahl|Flächeneinheit|offen|
+|TX01|— |2|Hochgestellte Zwei separat (Flächeneinheit)|zusammengehöriger Text|Maßziffer|offen|
+|SH01|P08 |1|Je vier Fremdkanten zusätzlich (Rahmen)|nur 9 bzw. 32 Striche|Klick auf Rahmen|offen|
+|SH02|P03 |1|Verlauf am offenen Anschluss prüfen (Knick)|durchgehende Schraffur|massive Fuge|offen|
+|SH03|P11 |1|Beschnittene Striche am Wandanschluss (Kurzstriche)|nur gesicherte Dämmung ausfiltern|geänderte Wand|offen|
+|SH04|P11 |1|Native und gezeichnete Tinte vergleichen (Kodierung)|sichtbar gleiche Tinte|geänderte Teilung|offen|
+|VG01|P11 |1|Gemeinsame Kante bei Verlängerung (Enddifferenz)|gemeinsame Strecke schwarz|echter Versatz|offen|
+|VG02|P11 |1|Markierung überdeckt unveränderte Kante (Überdeckung)|Kante schwarz und Anschluss rot|echte Kreuzung|offen|
+|VG03|P11 |1|Hilfslinie deckt Wandkante (Wandüberlagerung)|Wandänderung sichtbar|reine Maßverschiebung|offen|
+|MU01|P12 |2|Gepunktete Vorwand als Einzelteile (Punktfolge)|vollständige Folge|echte Lücke|offen|
+|UI01|— |3|Alter Menüeintrag bleibt hervorgehoben (Hover)|nur aktiver Eintrag|Tastaturfokus|offen|
+|PR01|P02 G01|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Textüberlagerung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR02|P02 G02|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Textüberlagerung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR03|P02 G03|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Textüberlagerung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR04|P05 G04|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Konkurrenz ungeklärt)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR05|P05 G05|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Konkurrenz ungeklärt)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR06|P05 G06|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Konkurrenz ungeklärt)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR07|P05 G07|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR08|P05 G08|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR09|P05 G09|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR10|P05 G10|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR11|P05 G11|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR12|P05 G12|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR13|P05 G13|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Konkurrenz ungeklärt)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR14|P05 G13|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Konkurrenz ungeklärt)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR15|P05 G14|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR16|P05 G15|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+|PR17|P05 G16|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
