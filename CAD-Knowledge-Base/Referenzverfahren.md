@@ -19,3 +19,13 @@ Zehn Einzelblätter ergaben 292 Arbeitsgruppen gegenüber 287 historischen Grupp
 ## Sicherung und Wiederaufnahme
 
 Privatpaket über die externe SHA-256-Liste verifizieren und in getrenntem Verzeichnis entpacken. Interne Prüfliste vor jeder Bearbeitung kontrollieren. Für Reproduktion eine zweite Kopie nutzen. Mit dem Werkzeugstand aus dem Paket beginnen, keine aktuellen Engine-Ergebnisse zur Referenzbildung verwenden. Bei abweichendem Originalhash neue Version anlegen. Erst nach fachlicher Entscheidung und Fixierung der Sollmengen die Klickmessung separat beauftragen.
+
+## Konsolidierung vor der Bestandsmessung
+
+Gebäuderaster, sichtbare Darstellung, Teilstrecke und Zeichenoperation getrennt erfassen. Dieselbe Bezeichnung kann unabhängige Darstellungen benennen. Gemeinsame Abschnitte über Blatt, Pfad und Segment indexieren. Ein runder Linienabschluss kann bei Länge null einen sichtbaren Punkt erzeugen. Aus fehlender Farbdifferenz allein folgt keine fehlende Zugehörigkeit.
+
+Alte Klickkoordinaten als eigene Regression erhalten. Ein Treffer im Innenraum einer Ziffer ist kein nachgewiesener Farbtreffer. Toleranzkreis, Farbprobe, Auswahlziel und Originalprotokoll getrennt dokumentieren. Bei Bibliotheksvergleichen vor dem Endpunktvergleich die Objektmatrix und Seitentransformation anwenden. Keine konstanten Indexdifferenzen übertragen.
+
+A und B bezeichnen bestätigte Gruppen ohne beziehungsweise mit Besonderheit. C bezeichnet teilweise bestätigte, D mehrdeutige, E fehlerhafte und F unzureichend untersuchte Gruppen. Nur bestätigte Gruppen in die Hauptwertung aufnehmen. Die Zahl ausgeschlossener Fälle und den Nenner offenlegen. Auf bekannte Entwicklungsblätter gestützte Ergebnisse messen Regression. Die Übertragbarkeit separat an bislang ungenutzten Exporten untersuchen.
+
+`python tools/reference_audit/review.py VERZEICHNIS` prüft IDs, Katalogverweise, Wertungsausschlüsse und Sichtbarkeitsmasken der privaten Tabellen. Die fachliche Prüfung der Geometrie erfolgt separat.
