@@ -22,3 +22,7 @@
 ## Änderungshistorie
 
 Erstausgabe der Rekonstruktion. Bestehende Berichte bleiben unverändert. Die öffentlichen Plan-Aliase P01–P12 ersetzen Originalnamen. Die private Zuordnung und Positionsdaten sind bewusst aus Git ausgeschlossen. Diese Ausgabe enthält keine reproduzierten Originalkataloge. Spätere Änderungen mit Beleg, Versionsbezug und Auswirkungen ergänzen.
+
+## Phase 2
+
+[Unabhängige Referenzprüfung und Abnahmegrenzen](Referenzverfahren.md) · Arbeitsfassung 2.0-rc1.

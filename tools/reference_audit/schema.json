@@ -1,0 +1,21 @@
+{
+ "$schema":"https://json-schema.org/draft/2020-12/schema",
+ "title":"Independent axis reference, single sheet",
+ "type":"object","required":["plan","file","index","sha256","page","version","groups","negative","xyToView","pdfToXY","viewSize"],
+ "properties":{
+  "sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"page":{"const":1},
+  "groups":{"type":"array","items":{"type":"object","required":["id","plan","sha256","file","heads","headCount","bbox","axisLabel","angleXY","parts","positive","negative","evidence","state","ambiguity","detail","unconfirmed","version","frame"],
+   "properties":{"id":{"type":"string","pattern":"^P[0-9]+-[0-9]+$"},"headCount":{"type":"integer","minimum":1},
+    "heads":{"type":"array","minItems":1},"bbox":{"type":"array","minItems":4,"maxItems":4},
+    "state":{"enum":["candidate","review"]},
+    "parts":{"type":"array","minItems":3,"items":{"type":"object","required":["seq","role","paintIndex","status","signature","box"],"properties":{
+     "role":{"enum":["body","rims","labels","ends"]},"status":{"enum":["required","shared","ambiguous","excluded","optional"]},
+     "seq":{"type":"integer","minimum":0},"signature":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}},
+    "positive":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/click"}},
+    "negative":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/click"}}
+   }}},
+  "negative":{"type":"array","items":{"$ref":"#/$defs/click"}}
+ },
+ "$defs":{"click":{"type":"object","required":["xy","view","mm","pdf","normal","seq","segment","kind"],"properties":{
+   "normal":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":1}}}}}
+}

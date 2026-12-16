@@ -1,0 +1,6 @@
+PyMuPDF==1.26.6
+numpy==2.3.5
+scipy==1.17.0
+jsonschema==4.26.0
+Pillow==13.0.0
+pypdfium2==5.15.2
