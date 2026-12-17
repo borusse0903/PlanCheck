@@ -45,3 +45,9 @@ PR01–PR17 sind Einzelpunkte. PR13 und PR14 gehören zu derselben Gruppe. Samme
 |PR15|P05 G14|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
 |PR16|P05 G15|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
 |PR17|P05 G16|1|Lokaler Fehlklick trotz erreichbarer Gruppe (Linienüberdeckung)|vollständige Achse|Klick direkt auf Konkurrenz|offen|
+
+## Prüfwerkzeuge · Nachtrag Referenzfreigabe
+
+- Nach Vereinigung zweier Hälften kann der alte Gegenklick den eigenen Körper verbieten. Soll ist ein widerspruchsloser Auftrag. Gegenprobe mit zwei unabhängigen Nachbarachsen. release_check prüft Ausschluss und Rasterkollision.
+- Eine äquivalente Endmarke darf als Alternative gelten. Fremde Körper bleiben Fehler. test_release deckt fehlende, alternative, doppelte und fremde Marken sowie zusätzliche Geometrie ab.
+- Gerätekoordinaten müssen nach JSON-Rundlauf gleich bleiben. Die erste Gegenprüfung schlug wegen Tupel gegenüber Liste fehl. Der Compiler liefert Listen, die Offline-Prüfung vergleicht den vollständigen Auftrag erneut.

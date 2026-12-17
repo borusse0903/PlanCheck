@@ -26,3 +26,5 @@ Erstausgabe der Rekonstruktion. Bestehende Berichte bleiben unverändert. Die ö
 ## Phase 2
 
 [Unabhängige Referenzprüfung und Abnahmegrenzen](Referenzverfahren.md) · Arbeitsfassung 2.0-rc1.
+
+[Referenzfreigabe, historische Algorithmen und Nachweisgrenzen](Referenzfreigabe.md)
