@@ -1,6 +1,6 @@
 """PDFium hit testing in the coordinate system of the displayed page."""
 
-from ctypes import c_double, c_float, c_int
+from ctypes import c_double, c_float, c_int, c_void_p, cast
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from functools import lru_cache
@@ -472,6 +472,7 @@ def _group_selections(source, index, modified, size):
     axes = dict(axis_groups(paths, texts, sheet))
     for ref, members in axes.items():
         objects.setdefault(ref, AxisSelection(members))
+    # This classifier is preview-only. Comparison and export use axis_groups.
     for members in trains(paths, texts, sheet):
         selection = AxisSelection(members)
         for ref in members:
@@ -515,7 +516,7 @@ def prepare_selection(source, index):
 
 
 def _between_characters(page, obj, x, y):
-    from ctypes import cast, c_void_p
+    """Only allow empty intervals between glyph boxes of the same PDF text."""
     text = page.get_textpage()
     try:
         box = []
@@ -523,25 +524,27 @@ def _between_characters(page, obj, x, y):
         for n in range(text.count_chars()):
             if cast(raw.FPDFText_GetTextObject(text, n), c_void_p).value == handle:
                 box.append(text.get_charbox(n))
-        if any(a-.03<=x<=c+.03 and b-.03<=y<=d+.03 for a,b,c,d in box):
+        if any(a - 0.03 <= x <= c + 0.03 and b - 0.03 <= y <= d + 0.03 for a, b, c, d in box):
             return False
-        return (any(c<x and b<=y<=d for a,b,c,d in box) and any(a>x and b<=y<=d for a,b,c,d in box)
-                or any(d<y and a<=x<=c for a,b,c,d in box) and any(b>y and a<=x<=c for a,b,c,d in box))
+        return (
+            any(c < x and b <= y <= d for a, b, c, d in box)
+            and any(a > x and b <= y <= d for a, b, c, d in box)
+            or any(d < y and a <= x <= c for a, b, c, d in box)
+            and any(b > y and a <= x <= c for a, b, c, d in box)
+        )
     finally:
         text.close()
 
 
-def _axis_hit(page, hit, candidates, objects, x, y):
-    direct = [h for h,obj in candidates if obj is None and isinstance(objects.get(h[3]),AxisSelection)]
+def _axis_hit(hit, candidates, objects):
+    """Give unambiguous centreline ink and terminal fills priority over tolerance hits."""
+    direct = [h for h, obj in candidates if obj is None and isinstance(objects.get(h[3]), AxisSelection)]
     if not direct:
-        return hit
-    text = [obj for h,obj in candidates if obj is not None and h==hit]
-    if text and not _between_characters(page,text[0],x,y):
         return hit
     fills = [h for h in direct if h[0]]
     choices = fills or direct
-    if len({id(objects[h[3]]) for h in choices})==1:
-        return min(choices,key=lambda h:h[2])
+    if all(objects[h[3]] == objects[choices[0][3]] for h in choices):
+        return min(choices, key=lambda h: h[2])
     return hit
 
 
@@ -561,7 +564,6 @@ def pick_element(source, index, position, tolerance):
             buffer = BytesIO()
             structure.save(buffer)
             tagged_source = buffer.getvalue()
-    objects = prepare_selection(source, index)[1]
     with _pdfium_lock, pdfium.PdfDocument(tagged_source) as document:
         page = document[index]
         try:
@@ -578,14 +580,22 @@ def pick_element(source, index, position, tolerance):
             candidates = []
             hit = _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers,
                        candidates=candidates)
-            if hit is not None and len(candidates)>1:
-                hit = _axis_hit(page, hit, candidates, objects, x.value, y.value)
+            # Inspect the live text object before closing the page. Group
+            # preparation must stay outside the non-reentrant PDFium lock.
+            if hit is not None and len(candidates) > 1:
+                for h, obj in candidates:
+                    if h == hit and obj is not None:
+                        if len(candidates) != 2 or not _between_characters(page, obj, x.value, y.value):
+                            candidates.clear()
+                        break
         finally:
             page.close()
     if hit is None:
         return None
-    _, _, _, path, layer, stroke_limit = hit
     lines, objects, patterns, hatches, inverse, dimensions, paths = prepare_selection(source, index)
+    if len(candidates)>1:
+        hit = _axis_hit(hit, candidates, objects)
+    _, _, _, path, layer, stroke_limit = hit
     source_path = paths.get(path)
     if source_path is not None and source_path.tiling_pattern is not None:
         return NativeHatchSelection(hatches.pick_native(path)), layer
