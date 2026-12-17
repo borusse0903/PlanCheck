@@ -51,3 +51,15 @@ PR01–PR17 sind Einzelpunkte. PR13 und PR14 gehören zu derselben Gruppe. Samme
 - Nach Vereinigung zweier Hälften kann der alte Gegenklick den eigenen Körper verbieten. Soll ist ein widerspruchsloser Auftrag. Gegenprobe mit zwei unabhängigen Nachbarachsen. release_check prüft Ausschluss und Rasterkollision.
 - Eine äquivalente Endmarke darf als Alternative gelten. Fremde Körper bleiben Fehler. test_release deckt fehlende, alternative, doppelte und fremde Marken sowie zusätzliche Geometrie ab.
 - Gerätekoordinaten müssen nach JSON-Rundlauf gleich bleiben. Die erste Gegenprüfung schlug wegen Tupel gegenüber Liste fehl. Der Compiler liefert Listen, die Offline-Prüfung vergleicht den vollständigen Auftrag erneut.
+
+## Phase 4 · reproduzierte Auswahlfälle
+
+Die folgenden synthetischen Nachweise ergänzen das historische Register. Das [Testmodul](../tests/test_axis_trains.py) enthält den jeweiligen Aufbau. Die Verfahren und Grenzen stehen in [Achsenauswahl](Achsenauswahl.md).
+
+| Fall | Ausgangsbefund | Erwartung | Gegenprobe | Nachweis |
+|---|---|---|---|---|
+| Geteilte Kontur | Kein Einzelpfad schließt den Kopf | Zwei passende Hälften samt Label und Folge auswählen | Gleichseitige Hälften, fehlendes Label | test_split_marker_and_train_are_one_selection, test_incomplete_or_clipped_axis_is_not_extended |
+| Einzelstriche | Der Mindestumfang je Pfad verwirft die Folge | Vollständige Strichfolge auch gedreht | Lücke, Clip und widersprechender Kopf | test_conflicting_head_labels und obige Tests |
+| Endmarke | Querstrich verdrängt Füllung | Endfüllung und Achse gemeinsam auswählen | Neben dem Ende nur den Querstrich treffen | test_terminal_fill_is_selected_without_crossing_line |
+| Maßtext | Objektbox sperrt den Zwischenraum | Durch den freien Zwischenraum die Achse treffen | Ziffer oder zusätzlicher Strich | test_between_digits_keeps_digit_ink, test_second_stroke_blocks_text_gap_override |
+| Füllung unter Maßtext | Eine zusätzliche Fläche blockierte im Zwischenstand den Zwischenraum | Einen eindeutigen Strich trotz Flächentreffer erkennen | Ziffer bleibt getrennt | test_gap_in_front_of_background_fill |

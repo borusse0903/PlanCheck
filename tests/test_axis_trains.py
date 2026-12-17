@@ -124,3 +124,16 @@ def test_preview_does_not_hide_changes_in_export(tmp_path):
         assert result.marked_changes
         with pikepdf.open(output) as pdf:
             assert len(pdf.pages) >= 1
+
+
+def test_gap_in_front_of_background_fill(tmp_path):
+    select = drawing(tmp_path, overlay="q 1 g 55 42 17 20 re f Q BT /F 8 Tf 58.55 47 Td (23) Tj ET")
+    axis = select(33, 50)
+    assert isinstance(axis, AxisSelection)
+    assert select(63, 50) == axis
+    assert not isinstance(select(65, 50), AxisSelection)
+
+
+def test_second_stroke_blocks_text_gap_override(tmp_path):
+    select = drawing(tmp_path, crossing=True, overlay="BT /F 8 Tf 58.55 47 Td (23) Tj ET")
+    assert not isinstance(select(63, 50), AxisSelection)

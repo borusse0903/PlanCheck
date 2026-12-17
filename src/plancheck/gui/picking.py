@@ -527,10 +527,10 @@ def _between_characters(page, obj, x, y):
         if any(a - 0.03 <= x <= c + 0.03 and b - 0.03 <= y <= d + 0.03 for a, b, c, d in box):
             return False
         return (
-            any(c < x and b <= y <= d for a, b, c, d in box)
-            and any(a > x and b <= y <= d for a, b, c, d in box)
-            or any(d < y and a <= x <= c for a, b, c, d in box)
-            and any(b > y and a <= x <= c for a, b, c, d in box)
+            any(c < x and b - 0.03 <= y <= d + 0.03 for a, b, c, d in box)
+            and any(a > x and b - 0.03 <= y <= d + 0.03 for a, b, c, d in box)
+            or any(d < y and a - 0.03 <= x <= c + 0.03 for a, b, c, d in box)
+            and any(b > y and a - 0.03 <= x <= c + 0.03 for a, b, c, d in box)
         )
     finally:
         text.close()
@@ -585,7 +585,11 @@ def pick_element(source, index, position, tolerance):
             if hit is not None and len(candidates) > 1:
                 for h, obj in candidates:
                     if h == hit and obj is not None:
-                        if len(candidates) != 2 or not _between_characters(page, obj, x.value, y.value):
+                        # A background fill is a fallback, not a second stroke.
+                        # A glyph gap may expose only one direct centreline.
+                        candidates = [(part, text) for part, text in candidates if not part[0]]
+                        if (len(candidates) != 2 or sum(text is not None for _, text in candidates) != 1
+                                or not _between_characters(page, obj, x.value, y.value)):
                             candidates.clear()
                         break
         finally:
@@ -593,7 +597,7 @@ def pick_element(source, index, position, tolerance):
     if hit is None:
         return None
     lines, objects, patterns, hatches, inverse, dimensions, paths = prepare_selection(source, index)
-    if len(candidates)>1:
+    if len(candidates) > 1:
         hit = _axis_hit(hit, candidates, objects)
     _, _, _, path, layer, stroke_limit = hit
     source_path = paths.get(path)
