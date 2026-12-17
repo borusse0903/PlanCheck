@@ -19,6 +19,7 @@ from shapely.geometry import LineString, MultiPoint, Point
 
 from .arc_picking import chord_arcs
 from ..axes import axis_groups
+from ..axis_trains import trains
 from .dimension_ocr import check_drawn_dimension
 from .dimension_picking import drawn_dimensions
 from .dimension_values import LabelEvidence, check_measurements
@@ -103,7 +104,7 @@ def _layer_name(obj, inherited, layers):
     return True, inherited if local is None else local
 
 
-def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None):
+def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None, candidates=None):
     if len(prefix) >= 32:
         return None
     best = None
@@ -118,7 +119,7 @@ def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None):
         path = (*prefix, index)
         transform = parent.compose(Affine(*obj.get_matrix().get()))
         if obj.type == raw.FPDF_PAGEOBJ_FORM:
-            found = _hit(page, obj, transform, path, point, tolerance, layers, name)
+            found = _hit(page, obj, transform, path, point, tolerance, layers, name, candidates)
             if found is None:
                 continue
         elif obj.type == raw.FPDF_PAGEOBJ_PATH:
@@ -152,6 +153,11 @@ def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None):
             found = (False, 0.0, 0.0, path, name, None)
         else:
             continue
+        if candidates is not None and obj.type != raw.FPDF_PAGEOBJ_FORM:
+            if obj.type == raw.FPDF_PAGEOBJ_TEXT:
+                candidates.append((found, obj))
+            elif obj.type == raw.FPDF_PAGEOBJ_PATH and (found[0] or found[2] <= .05):
+                candidates.append((found, None))
         # Fill interiors are a fallback. Keep paint order on equal hits,
         # except that competing strokes are ranked by centerline distance.
         if (best is None or found[:2] < best[:2]
@@ -466,6 +472,12 @@ def _group_selections(source, index, modified, size):
     axes = dict(axis_groups(paths, texts, sheet))
     for ref, members in axes.items():
         objects.setdefault(ref, AxisSelection(members))
+    for members in trains(paths, texts, sheet):
+        selection = AxisSelection(members)
+        for ref in members:
+            if not isinstance(objects.get(ref), (FrameSelection, NativeDimensionSelection)):
+                axes[ref] = members
+                objects[ref] = selection
     for element in page.elements:
         if isinstance(element, PathElement) and element.object_path not in objects:
             arcs = []
@@ -502,6 +514,37 @@ def prepare_selection(source, index):
     return _group_selections(source, index, stat.st_mtime_ns, stat.st_size)
 
 
+def _between_characters(page, obj, x, y):
+    from ctypes import cast, c_void_p
+    text = page.get_textpage()
+    try:
+        box = []
+        handle = cast(obj.raw, c_void_p).value
+        for n in range(text.count_chars()):
+            if cast(raw.FPDFText_GetTextObject(text, n), c_void_p).value == handle:
+                box.append(text.get_charbox(n))
+        if any(a-.03<=x<=c+.03 and b-.03<=y<=d+.03 for a,b,c,d in box):
+            return False
+        return (any(c<x and b<=y<=d for a,b,c,d in box) and any(a>x and b<=y<=d for a,b,c,d in box)
+                or any(d<y and a<=x<=c for a,b,c,d in box) and any(b>y and a<=x<=c for a,b,c,d in box))
+    finally:
+        text.close()
+
+
+def _axis_hit(page, hit, candidates, objects, x, y):
+    direct = [h for h,obj in candidates if obj is None and isinstance(objects.get(h[3]),AxisSelection)]
+    if not direct:
+        return hit
+    text = [obj for h,obj in candidates if obj is not None and h==hit]
+    if text and not _between_characters(page,text[0],x,y):
+        return hit
+    fills = [h for h in direct if h[0]]
+    choices = fills or direct
+    if len({id(objects[h[3]]) for h in choices})==1:
+        return min(choices,key=lambda h:h[2])
+    return hit
+
+
 def pick_element(source, index, position, tolerance):
     source = Path(source)
     layers = {}
@@ -518,6 +561,7 @@ def pick_element(source, index, position, tolerance):
             buffer = BytesIO()
             structure.save(buffer)
             tagged_source = buffer.getvalue()
+    objects = prepare_selection(source, index)[1]
     with _pdfium_lock, pdfium.PdfDocument(tagged_source) as document:
         page = document[index]
         try:
@@ -531,7 +575,11 @@ def pick_element(source, index, position, tolerance):
                 left, bottom, right, top = selection.bounds
                 if left <= x.value <= right and bottom <= y.value <= top:
                     return selection, None
-            hit = _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers)
+            candidates = []
+            hit = _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers,
+                       candidates=candidates)
+            if hit is not None and len(candidates)>1:
+                hit = _axis_hit(page, hit, candidates, objects, x.value, y.value)
         finally:
             page.close()
     if hit is None:
