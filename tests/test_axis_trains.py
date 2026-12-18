@@ -137,3 +137,36 @@ def test_gap_in_front_of_background_fill(tmp_path):
 def test_second_stroke_blocks_text_gap_override(tmp_path):
     select = drawing(tmp_path, crossing=True, overlay="BT /F 8 Tf 58.55 47 Td (23) Tj ET")
     assert not isinstance(select(63, 50), AxisSelection)
+
+
+def test_transparent_text_edge_and_solid_stem(tmp_path):
+    select = drawing(tmp_path, overlay="BT /F 12 Tf 61 49 Td (T) Tj ET")
+    axis = select(33, 50)
+    assert isinstance(axis, AxisSelection)
+    assert select(61.6, 50) == axis
+    assert not isinstance(select(64.65, 50), AxisSelection)
+
+
+@pytest.mark.parametrize("label,offset,joins", [("K", 0, True), ("M", 0, False), ("K", 2, False)])
+def test_two_stroke_offset_requires_matching_head_and_contact(tmp_path, label, offset, joins):
+    select = drawing(
+        tmp_path, overlay=f"189 55 m 186 55 l S {166 + offset} 50 m 186 55 l S "
+        "q 1 0 0 1 179 5 cm "
+        "30 50 m 30 55.523 25.523 60 20 60 c 14.477 60 10 55.523 10 50 c S "
+        "10 50 m 10 44.477 14.477 40 20 40 c 25.523 40 30 44.477 30 50 c S "
+        f"BT /F 6 Tf 18 48 Td ({label}) Tj ET Q")
+    axis = select(33, 50)
+    assert isinstance(axis, AxisSelection)
+    assert (select(176, 52.5) == axis) == joins
+    assert (select(188, 55) == axis) == joins
+
+
+def test_spatial_cache_invalidated_after_replacement(tmp_path):
+    from plancheck.gui.picking import _pick_source
+    first = drawing(tmp_path)
+    assert isinstance(first(33, 50), AxisSelection)
+    count = _pick_source.cache_info().hits
+    assert isinstance(first(133, 50), AxisSelection)
+    assert _pick_source.cache_info().hits > count
+    drawing(tmp_path, gap=True)
+    assert not isinstance(first(33, 50), AxisSelection)

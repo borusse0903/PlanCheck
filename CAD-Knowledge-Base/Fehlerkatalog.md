@@ -63,3 +63,14 @@ Die folgenden synthetischen Nachweise ergänzen das historische Register. Das [T
 | Endmarke | Querstrich verdrängt Füllung | Endfüllung und Achse gemeinsam auswählen | Neben dem Ende nur den Querstrich treffen | test_terminal_fill_is_selected_without_crossing_line |
 | Maßtext | Objektbox sperrt den Zwischenraum | Durch den freien Zwischenraum die Achse treffen | Ziffer oder zusätzlicher Strich | test_between_digits_keeps_digit_ink, test_second_stroke_blocks_text_gap_override |
 | Füllung unter Maßtext | Eine zusätzliche Fläche blockierte im Zwischenstand den Zwischenraum | Einen eindeutigen Strich trotz Flächentreffer erkennen | Ziffer bleibt getrennt | test_gap_in_front_of_background_fill |
+
+## Phase 4.1 · Ergänzende Regressionen
+
+| Fehler | Ist vor der Korrektur | Soll und Gegenprobe | Nachweis |
+|---|---|---|---|
+| Anschluss mit Knick | Die Auswahl endet vor dem Gegenkopf | Beide Schenkel und zweiter Kopf nur bei durchgehender Geometrie und gleichem Label | test_two_stroke_offset_requires_matching_head_and_contact |
+| Transparenter Textrand | Auch der unbemalte Rand einer Zeichenbox sperrt den Träger | Achse am freien Rand, Text am Stamm | test_transparent_text_edge_and_solid_stem |
+| Binnenraum | Eine reine Alphaprüfung gab den Ziffernkern im Versuch frei | Kern schützen und die echte Zeichenlücke erhalten | test_between_digits_keeps_digit_ink |
+| Wiederholte Suche | Die Vorschau erzeugte für jeden Klick erneut alle obersten PDF-Objekte | Index wiederverwenden, nach Dateiwechsel neu aufbauen | test_spatial_cache_invalidated_after_replacement |
+
+Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle stehen in [test_axis_trains.py](../tests/test_axis_trains.py).

@@ -176,10 +176,35 @@ def trains(paths, texts, sheet):
                 if sum(hi - lo < 0.001 for lo, hi in intervals) < len(intervals) / 10:
                     refs = [r for r, x, y in zip(refs, points[::2], points[1::2]) if dist(x, y) > 0.001]
             runs.append((refs, points, a, b))
-        yield from _assemble(paths, heads, dots, runs)
+        claimed = {r for refs, *_ in runs for r in refs}
+        needed = {refs[-1][:-1] + (refs[-1][-1] + n,) for refs, *_ in runs for n in (1, 2)}
+        singles = {r: pts for r, p, pts in items if r in needed and r not in claimed and pts and len(pts)==2 and r not in rims
+                   and p.segments[-1].kind=="line" and dist(*pts)>.01}
+        yield from _assemble(paths, heads, dots, runs, singles)
 
 
-def _assemble(paths, heads, dots, runs):
+def _offset_link(paths, refs, start, end, heads, label):
+    """Two connected strokes can bridge a bend to a matching second marker."""
+    tail = refs[-1]
+    pair = [tail[:-1] + (tail[-1] + n,) for n in (1, 2)]
+    if not all(r in paths for r in pair):
+        return None
+    stub, bridge = (paths[r] for r in pair)
+    if dist(*stub) > dist(*bridge) or dist(*bridge) > dist(start, end) / 2:
+        return None
+    join, outer = sorted(bridge, key=lambda p: dist(p, start))
+    elbow, tip = sorted(stub, key=lambda p: dist(p, outer))
+    if dist(join, start) > .035 or dist(elbow, outer) > .035:
+        return None
+    if _offset(outer, start, end) > .5 * dist(*bridge) or _offset(tip, join, outer) > .5 * dist(*stub):
+        return None
+    matches = list(_matches(heads, tip, elbow))
+    if len(matches) == 1 and matches[0][0] == label:
+        return pair + matches[0][1]
+    return None
+
+
+def _assemble(paths, heads, dots, runs, singles):
     labels = [{s for x, y in [(a, b), (b, a)] for s, _ in _matches(heads, x, y)} for _, _, a, b in runs]
     graph = defaultdict(set)
     connections = defaultdict(list)
@@ -232,6 +257,13 @@ def _assemble(paths, heads, dots, runs):
                 matches.extend(_matches(heads, x, y))
         if not matches or len({s for s, _ in matches}) > 1:
             continue
+        if len(matches) == 1 and len(terminals) == 2:
+            for start, end in terminals:
+                if list(_matches(heads, start, end)):
+                    continue
+                extra = _offset_link(singles, refs, start, end, heads, matches[0][0])
+                if extra and all(paths[r].style == paths[refs[0]].style for r in extra[:2]):
+                    members.update(extra)
         members.update(r for _, rs in matches for r in rs)
         for ref, p, color in dots:
             if color == paths[refs[0]].style.stroke_rgba and any(

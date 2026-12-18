@@ -17,3 +17,23 @@ Diese Ergänzung aktualisiert den Entwicklungszweig. [Achsen.md](Achsen.md) blei
 [Tests](../tests/test_axis_trains.py) prüfen Mehrfachklicks, Drehung, Kreuzungen, fehlende oder widersprüchliche Beschriftung, große Unterbrechungen, Clips, halbe Konturen, Endmarken, Ziffern und Zwischenräume. Eine echte Verschiebung muss auch bei aktivem Achsenfilter im Vergleich und im PDF-Export nachweisbar bleiben, solange die Vorschaugruppe keine unabhängige Vergleichsklasse ist.
 
 Die Vollständigkeit gilt nur an geprüften Stellen. Andere Zeichenreihenfolgen, komplex beschnittene Objekte, stark überlagerte Texte und alternative Strichzerlegungen brauchen eigene Prüfungen. Die zusätzlichen Regeln basieren auf den Entwicklungszeichnungen. Die Messung liefert keine unabhängige Aussage über neue Exportfamilien. Bei einer Erweiterung zuerst die bisher vollständigen Gruppen und ihre Gegenklicks reproduzieren. Weder Geometriefilter noch Testdaten dürfen zur Laufzeit von Kundennamen oder Blattpositionen abhängen.
+
+## Phase 4.1 · Lokale Prüfung und Suchindex
+
+Die folgenden Regeln ergänzen die Punkte 4 und 7 des Phase-4-Stands. Der Zweig betrifft weiterhin die interaktive Auswahl. Die Sollkataloge, der Vergleich und die Exportlogik bleiben unabhängig.
+
+### Versetzter Anschluss
+
+Ein gestrichelter Träger kann über zwei weitere Striche in einen gleich beschrifteten Gegenkopf münden. Der Export kann den kurzen Schenkel vor dem längeren Verbindungsstück zeichnen. Die beiden unmittelbar folgenden Originalobjekte sind deshalb Kandidaten. Der längere Strich muss am freien Trägerende anliegen und der kurze Strich an dessen anderem Ende. Beide Anschlüsse dürfen höchstens 0,035 Blatt-mm voneinander abweichen. Die Längen, Richtungen, Zeichenstile, Forminstanzen und Ebenen müssen passen. Bereits einem Strichzug zugeordnete Einzelstriche bleiben ausgeschlossen. Ein fehlender oder anders beschrifteter Kopf verhindert die Ergänzung. Der Test test_two_stroke_offset_requires_matching_head_and_contact umfasst einen realen Knick, einen fehlenden Anschluss und konkurrierende Bezeichnungen.
+
+Die Regel betrifft keine beliebigen Linien zwischen gleichnamigen Köpfen. Zwei lange, eigenständig beschriftete Züge können sich in derselben Zeichnung berühren und trotzdem verschiedene Achsen bezeichnen. Eine querende Endmarke darf nicht allein aufgrund ihrer Lage auf der Trägermitte in die Auswahl gelangen.
+
+### Schrift und Achstinte
+
+Die Prüfung der Zeichenlücke bleibt der erste Weg. Für genau einen direkten Strich unter einem Textobjekt kann die Textbox auch am Rand freie Stellen enthalten. Die zentrale Hälfte der Breite und Höhe einer Zeichenbox bleibt geschützt, auch bei einer Ziffer mit Binnenraum. Am Rand prüft _clear_text_pixel den Alphakanal des einzelnen Textobjekts bei 32 Pixeln je PDF-Punkt. Der Prüfbereich ist sieben Pixel breit und hoch. Ein gesetztes Alphapixel genügt als Sperre. Geprüft wird in den ungedrehten Seitenkoordinaten des PDF-Objekts, nach Umrechnung der Geräteposition. Die zusätzliche Freigabe greift ausschließlich bei einer Achse als Ergebnis. Für geschützte Maßgruppen, komplexe Textmodi, Formtexte, leere Raster oder Objekte oberhalb der Rastergrenze gibt es keine Freigabe durch den Pixeltest. Die Rastergrenze liegt bei zwei Millionen Pixeln und 8192 Pixeln je Richtung. Der Bitmap-Speicher wird unmittelbar nach Auswertung freigegeben.
+
+### Laufzeit und Speicher
+
+Das zuletzt aufbereitete Dokument wird nach aufgelöstem Pfad, Seite, Änderungszeit, Dateigröße und Statusänderungszeit wiederverwendet. Der Suchindex speichert pro Zelle numerische Objektindizes. Objekte mit mehr als 32 Zellen oder unbekannter Box bleiben für jede Anfrage Kandidaten. Die genaue Boxprüfung und die umgekehrte Zeichenreihenfolge bleiben erhalten. Nur die oberste Ebene ist indiziert. Verschachtelte Formen durchlaufen weiterhin die ursprüngliche Suche mit der jeweiligen Matrix. Keine PDFium-Objektzeiger überleben das Schließen der Seite im Index. Die Dateiprüfung verwendet Metadaten, keinen Inhalts-Hash.
+
+Die Erstmessung umfasst die Erstellung des Index und die normale Vorbereitung. Folgeklicks auf derselben Seite sind getrennt zu messen. Die reine Kandidatensuche ist weder die gesamte Auswahl noch die erste sichtbare Markierung. Messprotokolle der Originale bleiben privat.

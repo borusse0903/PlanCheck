@@ -1,12 +1,13 @@
 """PDFium hit testing in the coordinate system of the displayed page."""
 
-from ctypes import c_double, c_float, c_int, c_void_p, cast
+from array import array
+from ctypes import c_double, c_float, c_int, c_ubyte, c_void_p, cast
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from functools import lru_cache
 from io import BytesIO
 from itertools import chain
-from math import hypot, isfinite
+from math import ceil, floor, hypot, isfinite
 from pathlib import Path
 
 import pikepdf
@@ -104,11 +105,54 @@ def _layer_name(obj, inherited, layers):
     return True, inherited if local is None else local
 
 
-def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None, candidates=None):
+def _cells(left, bottom, right, top):
+    # Keep page-spanning objects in a separate list to bound duplication.
+    xs = range(floor(left / 32), floor(right / 32) + 1)
+    ys = range(floor(bottom / 32), floor(top / 32) + 1)
+    if len(xs) * len(ys) > 32:
+        return None
+    return ((x, y) for x in xs for y in ys)
+
+
+def _nearby(page, form, point, tolerance, grid):
+    if form is not None or grid is None:
+        yield from reversed(list(enumerate(page.get_objects(max_depth=1, form=form))))
+        return
+    # Only integer indices survive closing PDFium. Build under _pdfium_lock.
+    count = raw.FPDFPage_CountObjects(page)
+    if grid.get("count") != count:
+        grid.clear()
+        bounds = [c_float() for _ in range(4)]
+        for index in range(count):
+            obj = raw.FPDFPage_GetObject(page, index)
+            cells = None
+            if raw.FPDFPageObj_GetBounds(obj, *bounds):
+                values = [v.value for v in bounds]
+                if all(map(isfinite, values)):
+                    cells = _cells(*values)
+            for cell in cells if cells is not None else (None,):
+                if cell not in grid:
+                    grid[cell] = array("I")
+                grid[cell].append(index)
+        grid["count"] = count
+    x, y = point.x(), point.y()
+    cells = _cells(x - tolerance, y - tolerance, x + tolerance, y + tolerance)
+    if cells is None:
+        indices = reversed(range(count))
+    else:
+        nearby = set(grid.get(None, ()))
+        for cell in cells:
+            nearby.update(grid.get(cell, ()))
+        indices = sorted(nearby, reverse=True)
+    for index in indices:
+        yield index, pdfium.PdfObject(raw.FPDFPage_GetObject(page, index), page=page, pdf=page.pdf)
+
+
+def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None, candidates=None, grid=None):
     if len(prefix) >= 32:
         return None
     best = None
-    for index, obj in reversed(list(enumerate(page.get_objects(max_depth=1, form=form)))):
+    for index, obj in _nearby(page, form, point, tolerance, grid):
         left, bottom, right, top = parent.bounds(obj.get_bounds())
         if not (left - tolerance <= point.x() <= right + tolerance
                 and bottom - tolerance <= point.y() <= top + tolerance):
@@ -515,8 +559,42 @@ def prepare_selection(source, index):
     return _group_selections(source, index, stat.st_mtime_ns, stat.st_size)
 
 
-def _between_characters(page, obj, x, y):
-    """Only allow empty intervals between glyph boxes of the same PDF text."""
+def _clear_text_pixel(page, obj, x, y):
+    """Prove local transparency in a bounded bitmap of the actual text object."""
+    if obj.level or raw.FPDFTextObj_GetTextRenderMode(obj) != 0:
+        return False
+    left, bottom, right, top = obj.get_bounds()
+    scale = 32
+    width, height = (right - left) * scale, (top - bottom) * scale
+    if not (0 < width <= 8192 and 0 < height <= 8192 and width * height <= 2000000):
+        return False
+    handle = raw.FPDFTextObj_GetRenderedBitmap(page.pdf, page, obj, scale)
+    if not handle:
+        return False
+    try:
+        cols = raw.FPDFBitmap_GetWidth(handle)
+        rows = raw.FPDFBitmap_GetHeight(handle)
+        stride = raw.FPDFBitmap_GetStride(handle)
+        buffer = raw.FPDFBitmap_GetBuffer(handle)
+        if (not buffer or raw.FPDFBitmap_GetFormat(handle) != raw.FPDFBitmap_BGRA
+                or abs(cols - width) > 2 or abs(rows - height) > 2 or stride < cols * 4):
+            return False
+        u = floor(x * scale) - floor(left * scale)
+        v = ceil(top * scale) - ceil(y * scale)
+        if not (0 <= u < cols and 0 <= v < rows):
+            return False
+        pixels = (c_ubyte * (stride * rows)).from_address(buffer)
+        # Reject empty rasters and guard against rounding at glyph edges.
+        return any(memoryview(pixels).cast("B")[3::4]) and not any(
+            pixels[j * stride + i * 4 + 3]
+            for j in range(max(0, v - 3), min(rows, v + 4))
+            for i in range(max(0, u - 3), min(cols, u + 4)))
+    finally:
+        raw.FPDFBitmap_Destroy(handle)
+
+
+def _text_clearance(page, obj, x, y):
+    """True for gaps, False for glyph cores, None for edges needing a raster check."""
     text = page.get_textpage()
     try:
         box = []
@@ -524,14 +602,18 @@ def _between_characters(page, obj, x, y):
         for n in range(text.count_chars()):
             if cast(raw.FPDFText_GetTextObject(text, n), c_void_p).value == handle:
                 box.append(text.get_charbox(n))
-        if any(a - 0.03 <= x <= c + 0.03 and b - 0.03 <= y <= d + 0.03 for a, b, c, d in box):
+        # Keep the central half of every glyph selectable, including counters.
+        if not box or any(abs(2*x-a-c) <= (c-a)/2 and abs(2*y-b-d) <= (d-b)/2
+                          for a, b, c, d in box):
             return False
+        if any(a - 0.03 <= x <= c + 0.03 and b - 0.03 <= y <= d + 0.03 for a, b, c, d in box):
+            return None
         return (
             any(c < x and b - 0.03 <= y <= d + 0.03 for a, b, c, d in box)
             and any(a > x and b - 0.03 <= y <= d + 0.03 for a, b, c, d in box)
             or any(d < y and a - 0.03 <= x <= c + 0.03 for a, b, c, d in box)
             and any(b > y and a - 0.03 <= x <= c + 0.03 for a, b, c, d in box)
-        )
+        ) or None
     finally:
         text.close()
 
@@ -548,8 +630,9 @@ def _axis_hit(hit, candidates, objects):
     return hit
 
 
-def pick_element(source, index, position, tolerance):
-    source = Path(source)
+@lru_cache(maxsize=1)
+def _pick_source(source, index, modified, size, changed):
+    """Reuse tagged content only for the current page and file generation."""
     layers = {}
     tagged_source = source
     with pikepdf.open(source) as structure:
@@ -564,6 +647,14 @@ def pick_element(source, index, position, tolerance):
             buffer = BytesIO()
             structure.save(buffer)
             tagged_source = buffer.getvalue()
+    return tagged_source, layers, dimensions, {}
+
+
+def pick_element(source, index, position, tolerance):
+    source = Path(source)
+    stat = source.stat()
+    tagged_source, layers, dimensions, grid = _pick_source(
+        source.resolve(), index, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
     with _pdfium_lock, pdfium.PdfDocument(tagged_source) as document:
         page = document[index]
         try:
@@ -578,8 +669,9 @@ def pick_element(source, index, position, tolerance):
                 if left <= x.value <= right and bottom <= y.value <= top:
                     return selection, None
             candidates = []
+            pixel_only = False
             hit = _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers,
-                       candidates=candidates)
+                       candidates=candidates, grid=grid)
             # Inspect the live text object before closing the page. Group
             # preparation must stay outside the non-reentrant PDFium lock.
             if hit is not None and len(candidates) > 1:
@@ -588,15 +680,21 @@ def pick_element(source, index, position, tolerance):
                         # A background fill is a fallback, not a second stroke.
                         # A glyph gap may expose only one direct centreline.
                         candidates = [(part, text) for part, text in candidates if not part[0]]
-                        if (len(candidates) != 2 or sum(text is not None for _, text in candidates) != 1
-                                or not _between_characters(page, obj, x.value, y.value)):
+                        if len(candidates) != 2 or sum(text is not None for _, text in candidates) != 1:
                             candidates.clear()
+                        else:
+                            gap = _text_clearance(page, obj, x.value, y.value)
+                            pixel_only = gap is None
+                            if gap is False or (pixel_only and not _clear_text_pixel(page, obj, x.value, y.value)):
+                                candidates.clear()
                         break
         finally:
             page.close()
     if hit is None:
         return None
     lines, objects, patterns, hatches, inverse, dimensions, paths = prepare_selection(source, index)
+    if pixel_only and isinstance(objects.get(hit[3]), (NativeDimensionSelection, AxisSelection)):
+        candidates.clear()
     if len(candidates) > 1:
         hit = _axis_hit(hit, candidates, objects)
     _, _, _, path, layer, stroke_limit = hit
