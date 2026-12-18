@@ -170,3 +170,77 @@ def test_spatial_cache_invalidated_after_replacement(tmp_path):
     assert _pick_source.cache_info().hits > count
     drawing(tmp_path, gap=True)
     assert not isinstance(first(33, 50), AxisSelection)
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_direct_axis_label_defers_full_normalization(tmp_path, rotate):
+    from plancheck.gui import picking
+
+    select = drawing(tmp_path, rotate=rotate)
+    label = select(20, 50)
+    state = picking._selection_page(tmp_path / "train.pdf", 0)
+    assert isinstance(label, AxisSelection)
+    assert state.pending is not None
+    assert select(33, 50) == label
+    assert state.pending is None
+    assert select(20, 50) == label
+
+
+@pytest.mark.parametrize("name", ["2", "cm", "1.5", "23m"])
+def test_possible_dimension_labels_require_full_context(name):
+    from types import SimpleNamespace
+    from plancheck.gui.picking import _early_labels
+
+    texts = {(1,): SimpleNamespace(text=name), (2,): SimpleNamespace(text="K")}
+    assert not _early_labels([((1,), (2,))], texts, {(2,)})
+
+
+def test_same_size_replacement_invalidates_groups(tmp_path):
+    from plancheck.gui.picking import _selection_page
+
+    path = tmp_path / "train.pdf"
+    drawing(tmp_path)
+    stamp = path.stat()
+    original = _selection_page(path, 0)
+    drawing(tmp_path, label="J")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert _selection_page(path, 0) is not original
+
+
+def test_two_label_fragments_match_full_selection(tmp_path):
+    select = drawing(tmp_path, overlay="BT /F 6 Tf 18 48 Td (X) Tj ET")
+    assert select(20, 50) == select(33, 50)
+
+
+def test_overlapping_foreign_text_keeps_priority(tmp_path):
+    select = drawing(tmp_path, overlay="BT /F 6 Tf 18 48 Td (X-long-foreign-text) Tj ET")
+    assert not isinstance(select(20, 50), AxisSelection)
+
+
+@pytest.mark.parametrize("scale,width", [(0.92, 0.35), (1.0, 0.5), (1.04, 0.6)])
+def test_interior_fill_does_not_extend_train(tmp_path, scale, width):
+    drawing(tmp_path, overlay="63 49.7 m 63.3 50 l 63 50.3 l 62.7 50 l h f")
+    path = tmp_path / "train.pdf"
+    with pikepdf.open(path) as pdf:
+        page = pdf.pages[0]
+        data = page.Contents.read_bytes().replace(b".5 w", f"{width} w".encode(), 1)
+        page.Contents = pdf.make_stream(f"{scale} 0 0 {scale} 5 1 cm ".encode() + data)
+        pdf.save(tmp_path / "variant.pdf")
+    result, _ = pick_element(tmp_path / "variant.pdf", 0, ((33*scale+5)/200, 1-(50*scale+1)/100), .4)
+    assert isinstance(result, AxisSelection)
+    assert (17,) not in result.object_paths
+
+
+def test_touching_named_trains_remain_independent(tmp_path):
+    drawing(tmp_path)
+    with pikepdf.open(tmp_path / "train.pdf") as pdf:
+        page = pdf.pages[0]
+        page.MediaBox = [0, 0, 340, 120]
+        data = page.Contents.read_bytes()
+        page.Contents = pdf.make_stream(data + b" q -0.98 -0.2 0.2 -0.98 318.68 132.2 cm " + data + b" Q")
+        pdf.save(tmp_path / "touch.pdf")
+    path = tmp_path / "touch.pdf"
+    first, _ = pick_element(path, 0, (33/340, 1-50/120), .4)
+    second, _ = pick_element(path, 0, (296.34/340, 1-76.6/120), .4)
+    assert isinstance(first, AxisSelection) and isinstance(second, AxisSelection)
+    assert set(first.object_paths).isdisjoint(second.object_paths)

@@ -9,6 +9,7 @@ from io import BytesIO
 from itertools import chain
 from math import ceil, floor, hypot, isfinite
 from pathlib import Path
+from threading import Lock
 
 import pikepdf
 import pypdfium2 as pdfium
@@ -440,10 +441,48 @@ def _native_dimension_selection(item, texts, sheet, paths):
     return ObjectGroupSelection(item.object_paths)
 
 
+def _early_labels(groups, texts, frame):
+    """Only train labels that cannot be legacy dimension numbers or units."""
+    labels = {}
+    for members in groups:
+        for ref in members:
+            if ref in texts and ref not in frame:
+                # Legacy dimension_groups only admits m and c as letters.
+                # Geometric dimension ink does not override train labels.
+                if any(c.isalpha() and c not in "mc" for c in texts[ref].text):
+                    labels[ref] = AxisSelection(members)
+    return labels
+
+
+class _SelectionPage:
+    """Defer normalization for direct, uncontested named axis labels."""
+
+    def __init__(self, page):
+        self.lock = Lock()
+        sheet = _sheet_transform(page)
+        texts = {e.object_path: e for e in page.elements if isinstance(e, TextElement)}
+        paths = {e.object_path: e for e in page.elements if isinstance(e, PathElement)}
+        groups = tuple(trains(paths, texts, sheet))
+        frame = tuple(detect_frame(page) or ())
+        self.labels = _early_labels(groups, texts, {e.object_path for e in frame})
+        self.pending = (page, sheet, texts, paths, groups, frame)
+        self.result = None
+
+    def complete(self):
+        with self.lock:
+            if self.pending is not None:
+                self.result = _complete_selection(*self.pending)
+                self.pending = None
+            return self.result
+
+
 @lru_cache(maxsize=4)
-def _group_selections(source, index, modified, size):
+def _group_selections(source, index, modified, size, changed):
     page, = analyze_pdf(source, page_index=index).pages
-    sheet = _sheet_transform(page)
+    return _SelectionPage(page)
+
+
+def _complete_selection(page, sheet, texts, paths, groups, frame):
     sheet_to_pdf = sheet.inverse()
     primitives, _ = normalize_page(page, frozenset({"line", "curve", "dimension", "hatch", "text"}), .1,
                                    geometric_dimensions=True, preserve_hatch_segments=True)
@@ -454,9 +493,6 @@ def _group_selections(source, index, modified, size):
         and sum(segment.kind != "move" for segment in element.segments) > 1
     }
     lines, objects, dimensions = {}, {}, {}
-    texts = {element.object_path: element for element in page.elements if isinstance(element, TextElement)}
-    paths = {element.object_path: element for element in page.elements if isinstance(element, PathElement)}
-    frame = detect_frame(page)
     if frame:
         refs = tuple(element.object_path for element in frame)
         selection = FrameSelection(refs)
@@ -517,7 +553,7 @@ def _group_selections(source, index, modified, size):
     for ref, members in axes.items():
         objects.setdefault(ref, AxisSelection(members))
     # This classifier is preview-only. Comparison and export use axis_groups.
-    for members in trains(paths, texts, sheet):
+    for members in groups:
         selection = AxisSelection(members)
         for ref in members:
             if not isinstance(objects.get(ref), (FrameSelection, NativeDimensionSelection)):
@@ -553,10 +589,14 @@ def _group_selections(source, index, modified, size):
     return lines, objects, PatternIndex(page, sheet), hatches, sheet_to_pdf, dimensions, paths
 
 
-def prepare_selection(source, index):
+def _selection_page(source, index):
     source = Path(source)
     stat = source.stat()
-    return _group_selections(source, index, stat.st_mtime_ns, stat.st_size)
+    return _group_selections(source.resolve(), index, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
+
+
+def prepare_selection(source, index):
+    return _selection_page(source, index).complete()
 
 
 def _clear_text_pixel(page, obj, x, y):
@@ -692,7 +732,10 @@ def pick_element(source, index, position, tolerance):
             page.close()
     if hit is None:
         return None
-    lines, objects, patterns, hatches, inverse, dimensions, paths = prepare_selection(source, index)
+    state = _selection_page(source, index)
+    if len(candidates) <= 1 and hit[3] in state.labels:
+        return state.labels[hit[3]], hit[4]
+    lines, objects, patterns, hatches, inverse, dimensions, paths = state.complete()
     if pixel_only and isinstance(objects.get(hit[3]), (NativeDimensionSelection, AxisSelection)):
         candidates.clear()
     if len(candidates) > 1:
