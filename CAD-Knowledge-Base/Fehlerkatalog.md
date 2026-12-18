@@ -74,3 +74,14 @@ Die folgenden synthetischen Nachweise ergänzen das historische Register. Das [T
 | Wiederholte Suche | Die Vorschau erzeugte für jeden Klick erneut alle obersten PDF-Objekte | Index wiederverwenden, nach Dateiwechsel neu aufbauen | test_spatial_cache_invalidated_after_replacement |
 
 Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle stehen in [test_axis_trains.py](../tests/test_axis_trains.py).
+
+### Nachträgliche Aufbereitung und Auswahlkonflikte (4.2)
+
+| Reproduktion | Erwartung und beobachtetes Verhalten | Gegenprobe und Beleg |
+|---|---|---|
+| Direkter Klick auf den Buchstaben eines Achskopfs | Der ganze Zug ist schon vor der vollständigen Normalisierung bekannt. Zuvor wartete jeder Klick auf diese Arbeit. | Drehung und Folgeauswahl liefern dieselbe Gruppe. Zahlen, Einheiten und Rahmen bleiben im vollständigen Ablauf. Synthetische Tests in test_axis_trains.py. |
+| Zwei kurze Textteile im Kopf oder lange Fremdschrift darüber | Gemeinsame Kopfbestandteile dürfen zum Zug gehören. Ein fremder Text bleibt separat. | Beide Varianten als synthetisches PDF geprüft. |
+| Ersatz einer Datei bei wiederhergestellter Änderungszeit | Veraltete Gruppen dürfen bei geänderter Statuszeit nicht weiterleben. | Test mit Ersatzdatei und zurückgesetzter Änderungszeit. |
+| Gleiche Namen an berührenden Achsen | Einzelne Referenz fordert Zusammenführung, gleichartige Gegenfälle fordern Trennung. | Originale geprüft. Kontaktregel verworfen, Referenzabweichung offen. |
+| Innere Marke auf fremdem Achsende | Gewünschte Doppelzuordnung bleibt offen. | Originalgeometrie mit deckungsgleichem Fremdobjekt. |
+| Schrift im Achsverlauf | Erwarteter Durchgriff konkurriert mit direkter Schriftwahl oder geschütztem Kern. | Rasterprüfung in drei Auflösungen und direkte Klicks. Prioritätsänderung verworfen. |

@@ -37,3 +37,20 @@ Die Prüfung der Zeichenlücke bleibt der erste Weg. Für genau einen direkten S
 Das zuletzt aufbereitete Dokument wird nach aufgelöstem Pfad, Seite, Änderungszeit, Dateigröße und Statusänderungszeit wiederverwendet. Der Suchindex speichert pro Zelle numerische Objektindizes. Objekte mit mehr als 32 Zellen oder unbekannter Box bleiben für jede Anfrage Kandidaten. Die genaue Boxprüfung und die umgekehrte Zeichenreihenfolge bleiben erhalten. Nur die oberste Ebene ist indiziert. Verschachtelte Formen durchlaufen weiterhin die ursprüngliche Suche mit der jeweiligen Matrix. Keine PDFium-Objektzeiger überleben das Schließen der Seite im Index. Die Dateiprüfung verwendet Metadaten, keinen Inhalts-Hash.
 
 Die Erstmessung umfasst die Erstellung des Index und die normale Vorbereitung. Folgeklicks auf derselben Seite sind getrennt zu messen. Die reine Kandidatensuche ist weder die gesamte Auswahl noch die erste sichtbare Markierung. Messprotokolle der Originale bleiben privat.
+
+## Direkte Beschriftungen und vollständige Aufbereitung (4.2)
+
+Die Vorschau bildet aus der Analyse einer Dateigeneration zunächst Rahmen und Achsenzüge. Bei einem direkten Treffer auf die Beschriftung eines erkannten Zugs kann sie vor der vollständigen Normalisierung antworten. Dafür darf keine weitere zu prüfende Alternative vorliegen. Die Beschriftung muss mindestens einen Buchstaben außerhalb der von der klassischen Maßsuche akzeptierten Buchstaben m und c enthalten. Rahmen bleiben ausgeschlossen. Bei einer Änderung der Maßgrammatik muss dieser Ausschluss erneut geprüft werden. Der zweite geometrische Maßdetektor belegt Maßtinte, hat aber im vollständigen Ablauf keinen Vorrang vor Zugbeschriftungen.
+
+Die vollständige Vorbereitung nutzt dieselben Züge. Sie bleibt für Linien, numerische Köpfe und sonstige Objektklassen erhalten. Die Oberfläche kann sie bereits vor dem ersten Klick anfordern. Die Abkürzung wirkt vor allem bei einem direkten Aufruf vor dieser Vorbereitung. Der erste andere Treffer kann die aufgeschobene Arbeit auslösen. Deshalb getrennt messen, wie lange der Erstklick, ein anderer Klick und die gesamte Folge dauern. Keine Aussage über die gesamte Oberfläche aus dem isolierten Treffer ableiten.
+
+Der Cache-Schlüssel umfasst aufgelösten Pfad, Seite, Dateigröße sowie Änderungs- und Statuszeit. Die Statuszeit ist plattformabhängig und kein Inhaltsnachweis. Ein Schloss schützt die Fertigstellung je Seiteneintrag. Nach erfolgreicher Berechnung wird dessen ausstehender Datensatz freigegeben. Keine offenen PDFium-Objekte in diesem Cache halten.
+
+### Grenzen der Zuordnung
+
+* Eine Marke im Inneren eines Achskörpers kann gleichzeitig das exakte Ende einer zweiten Achse sein. Deckungsgleiche Fremdtinte beweist keine gemeinsame Zugehörigkeit.
+* Kontakt zweier Körpersegmente mit gleicher Beschriftung reicht auch bei exakt identischen Punkten nicht aus. In der geprüften Stichprobe verlangten 30 von 31 gleichnamigen Kontaktpaaren eine Trennung. Eine Ecke kann sowohl einen Knick als auch zwei unabhängige Züge darstellen.
+* Ein transparenter Punkt im zentralen Teil einer Ziffer kann über transparente Pixel den Außenrand erreichen. Der Kernschutz ist eine Bedienentscheidung. Er ist kein topologischer Nachweis eines geschlossenen Innenraums. Eine Flutfüllung löst die Frage der Auswahlabsicht nicht.
+* Sichtbare Schrift und mehrere konkurrierende Texte behalten ihre bisherige Priorität. Als mögliche spätere Bedienoption könnte eine explizite Kandidatenauswahl zwischen Vordergrund und darunterliegender Achse angeboten werden. Dafür liegt noch keine Bedienentscheidung vor.
+
+Belegt durch direkte PDF-Prüfungen und [synthetische Auswahltests](../tests/test_axis_trains.py). Die Aussagen beschreiben die Vorschau. Vergleich und Export besitzen eigene Regeln. Historische Zuordnungen bleiben Prüfziele und liefern keine Laufzeitmerkmale.
