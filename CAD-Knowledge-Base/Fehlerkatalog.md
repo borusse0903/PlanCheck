@@ -85,3 +85,14 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 | Gleiche Namen an berührenden Achsen | Einzelne Referenz fordert Zusammenführung, gleichartige Gegenfälle fordern Trennung. | Originale geprüft. Kontaktregel verworfen, Referenzabweichung offen. |
 | Innere Marke auf fremdem Achsende | Gewünschte Doppelzuordnung bleibt offen. | Originalgeometrie mit deckungsgleichem Fremdobjekt. |
 | Schrift im Achsverlauf | Erwarteter Durchgriff konkurriert mit direkter Schriftwahl oder geschütztem Kern. | Rasterprüfung in drei Auflösungen und direkte Klicks. Prioritätsänderung verworfen. |
+
+### Maßketten – Referenzentwurf
+
+| Fall | Soll und aktueller Befund | Gegenprobe und Beleg |
+|---|---|---|
+| Geneigte, fragmentierte Maßlinie | Äußere Abschnitte sollen zum Mittelteil gehören. Bei einem Teil der geprüften Reihen fehlen Randstücke. | Parallele Gesamtlinie separat wählen. Originalmessung, Eigentum kleiner Überstände noch offen. |
+| Dicht gestaffelte Reihen | Jede Reihe soll unabhängig auswählbar sein. Einzelne Linien bleiben Linienauswahl. | Nachbarreihe sowie freie Beschriftung prüfen. Originalmessung und historische Sichtstellen. |
+| Gezeichnete Maßzahlen | Zugehörige Striche auswählen und die Lesart separat prüfen. Auch vollständige Träger sind kein Beleg für richtige Zahlenerkennung. | Kurze Intervalle mit versetzten Zahlen. Abschnittsprüfung und kalibrierte Lesart getrennt protokollieren. |
+| Freie Zahlen im selben Suchfenster | Naher numerischer Text kann ein Raumstempel sein. Das geometrische Fenster liefert auch Fremdtexte. | Unabhängige Sichtprüfung erforderlich. Keine pauschale Zuordnung nach Abstand. |
+
+[Messverfahren und Grenzen](Massketten.md)
