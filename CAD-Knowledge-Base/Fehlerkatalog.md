@@ -96,3 +96,11 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 | Freie Zahlen im selben Suchfenster | Naher numerischer Text kann ein Raumstempel sein. Das geometrische Fenster liefert auch Fremdtexte. | Unabhängige Sichtprüfung erforderlich. Keine pauschale Zuordnung nach Abstand. |
 
 [Messverfahren und Grenzen](Massketten.md)
+
+### Abschnittsprüfung im Offline-Katalog
+
+| Reproduktion | Erwartung und beobachtetes Risiko | Gegenprobe und Beleg |
+|---|---|---|
+| Drei Projektionen mit jeweils knapp unter der Toleranz liegendem Abstand | Eine transitive Zusammenfassung würde verschiedene Stationen verbinden. Der maximale Clusterdurchmesser bleibt begrenzt. | Äußere Punkte jenseits der Toleranz, synthetisch in test_no_bridge. |
+| Zwei Texte im selben Intervall | Nähe allein kann eine fremde Nummer oder Hochzahl zuordnen. Mehrdeutigkeit offen lassen. | Einzelner zentrierter Dezimaltext und verschobener Text in test_collision_displacement_and_outside. Überlagerung im Original belegt. |
+| Auffälliger Wert in einer sonst konsistenten Reihe | Der geprüfte Wert darf den eigenen Faktor nicht bestimmen. | Prüfabschnitt wechseln und gleich lange Stützen prüfen, synthetisch in test_independent_scale. |
