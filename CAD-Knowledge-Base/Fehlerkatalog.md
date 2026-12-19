@@ -113,3 +113,12 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 | Durchgehende Linie ohne strukturierte Werte | Volle Länge ist möglich, obwohl alle Messwerte fehlen. | Trägerdeckung und Lesung separat prüfen. Originalbefund. |
 | Fehlender Geometrienachweis | Eine unvollständig erfasste Auswahl konnte wie ein erfolgreicher Ausschluss wirken. | Fehlende Evidenz offen halten, beobachtete Überdeckung melden. test_countercheck. |
 | Genauigkeit der Anzeige | Eine feste absolute Schwelle markiert auch plausible Rundungen. | Gleiche Zahl mit anderer Stellenzahl prüfen. test_preserve_last_place. |
+
+### Reihenfolge und Referenzkonsolidierung
+
+| Reproduktion | Erwartung | Befund und Kontrolle |
+|---|---|---|
+| Ziel frisch, dann nach einem benachbarten Schraffurtreffer anklicken | Gleiche Kandidaten für denselben Punkt bei identischer Ansicht | Abweichende Gruppe. Isoliertes Zurücksetzen des Schraffurindex stellt das erste Ergebnis wieder her. Originalfolge privat, synthetische Kontrolle test_order_exposure. |
+| Textobjekt statt Maßlinie getroffen | Die Trennung der Träger braucht einen geeigneten Kontrollpunkt | Eine leere Segmentliste kann reinen Text bedeuten. Versetzte Gegenprobe und Nachweis der Eigentümer nötig. test_probe. |
+| Zwei Träger in einer Flucht | Zusammengehörigkeit vor dem Ausschluss prüfen | Getrennte Quellobjekte können Abschnitte einer Reihe sein. Das Überschreiten einer Deckungsschwelle allein beweist keine Fehlverbindung. |
+| Messung während eines Pakets unterbrochen | Abgeschlossene Ergebnisse bleiben verfügbar | Einzeltransaktion pro Position, Toleranz und Revision. test_interrupted_run. |
