@@ -104,3 +104,12 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 | Drei Projektionen mit jeweils knapp unter der Toleranz liegendem Abstand | Eine transitive Zusammenfassung würde verschiedene Stationen verbinden. Der maximale Clusterdurchmesser bleibt begrenzt. | Äußere Punkte jenseits der Toleranz, synthetisch in test_no_bridge. |
 | Zwei Texte im selben Intervall | Nähe allein kann eine fremde Nummer oder Hochzahl zuordnen. Mehrdeutigkeit offen lassen. | Einzelner zentrierter Dezimaltext und verschobener Text in test_collision_displacement_and_outside. Überlagerung im Original belegt. |
 | Auffälliger Wert in einer sonst konsistenten Reihe | Der geprüfte Wert darf den eigenen Faktor nicht bestimmen. | Prüfabschnitt wechseln und gleich lange Stützen prüfen, synthetisch in test_independent_scale. |
+
+### Auswahlkonflikte und Prüfgrenzen
+
+| Fall | Soll und beobachtetes Verhalten | Kontrolle |
+|---|---|---|
+| Markenklick auf Rastermaß | Der Träger liefert eine Maßgruppe, die Marken liefern eine Achse. Bei Mehrdeutigkeit Eigentümer getrennt erhalten. | Arme einzeln anklicken. Originalbefund und synthetischer Test test_ties_do_not_depend_on_paint_order. |
+| Durchgehende Linie ohne strukturierte Werte | Volle Länge ist möglich, obwohl alle Messwerte fehlen. | Trägerdeckung und Lesung separat prüfen. Originalbefund. |
+| Fehlender Geometrienachweis | Eine unvollständig erfasste Auswahl konnte wie ein erfolgreicher Ausschluss wirken. | Fehlende Evidenz offen halten, beobachtete Überdeckung melden. test_countercheck. |
+| Genauigkeit der Anzeige | Eine feste absolute Schwelle markiert auch plausible Rundungen. | Gleiche Zahl mit anderer Stellenzahl prüfen. test_preserve_last_place. |

@@ -38,3 +38,28 @@ Bei einer bestätigten Reihe können zwei kurze Überstände außerhalb des erst
 [Offline-Werkzeug](../tools/dimension_audit/stations.py) prüft eindimensionale Projektionen. Eingaben in Papiermillimetern, Stationscluster mit begrenztem Durchmesser, Monotonieprüfung, Mitte innerhalb von 15 Prozent der Abschnittslänge. Eine einzelne positive Dezimalzahl ist ein Lesekandidat. Kollisionen, verschobene Werte, Ganzzahlen, Einheiten und hochgestellte Stellen brauchen eigene Belege. Für Abschnitt i wird der Median der Quotienten aus Lesung und Länge aller übrigen lesbaren Abschnitte verwendet. Mindestens drei Stützwerte, Längenspanne über ein Prozent und relative Abweichung aller Quotienten vom Median höchstens 0,5 Prozent sind erforderlich. Keine Mehrheitsbereinigung von Ausreißern. Weder Einheit noch absoluter Maßstab folgen aus dieser internen Konsistenz. Die Wiederverwendung einer Quelle an mehreren Stellen muss vor der Freigabe ausgeschlossen werden.
 
 Vor der Produktionsarbeit müssen insbesondere die Eigentümer durchlaufender Helfer, überlagerte Texte, lokale Maßstäbe und offene Gegenproben entschieden sein. Messungen mit wiederverwendeter Dokumentseite und zwischengespeicherten Abständen sind durch direkte Aufrufe stichprobenartig abzugleichen. Fehlende Segmentaufzeichnung bei einem Auswahltyp darf keine erfolgreiche Ausschlussprüfung begründen.
+
+## Referenzentwurf 0.3.0 und Auswahlkonflikte
+
+[Offline-Regeln](../tools/dimension_audit/evidence.py) und [synthetische Tests](../tools/dimension_audit/test_evidence.py) sind vom Produkt getrennt. Das Nachmessen der Linien schließt jetzt auch Linienauswahlen, Achspfade und Muster ein. Bei Texten, Kurven und fehlenden Pfaden bleibt der geometrische Nachweis begrenzt. Ein größerer Anteil gedeckter Träger kann allein aus erweiterter Auswertung folgen.
+
+| Sichtbarer Treffer | Erwartung im Referenzmodell | Gegenprobe |
+|---|---|---|
+| Träger, Innenstück oder eindeutig zugeordnete Beschriftung | Gesamte eigene Reihe, einschließlich bestätigter Hochzahl | Parallelreihe, Gesamtmaß und Raumtext bleiben getrennt |
+| Schrägmarke, Pfeil oder Stationspunkt | Bei eindeutigem Eigentümer dessen Reihe | Am Kreuzungspunkt beide Treffer und getrennte Klicks auf die Arme prüfen |
+| Durchlaufender Helfer | Nur nach Beleg für gemeinsame Nutzung mehrere Eigentümer erlauben | Kein transitiver Zusammenschluss von Reihen |
+| Achsstrich oder Kopf | Eigene bestätigte Achse | Maßgruppe auch bei gleicher PDF-Quelle nicht hinzunehmen |
+| Gleichwertige sichtbare Treffer | Kandidaten getrennt anbieten, explizite Wahl | Zeichenreihenfolge und vorherige Auswahl dürfen keinen eindeutigen Eigentümer vortäuschen |
+| Verdeckter oder unklarer Treffer | Offen lassen | Rasterfarbe allein beweist weder Sichtbarkeit eines bestimmten Objekts noch dessen Zugehörigkeit |
+
+Die Referenz trennt Quellenpfad, Teilsegment, sichtbare Kontur und fachliche Eigentümer. Zuerst sichtbare Kandidaten mit geometrischem Abstand messen. Bei konkurrierenden Treffern innerhalb einer begründeten Toleranz alle tragfähigen Kandidaten erhalten. Für tatsächlich geteilte Elemente ist eine sichtbare Liste nachvollziehbarer als verdecktes Weiterschalten. Keine globale Vorrangregel für Achsen oder Maße. Die Abstandsgrenzen sind Eingaben des Prüfmodells und noch keine kalibrierten Produktparameter.
+
+Ein kurzes rückwärts verlaufendes Endstück innerhalb eines längeren Originalstrichs kann eine zusätzliche falsche Station erzeugen. Das ursprüngliche Intervall separat kontrollieren. Die Anzeigepräzision ergibt sich aus der tatsächlichen Zeichenfolge einschließlich nachgestellter Nullen. Bei Rundung zum nächsten Wert ist höchstens eine halbe Einheit der letzten angezeigten Stelle kompatibel. Dies ist eine Plausibilitätsgrenze, kein Nachweis einer Rundungsregel oder korrekten Bemaßung. Ein verbleibender Widerspruch verlangt unabhängige Kalibrierung. Niemals den Maßstab an einen auffälligen Einzelwert anpassen.
+
+### Entwurf für die nächste Entwicklungsphase
+
+1. Unveränderliche Quellpfade mit Transformation und Clip sichern. Pro Blatt sichtbare Striche und getrennte Textkonturen räumlich indizieren.
+2. Kollineare Fragmente nach Richtung, Abstand, Stil und Stationsfolge gruppieren. Überstände, Lücken und Gesamtmaße separat prüfen. Eigentümer von Marken und Helfern als Beziehungen speichern.
+3. Rohtext und Konturschrift unabhängig von der Länge lesen. Grundlinie, Orientierung und Hochstellen dokumentieren. Lokale Maßstäbe und Einheiten separat belegen.
+4. Alle Treffer am Klickpunkt erheben und die obige Matrix mit unabhängigen Gegenproben bewerten. Analyse pro Dokumentstand wiederverwenden. Bei Blatt- oder Dokumentwechsel Zwischenspeicher auf Gültigkeit prüfen.
+5. Vor Freigabe stabile Pflichtklicks und Ausschlüsse einfrieren. Keine neue verbotene Verbindung, kein Verlust bestehender Achsvolltreffer oder erfolgreicher Gegenproben. Laufzeiten getrennt nach Erstaufruf, Wiederholung und Wechsel auswerten. Bis zur unabhängigen Vollständigkeitsprüfung keine globale Maßkettenquote festlegen.
