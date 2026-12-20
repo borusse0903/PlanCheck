@@ -133,3 +133,13 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 | P-Pumpe | Navigation während Vorarbeit möglich | Lange Pumpintervalle während Hintergrundaufträgen | isolation.py vergleicht Thread und Prozess bei gleicher Bildprüfung. Mechanismus nicht abschließend zugeordnet |
 
 [Messgrundlage und Abnahme](Performance.md)
+
+## P.2 · Ergänzungen
+
+| Fall | Soll und beobachteter Fehler | Gegenprobe und Stand |
+|---|---|---|
+| P-Identität | Sichtbarkeit trotz mehrfacher Ebenennamen erhalten. Neuspeichern kann Referenzen ändern. | Temporäres Referenzarray und Prüfung der Zielmenge. Rotation, CropBox, UserUnit, zwei Seiten und Farbmodi in test_performance_workers.py. |
+| P-Cache | Fehlende oder beschädigte Variante darf nicht als gültige Datei wieder erscheinen. | Dateigeneration prüfen und Variante neu aufbauen. Manipulierte temporäre Arbeitskopie im automatisierten Test. |
+| P-Neustart | Beim Zurücksetzen dürfen keine wartenden Layerzustände stehenbleiben. | Neue Vergleichssitzung während einer Aktualisierung, danach erneut öffnen. Ausfall eines Workers und Folgestart getrennt geprüft. |
+| P-RSS | Ein Test mit manueller Ereignisschleife zeigte stark wachsenden Speicher. | Gegenprobe mit Qt DeferredDelete. Der Effekt ging stark zurück. Höherer Gesamtspeicher der Prozesse bleibt offen. |
+| P-Kalt | Trotz schneller Wiederholung bleibt die erste Rahmenvorbereitung aufwendig. | Frische Prozesse gegen erneute Variante messen. Offene Abnahmegrenze, siehe Performance.md. |
