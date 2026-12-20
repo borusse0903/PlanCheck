@@ -1685,7 +1685,7 @@ def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_pa
     original = before.read_bytes(), after.read_bytes()
     for index, path in enumerate((before, after)):
         window.set_file(index, path)
-    wait(app, lambda: all(view.canvas.image is not None for view in window.previews))
+    wait(app, lambda: all(window.plans) and all(view.canvas.image is not None for view in window.previews))
     assert [label.text() for label in window.layers.body.findChildren(QLabel)] == [
         "Wände", "Ohne Ebenenzuordnung",
     ]
@@ -1785,7 +1785,7 @@ def test_layer_master_eye_tracks_and_toggles_both_plans(app, window):
     before, after = (PAIR / f"form-instanz-{revision}.pdf" for revision in ("alt", "neu"))
     for index, source in enumerate((before, after)):
         window.set_file(index, source)
-    wait(app, lambda: all(view.canvas.image is not None for view in window.previews))
+    wait(app, lambda: all(window.plans) and all(view.canvas.image is not None for view in window.previews))
 
     def assert_icon(symbol):
         size = button.iconSize()

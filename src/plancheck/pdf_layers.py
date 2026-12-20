@@ -53,11 +53,11 @@ def read_layers(pdf, *, include_unassigned=False):
     return layers
 
 
-def _marked_instructions(owner, resources):
+def _marked_instructions(owner, resources, *, operators=""):
     properties = resources.get("/Properties", {})
     active = 0
     stack = []
-    for item in pikepdf.parse_content_stream(owner):
+    for item in pikepdf.parse_content_stream(owner, operators=operators):
         op = str(item.operator)
         layer = None
         if op in ("BDC", "BMC"):
@@ -80,11 +80,13 @@ def _marked_instructions(owner, resources):
 
 
 def _has_unassigned_content(pdf):
+    # Keep marked-content nesting, inline images and every paint kind.
+    operators = " ".join(sorted(_PAINT | _TEXT | {"BDC", "BMC", "EMC", "Do", "sh", "BI", "ID", "EI"}))
     visited = set()
 
     def visit(owner, resources):
         objects = resources.get("/XObject", {})
-        for item, op, _, assigned in _marked_instructions(owner, resources):
+        for item, op, _, assigned in _marked_instructions(owner, resources, operators=operators):
             if assigned:
                 continue
             if op in _PAINT or op in _TEXT or op in ("INLINE IMAGE", "sh"):

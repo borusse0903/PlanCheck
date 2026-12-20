@@ -108,7 +108,7 @@ def test_latest_layer_state_and_cache_recovery(tmp_path):
 
     try:
         win.set_file(0, f)
-        wait(lambda: c.sizes and c.is_sharp())
+        wait(lambda: win.plans[0] and c.sizes and c.is_sharp())
         layer = win.plans[0].layers[0]
 
         def switch(on):

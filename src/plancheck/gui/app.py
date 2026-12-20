@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .backend import LayerSelection, build_result, render_overview, save_result
+from .backend import LayerSelection, build_result, page_sizes, render_overview, save_result
 from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..extract import UNRESOLVED_LAYER_VISIBILITY
 from .frame_base import generation
@@ -551,6 +551,26 @@ class Window(QMainWindow):
         self._set_status("PDF wird gelesen …")
         self.settings.setValue("files/directory", str(path.parent))
 
+        # Navigation can use the original while the worker inspects OCGs.
+        # Keep CAD and layer controls gated on the validated PlanInfo.
+        early = None
+
+        def dimensions():
+            stamp = generation(path)
+            return stamp, page_sizes(path)
+
+        def display(result, error):
+            nonlocal early
+            if (error is None and not self.closing and revision == self.path_revisions[index]
+                    and self.paths[index] == path and self.plans[index] is None
+                    and self.prefs.plan_mode == "original" and not self.highlighted_layers):
+                early, sizes = result
+                self.previews[index].canvas.set_document(path, sizes)
+                self._set_status("Ebenen werden gelesen …")
+
+        if self.prefs.plan_mode == "original" and not self.highlighted_layers:
+            self.jobs.start(dimensions, display, priority=2)
+
         def inspect():
             stamp = generation(path)
             return stamp, self.documents.worker.call("inspect", path, expected=stamp)
@@ -567,7 +587,11 @@ class Window(QMainWindow):
                 self.generations[index], info = result
                 self.plans[index] = info
                 canvas = self.previews[index].canvas
-                canvas.set_document(path, info.sizes, grayscale=self.prefs.plan_mode != "original")
+                if (early != self.generations[index] or canvas.sizes != info.sizes
+                        or self.prefs.plan_mode != "original"):
+                    canvas.set_document(path, info.sizes, grayscale=self.prefs.plan_mode != "original")
+                else:
+                    self.plan_preload_timer.start()
                 if self.prefs.plan_mode != "original" or any(
                     layer.filter_key in self.highlighted_layers for layer in info.layers
                 ):
@@ -618,6 +642,7 @@ class Window(QMainWindow):
 
     def _update_layer_rows(self):
         self._update_layer_master_eye()
+        self.layer_eyes = []
         self.layers.clear()
         if not any(self.plans):
             row = self.layers.add()
@@ -657,8 +682,9 @@ class Window(QMainWindow):
             )
             eye.setObjectName(f"layerEye_{number}")
             eye.clicked.connect(
-                lambda checked=False, items=members, show=not visible: self._set_layer_previews(items, show)
+                lambda checked=False, items=members: self._set_layer_previews(items, not self._visible(items))
             )
+            self.layer_eyes.append((members, eye, picked, selected))
             row.addWidget(eye)
             if picked:
                 picked_row = row.parentWidget().objectName()
@@ -754,7 +780,7 @@ class Window(QMainWindow):
         if self.closing or self.comparing or self.pending_layers or self.stack.currentIndex():
             return
         visible = [(index, preview.canvas) for index, preview in enumerate(self.previews)
-                   if preview.isVisible() and self.paths[index] is not None]
+                   if preview.isVisible() and self.plans[index] is not None]
         if any(canvas.image is None or canvas.rendering or not canvas.is_sharp()
                for _, canvas in visible):
             self.plan_preload_timer.start()
@@ -788,7 +814,7 @@ class Window(QMainWindow):
 
     def _pick_plan_element(self, index, point, tolerance):
         self.pick_revision += 1
-        if index in self.pending_layers:
+        if index in self.pending_layers or (self.plans[index] is None and self.highlighted_layers):
             return
         revision = self.pick_revision
         path_revision = self.path_revisions[index]
@@ -907,9 +933,23 @@ class Window(QMainWindow):
             if overrides != self.layer_visibility[index]:
                 self.layer_visibility[index] = overrides
                 changed.append(index)
-        self._update_layer_rows()
+        self._refresh_eyes()
         for index in changed:
             self._refresh_layer_preview(index)
+
+    def _refresh_eyes(self):
+        self._update_layer_master_eye()
+        for group, eye, picked, selected in self.layer_eyes:
+            values = [self.layer_visibility[i].get(layer.key, layer.visible) for i, layer in group]
+            state = "eye" if all(values) else "eye-mixed" if any(values) else "eye-off"
+            eye.setIcon(theme.icon("eye-mixed" if picked else state,
+                                   HIGHLIGHT_RED if selected or picked else theme.INK, 22))
+            action = "ausblenden" if all(values) else "einblenden"
+            eye.setToolTip(f"{group[0][1].name} in der Vorschau {action}")
+            eye.setAccessibleName(eye.toolTip())
+
+    def _visible(self, members):
+        return all(self.layer_visibility[i].get(layer.key, layer.visible) for i, layer in members)
 
     def _set_layer_previews(self, members, visible):
         changed = set()
@@ -922,7 +962,7 @@ class Window(QMainWindow):
             else:
                 state[layer.key] = visible
             changed.add(index)
-        self._update_layer_rows()
+        self._refresh_eyes()
         for index in sorted(changed):
             self._refresh_layer_preview(index)
 
