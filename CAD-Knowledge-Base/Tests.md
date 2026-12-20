@@ -198,3 +198,7 @@ Zahl in Klammern = bestandene Varianten einschließlich Parametrisierung. Die ve
 - [test_annotated_pair](../tests/test_qa.py#L17) (8)
 - [test_dense_duplicates_share_candidate_search](../tests/test_qa.py#L30) (1)
 - [test_clipping_gap_is_detected_even_with_identical_endpoints](../tests/test_qa.py#L55) (1)
+
+## Ergänzung P.2.1
+
+Der Stand ab14a19 wurde mit 355 Tests einschließlich tools/performance/test_probe.py sowie 70 separaten Referenz- und Auditprüfungen unter Linux geprüft. Die oben stehenden historischen Zahlen bleiben erhalten. [Prozess- und Rahmentests](../tests/test_performance_workers.py) prüfen insbesondere das Navigieren während verzögerter Metadaten, den Erhalt der Vergrößerung, Vektorrahmen in vier Drehungen, scheinbare Strichbefehle in Kommentaren und Zeichenketten, Inlinebilder und den Rückfall bei mehrteiligen Seiteninhalten. [Messverfahren und Grenzen](Performance.md).

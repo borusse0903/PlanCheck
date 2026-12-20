@@ -153,3 +153,7 @@ Blatt ein und Strg+, öffnet die Einstellungen.
   Aufnahmen wurden mit dem Qt-Offscreen-Plattformplugin erstellt.
 - Für die Planinhalte gelten weiterhin die Grenzen der Analyse und des
   PDF-Exports aus der [Projekt-README](../../README.md).
+
+### Gestaffeltes Öffnen
+
+Bei Originalfarben ohne Hervorhebung lässt sich ein Blatt bereits bewegen und vergrößern, während PlanCheck die Ebenenzuordnung prüft. Sobald die Prüfung abgeschlossen ist, erscheinen die Bedienelemente für die Ebenen. Die erste Änderung kann bei komplexen Zeichnungen länger dauern, weil die Vorschau den Planrahmen auch beim Ausblenden schützen muss. Ein Dokumentwechsel verwirft veraltete Vorschauaufträge.

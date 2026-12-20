@@ -143,3 +143,12 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 | P-Neustart | Beim Zurücksetzen dürfen keine wartenden Layerzustände stehenbleiben. | Neue Vergleichssitzung während einer Aktualisierung, danach erneut öffnen. Ausfall eines Workers und Folgestart getrennt geprüft. |
 | P-RSS | Ein Test mit manueller Ereignisschleife zeigte stark wachsenden Speicher. | Gegenprobe mit Qt DeferredDelete. Der Effekt ging stark zurück. Höherer Gesamtspeicher der Prozesse bleibt offen. |
 | P-Kalt | Trotz schneller Wiederholung bleibt die erste Rahmenvorbereitung aufwendig. | Frische Prozesse gegen erneute Variante messen. Offene Abnahmegrenze, siehe Performance.md. |
+
+## P.2.1 · Öffnen und erster Ebenenwechsel
+
+| Fall | Reproduktion und Befund | Soll und Gegenprobe |
+|---|---|---|
+| Frühe Auswahl | Nach erstem Bild vor fertiger Layerliste klicken. Der erste gestaffelte Entwurf verwarf den Klick. | Auswahl auf dem Original zulassen, veraltete Treffer verwerfen. Frühe Klicktests und verzögerte Inspektion. |
+| Zeilenaufbau | Einzelnes Auge wiederholt schalten. P.2 erzeugte die komplette Liste neu. | Aktuellen Gruppenzustand auswerten, nur betroffene Augen ändern. Masterauge, gemischte Zustände und Rückkehr prüfen. |
+| Strichadressen | Ein isoliertes S im Kommentar oder in einer Zeichenkette erzeugt einen falschen Bytekandidaten. | Keine direkte Ersetzung bei Abweichung zur Operatorliste. Mehrseitige Rückfallprobe, Inlinebild und vier Drehungen. |
+| Geteilte Inhalte | Pfad und Strichoperation auf zwei Teilströme verteilen. Einzelstrompfad greift nicht. | qpdf zusammenführen lassen. Bei mehrdeutiger Folgeseite bleiben beide Originalarrays erhalten. |
