@@ -2,6 +2,7 @@
 
 from functools import partial
 from math import sqrt
+from threading import Event
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath
@@ -9,7 +10,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLay
 
 from . import theme
 from .backend import PREVIEW_PIXEL_BUDGET, TileSession, render_overview, render_tiles
-from .preview_tiles import TILE_BLEED, TileCache, TileGrid, level_for_scale
+from .preview_tiles import TILE_BLEED, TILE_EDGE, TileCache, TileGrid, level_for_scale
 
 
 class Canvas(QWidget):
@@ -28,9 +29,13 @@ class Canvas(QWidget):
         self.index = 0
         self.zoom = 1.0
         self.center = QPointF(.5, .5)
+        self.motion = QPointF()
         self.hand = False
         self.drag = None
         self.tile_cache = TileCache()
+        self.cancel_prefetch = Event()
+        self.page_idle = QTimer(self, interval=30000, singleShot=True)
+        self.page_idle.timeout.connect(self.release_page)
         self.session = TileSession()
         self.document_revision = 0
         self.page_revision = 0
@@ -47,6 +52,7 @@ class Canvas(QWidget):
 
     def set_document(self, path, sizes=(), preserve=False, *, grayscale=False, overview=None):
         self.release_page()
+        self.motion = QPointF()
         self.path = path
         self.selected = None
         self.setToolTip("")
@@ -64,6 +70,7 @@ class Canvas(QWidget):
         self.changed.emit()
 
     def release_page(self):
+        self.page_idle.stop()
         previous, self.session = self.session, TileSession()
         previous.retired = True
         if previous.document is not None:
@@ -83,6 +90,7 @@ class Canvas(QWidget):
 
     def invalidate(self, *, immediate=False):
         self.prefetch_timer.stop()
+        self.cancel_prefetch.set()
         # Coalesce a burst without indefinitely postponing visible tiles.
         if immediate or not self.timer.isActive():
             self.timer.start(0 if immediate else 16)
@@ -242,7 +250,7 @@ class Canvas(QWidget):
         needs_overview = overview not in self.tile_cache
         if needs_overview:
             key_list = [overview]
-            render = partial(render_overview, self.path, self.index, page, **options)
+            render = partial(render_overview, self.path, self.index, page, session=self.session, **options)
             priority = 1
         else:
             geometry = self._tile_view(self._rect())
@@ -259,8 +267,17 @@ class Canvas(QWidget):
                     self.prefetch_timer.start()
                     return
                 neighbors = [(state, grid.level, x, y) for x, y in grid.coordinates(view, margin=1)]
-                bordered = [key for key in neighbors if key not in visible][:2]
-                key_list = [key for key in bordered if key not in self.tile_cache]
+                # Prefer the leading edge, keeping the existing two-tile limit.
+                outside = [key for key in neighbors if key not in visible and key not in self.tile_cache]
+                dx, dy = self.motion.x() * grid.width, self.motion.y() * grid.height
+                if dx or dy:
+                    def trailing(key):
+                        x = (key[2] + .5) * TILE_EDGE - grid.width * (view[0] + view[2]) / 2
+                        y = (key[3] + .5) * TILE_EDGE - grid.height * (view[1] + view[3]) / 2
+                        return x * dx + y * dy <= 0
+
+                    outside.sort(key=trailing)
+                key_list = outside[:2]
                 priority = -1
             if not key_list:
                 return
@@ -276,13 +293,21 @@ class Canvas(QWidget):
                 boxes.pop()
             render = partial(render_tiles, self.path, self.index, page, boxes, grid.scale, session=self.session, **options)
 
+        self.page_idle.stop()
         self.rendering = True
+        if priority < 0:
+            cancel = self.cancel_prefetch = Event()
+            background = render
+
+            def render():
+                return () if cancel.is_set() else background()
 
         def ready(images, error):
             self.rendering = False
+            self.page_idle.start()
             current = self._render_state()
             valid = state[0] == current[0] and (state[3] == 0 or state == current)
-            if valid and error is None:
+            if valid and error is None and images:
                 protected = self._protected_keys()
                 for key, image in zip(key_list, (images,) if needs_overview else images):
                     self.tile_cache.put(key, image, protected)
@@ -313,6 +338,7 @@ class Canvas(QWidget):
             self.page_revision += 1
             self.selected = None
             self.setToolTip("")
+        self.motion = center - self.center if zoom == self.zoom and new_index == old else QPointF()
         self.zoom = max(.35, min(16, zoom))
         self.center = QPointF(max(0, min(1, center.x())), max(0, min(1, center.y())))
         self.invalidate(immediate=new_index != old)
@@ -323,7 +349,7 @@ class Canvas(QWidget):
 
     def step_zoom(self, direction, position=None):
         center = QPointF(self.center)
-        target = max(.35, min(16, self.zoom * (1.25 if direction > 0 else .8)))
+        target = max(.35, min(16, self.zoom * 1.25 ** max(-32, min(32, direction))))
         rect = self._rect()
         if position is not None and rect.width() > 0:
             ratio = 1 - self.zoom / target
@@ -349,8 +375,9 @@ class Canvas(QWidget):
         self.setCursor(Qt.CursorShape.OpenHandCursor if active else Qt.CursorShape.ArrowCursor)
 
     def wheelEvent(self, event):
-        if self.sizes and event.angleDelta().y():
-            self.step_zoom(event.angleDelta().y(), event.position())
+        delta = event.angleDelta().y() or event.pixelDelta().y()
+        if self.sizes and delta:
+            self.step_zoom(delta / 120, event.position())
             event.accept()
 
     def mousePressEvent(self, event):

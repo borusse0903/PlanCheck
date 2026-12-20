@@ -317,3 +317,60 @@ def test_filtered_layer_scan_keeps_unassigned_paints(paint):
         assert not _has_unassigned_content(pdf)
         form.write(paint)
         assert _has_unassigned_content(pdf)
+
+
+def test_navigation_reuses_only_unmodified_pages(tmp_path):
+    from plancheck.gui.backend import TileSession, render_region
+    source = tmp_path / "Technik ä.pdf"
+    document(source)
+    sizes = page_sizes(source)
+    session = TileSession()
+    try:
+        for index in (0, 0, 1):
+            size = sizes[index]
+            region = (0., 0., size.width, size.height)
+            cached = render_region(source, index, size, region, 2, session=session)
+            assert cached == render_region(source, index, size, region, 2)
+            assert session.key[1] == index
+            original = session.page
+            render_overview(source, index, size, session=session)
+            assert original is session.page
+        source.write_bytes(source.read_bytes() + b"\n% new generation\n")
+        render_overview(source, index, size, session=session)
+        assert original is not session.page
+        assert session.key[0] == generation(source)
+    finally:
+        session.close()
+    assert session.page is session.document is None
+
+
+def test_fractional_zoom_keeps_anchor_and_timer(tmp_path):
+    from PySide6.QtCore import QPointF
+    from plancheck.gui.preview import Canvas
+    from plancheck.gui.jobs import Jobs
+    app = QApplication.instance() or QApplication([])
+    source = tmp_path / "zoom.pdf"
+    document(source)
+    c = Canvas(Jobs())
+    c.resize(800, 600)
+    c.set_document(source, page_sizes(source))
+    c.timer.stop()
+    point = QPointF(365, 288)
+
+    def anchor():
+        rect = c._rect()
+        return ((point.x()-rect.left())/rect.width(), (point.y()-rect.top())/rect.height())
+
+    initial = anchor()
+    c.step_zoom(.25, point)
+    timer = c.timer.timerId()
+    for _ in range(3):
+        c.step_zoom(.25, point)
+    assert c.timer.timerId() == timer
+    assert c.zoom == pytest.approx(1.25)
+    assert anchor() == pytest.approx(initial)
+    c.step_zoom(-1, point)
+    assert c.zoom == pytest.approx(1)
+    assert anchor() == pytest.approx(initial)
+    c.close()
+    app.processEvents()

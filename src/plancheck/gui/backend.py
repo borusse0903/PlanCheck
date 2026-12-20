@@ -65,17 +65,17 @@ def page_sizes(path, scales=None):
         return tuple(PageSize(*document.get_page_size(index), scale) for index, scale in enumerate(scales))
 
 
-def render_overview(path, index, size, *, grayscale=False, selected=None):
+def render_overview(path, index, size, *, grayscale=False, selected=None, session=None):
     return render_region(path, index, size, (0., 0., size.width, size.height),
-                         min(4., 960 / max(size.width, size.height)), grayscale=grayscale, selected=selected)
+                         min(4., 960 / max(size.width, size.height)), grayscale=grayscale, selected=selected, session=session)
 
 
-def render_region(path, index, size, region, scale, *, grayscale=False, selected=None):
+def render_region(path, index, size, region, scale, *, grayscale=False, selected=None, session=None):
     x, y, width, height = region
     scale = min(scale, sqrt(PREVIEW_PIXEL_BUDGET / (width * height)), 16)
     crop = (x, size.height - y - height, size.width - x - width, y)
     crop = tuple(max(0.0, value) for value in crop)
-    return _render_regions(path, index, (crop,), scale, grayscale, selected)[0]
+    return _render_regions(path, index, (crop,), scale, grayscale, selected, session)[0]
 
 
 def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=None, session=None):
