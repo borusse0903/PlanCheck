@@ -137,6 +137,8 @@ class TileSession:
 
     def _release(self):
         if self.document is not None:
+            if self.page is not None:
+                self.page.close()
             self.document.close()
             self.document = self.page = self.key = None
 
@@ -170,7 +172,7 @@ def _render_regions(path, index, crops, scale, grayscale, selected, session=None
     if session is not None and selected is None:
         with _pdfium_lock:
             if session.retired:
-                return ()
+                raise InterruptedError("Vorschau ersetzt")
             try:
                 page = session.acquire(path, index)
                 if page is not None:

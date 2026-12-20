@@ -1444,9 +1444,12 @@ class Window(QMainWindow):
         self.plan_preload_timer.stop()
         for abort in self.layer_abort:
             abort.set()
-        if not self.closing:
-            for preview in (*self.previews, self.result):
-                preview.canvas.release_page()
+        for preview in (*self.previews, self.result):
+            canvas = preview.canvas
+            canvas.timer.stop()
+            canvas.prefetch_timer.stop()
+            canvas.page_idle.stop()
+            canvas.session.retired = True
         self.documents.close()
         self.analysis.close()
         if self.jobs.busy:
@@ -1458,6 +1461,10 @@ class Window(QMainWindow):
                 self.jobs.drained.connect(self.close)
                 self.jobs.close()
             return
+        # No worker can still be painting. Release native pages before
+        # accepting the last close, even without another event-loop turn.
+        for preview in (*self.previews, self.result):
+            preview.canvas.session.close()
         self.settings.setValue("window/geometry", self.saveGeometry())
         self.settings.sync()
         self.jobs.close()

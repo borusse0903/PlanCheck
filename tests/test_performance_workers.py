@@ -374,3 +374,17 @@ def test_fractional_zoom_keeps_anchor_and_timer(tmp_path):
     assert anchor() == pytest.approx(initial)
     c.close()
     app.processEvents()
+
+
+def test_close_releases_page_before_last_window_exits(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    win = Window(QSettings(str(tmp_path / "exit.ini"), QSettings.IniFormat))
+    source = tmp_path / "exit.pdf"
+    document(source)
+    canvas = win.previews[0].canvas
+    render_overview(source, 0, page_sizes(source)[0], session=canvas.session)
+    assert canvas.session.document is not None
+    win.show()
+    assert win.close()
+    assert canvas.session.page is canvas.session.document is None
+    app.processEvents()

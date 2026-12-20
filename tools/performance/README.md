@@ -67,3 +67,16 @@ python tools/performance/window.py "C:\Testdaten\Blatt A.pdf" --await-preload > 
 ```
 
 Je Durchlauf ein neues Fenster. visible erfasst den ersten verfügbaren Bildpuffer, sharp die scharfe Ansicht, layer_list die abgeschlossene Prüfung, open die gemeinsame Bereitschaft. Das sind keine Monitor- oder Hardwareeingabezeiten. Für Prozessspeicher siehe tree.py. Vergleichsläufe bei gleicher Skalierung und Anzeigegröße durchführen. Zeit bis zur Vorbereitung mitrechnen. Die zweite Variante kann bei großen Plänen mehrere Minuten dauern. Protokolle lokal prüfen und vertraulich behandeln.
+
+### P.3 – Navigation im echten Fenster
+
+Nach Einrichtung der GUI-Umgebung Navigation.cmd starten. Alternativ im Projektstamm
+`python tools/performance/navigation.py` ausführen. Bis zu zwei PDF-Pfade sind optional.
+Zuerst das Blatt einpassen, dann langsam und schnell zoomen, ziehen, zurückkehren,
+Synchronisierung einschalten und dieselbe Bewegung mit zwei Plänen wiederholen.
+Zum Speichern das Fenster normal schließen. Die JSONL-Datei liegt im Benutzerordner.
+Zeiten sind Sekunden seit Start. Wheel und drag stehen für ankommende Eingaben,
+Paint für den Beginn der Qt-Zeichnung. sharp beschreibt die Kachelverfügbarkeit.
+gap meldet Abstände des 16-ms-Timers über 50 ms. Diese Daten messen weder den
+Bildschirmwechsel noch die Grafikkarte. Die Protokollierung kostet selbst Zeit.
+Die Einstellungen sind temporär. Die Diagnose speichert keine Dateinamen oder Bilder.
