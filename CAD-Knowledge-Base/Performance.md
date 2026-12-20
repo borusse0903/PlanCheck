@@ -87,3 +87,21 @@ P.2 analysierte dafür alle Seiten inklusive Text, Bildern und Forminstanzen, er
 PDFium bleibt die Rendering-Grundlage. Eine frei umschaltbare OCG-Konfiguration mit garantierter Rahmenerhaltung steht über die verwendete Schnittstelle nicht bereit. Verbleibende Seiteninstanzen oder Display Lists müssten bei Sichtbarkeitsänderung, Wechsel und Auswahl konsistent invalidiert werden. MuPDF und Poppler sind externe Messreferenzen. Für eine Einbettung wären Lizenzprüfung, zusätzliche Windows-Binärdateien und neue Farb-, Clip- und Geometrietests erforderlich. Es wurde keine weitere Engine integriert.
 
 Die Windows-Diagnose ist in [tools/performance](../tools/performance/README.md) beschrieben. Unicode-Pfade, temporäre Dateien, Prozessabbruch und Neustart lassen sich unter Linux funktional prüfen. Windows-Sperren, eingebettetes Python und native Eingabelatenz bleiben offen. Vor der Weiterarbeit sind die Zeit bis zur ersten Übersicht, Aufbereitung im Dokumentprozess und Zeit bis zur scharfen Ansicht getrennt zu vergleichen. P.3 betrifft die sichtbare Navigation, P.4 die Auswahl, P.5 die verbleibende Layerarbeit, P.6 das Gesamtbudget und P.7 die Plattformabnahme.
+
+### Messentscheidung für ab14a19
+
+Zehn Dokumente, frisches Fenster pro Dokument und Stand, Reihenfolge paarweise gewechselt, Qt offscreen unter Linux. Betriebssystemcache nicht geleert. Automatische CAD-Vorbereitung in dieser Vergleichsreihe abgeschaltet. Keine gleichzeitig laufenden Fachtests. Der Median über die Dokumente ist keine Garantie für einen bestimmten Arbeitsplatz.
+
+| Messgröße | P.2 | P.2.1 |
+|---|---:|---:|
+| Erstes verfügbares Bild, Median | 1,852 s | 0,459 s |
+| Scharfe Ansicht und fertige Layerliste, Median | 1,852 s | 0,833 s |
+| Erster Wechsel, Median | 8,655 s | 3,101 s |
+| Erster Wechsel, Maximum | 111,91 s | 19,69 s |
+| Erneute Variante, Median | 65,4 ms | 12,5 ms |
+| Größte gemessene Prozessbaum-PSS | 2.528 MiB | 984 MiB |
+| Summe der abgetasteten CPU-Zeiten | 327,65 s | 89,29 s |
+
+Acht erste Bilder unter einer Sekunde, vier erste Wechsel unter zwei Sekunden. Der erneute Wechsel lag stets unter 27 ms. Die größte Schleifenlücke stieg bei zwei Dokumenten, das Maximum der ganzen Reihe sank von 119 auf 109 ms. Die synthetische Zustellmessung mit zwei Dokumenten ergab bei 323 Ereignissen rund 26 ms im 95. Perzentil. Sie endet am Qt-Ereignisfilter. Sichtbare Reaktion und reale Hardwareeingaben bleiben separat zu prüfen.
+
+Die 232 RGBA-Paare und 19 Wiederholungsprüfungen zeigten keine Abweichung. Achsen-, Gegen- und Maßproben blieben gegenüber den gesicherten Katalogen unverändert. Der Belastungslauf umfasste 100 Dokumentwechsel und 512 Layeraktionen. Nach dem Zurücksetzen verblieben keine Kindprozesse oder temporären Vorschau-PDFs. Die größten verbleibenden Kosten sind die Prüfung dichter Strichfolgen, die Entfernung unzugeordneter Inhalte und die erste Rasterisierung. Freigabe ausschließlich zur Weiterentwicklung. Keine Produktfreigabe.
