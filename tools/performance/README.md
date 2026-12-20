@@ -1,0 +1,42 @@
+# Performance im lokalen Quellstand messen
+
+Ab Python 3.11 in einer Umgebung mit den GUI-Abhängigkeiten des Projekts. Im Projektstamm einmalig bei Bedarf in einer eigenen Umgebung installieren. Dafür werden Paketquellen benötigt.
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install ".[gui]"
+```
+
+Doppelklick auf Start.cmd öffnet einen PDF-Dialog. Bis zum Ende des Laufs Fenstergröße und Mausposition unverändert lassen. Ergebnisse liegen als diagnose-*.jsonl im Werkzeugordner. Der Messlauf selbst sendet keine Daten. Dateinamen werden im JSON durch die Reihenfolge ersetzt. Hardwareinformationen bleiben lokal. Vor dem Teilen auch die Konsole auf vertrauliche Pfade prüfen.
+
+```powershell
+tools\performance\Start.cmd --runs 3 "D:\Pläne\Beispiel.pdf"
+tools\performance\Start.cmd --runs 3 --analysis "D:\Pläne\Beispiel.pdf"
+```
+
+Für den zweiten Lauf das erste Fenster schließen. Gleiche PDF, Auflösung und Energieeinstellungen wählen. Erster Durchgang im frischen Prozess, weitere Durchgänge im selben Prozess mit erneutem set_document. Der Betriebssystemcache bleibt aktiv. Für Prozesskaltstarts neu starten. Die Analysevariante startet die Auswahlvorbereitung nach der ersten scharfen Ansicht. drain misst ausstehende Arbeiten, preparation_ok deren Erfolg. Das Werkzeug ruft die unveränderte Canvas direkt auf. Es erfasst weder Vergleichsexport noch tatsächliche Monitorbilder. ms bis is_sharp, CPU-Prozesszeit, Paint-Enden relativ zum Start, beobachtete Lücken beim Pumpen von Qt einschließlich 3 ms Schlaf, Cachebytes und gestartete Aufrufe. Bei einer Bildserie zählt das Endziel. P95 ab 20 Beobachtungen. Die Lücken sind keine reinen Hauptthread-Laufzeiten.
+
+Für den kompletten Fensterpfad mit temporären Einstellungen aus dem Projektstamm je PDF separat ausführen. Nach dem Öffnen wechselt das Werkzeug den ersten sichtbaren Eintrag, stellt ihn zurück und schaltet erneut. Ohne OCG kann der Eintrag alle nicht zugeordneten Inhalte betreffen.
+
+```powershell
+.venv\Scripts\python.exe tools\performance\window.py "D:\Pläne\Beispiel.pdf" > fenster.jsonl
+```
+
+Spalten sind Laufnummer, relative Sekunden, Schritt, Dauer und bei Bedienaktionen größte Ereignisschleifenlücke sowie RSS-Spitze in MiB unter Linux. Verschachtelte Zeiten nicht addieren. Die Messhaken gelten nur im Diagnoseprozess. Ein Wartefehler beendet die Messung. Bei einem Fehlerdialog PDF separat prüfen. Windows-Ausführung und GPU-Treiber müssen auf Zielhardware geprüft werden.
+
+## Isolierte Versuche
+
+* frame_base.py PDF ... prüft für eine und bis zu vier sichtbare Gruppen den heutigen Rahmenschutz gegen Abschalten (Negativkontrolle) und Wiederverwendung einer vorbereiteten Kopie. Nur Seite 1, Originalmodus. Die letzten zwei Wahrheitswerte vergleichen gerenderte Bytes der Übersicht und einer Ecke. Der Vergleich der Namen dient als Plausibilitätskontrolle. Doppelte Namen, geänderte Objektnummern und Hilfsgruppen erfordern vor jeder Integration einen eigenen Zuordnungsnachweis.
+* display_list.py PDF ... benötigt separat PyMuPDF 1.26.6 (AGPL oder kommerzielle Lizenz). Ausgabe je Eingabe mit Nummer, Listenaufbau in Sekunden, drei Paaren aus direktem und wiederholtem Zeichnen mit Pixelvergleich sowie Layerproben (Sekunden inklusive Hash, Änderung, Rückkehr). Kein Bestandteil der Anwendung. Für unbekannte oder unzuverlässige PDFs nur in isolierter Umgebung ausführen.
+* Unter Linux über QT_QPA_PLATFORM=offscreen messen. Für den grafischen Vergleich werden die Debian-Pakete okular, mupdf, mupdf-tools, poppler-utils, xvfb, xdotool und dbus benötigt. Anzeige- und Engine-Tests getrennt interpretieren.
+* pytest tools/performance/test_probe.py erzeugt temporär eine synthetische PDF und kontrolliert beide Messmodi. Ergebnisse und Originale außerhalb von Git halten.
+
+engines.py PDF ... zeichnet die erste Seite auf 1600 Pixel längste Kante inklusive PNG. Ausgabe in ms, Reihenfolge PDFium, pdftoppm, mutool. Die beiden CLI-Programme starten pro Bild neu. Für viewers.py ausschließlich einen eigenen leeren Xvfb-Server ohne weitere Fenster verwenden. Der Test sendet Tasten an sichtbare Fenster und vergleicht Bildausschnitte. Beispiel unter Linux mit Pillow und X11-Unterstützung
+
+```sh
+xvfb-run -a dbus-run-session -- python viewers.py --isolated-xvfb example.pdf
+```
+
+Je Zoomschritt erste und letzte beobachtete Änderung in Sekunden sowie Zahl der Änderungen. Nullwerte nicht als Nullsekunden werten. Keine Messung der tatsächlichen Bildfrequenz oder Schärfe.
+
+soak.py PDF ... prüft unter Linux 24 Dokumentwechsel mit je sechs einzeln abgewarteten Zoomschritten. Spalten sind Zyklus ab 0, Sekunden bis Schärfe und für die Zoomfolge, Cachebytes, Prozess-RSS vor und nach set_document(None) in KiB. Ein kurzer Lauf liefert keinen Nachweis dauerhafter Leckfreiheit.
