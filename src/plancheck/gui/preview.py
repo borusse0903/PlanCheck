@@ -34,6 +34,7 @@ class Canvas(QWidget):
         self.drag = None
         self.tile_cache = TileCache()
         self.cancel_prefetch = Event()
+        self.cancel_level = Event()
         self.page_idle = QTimer(self, interval=30000, singleShot=True)
         self.page_idle.timeout.connect(self.release_page)
         self.session = TileSession()
@@ -295,12 +296,32 @@ class Canvas(QWidget):
 
         self.page_idle.stop()
         self.rendering = True
-        if priority < 0:
+        if priority < 0 and self.selected is not None:
             cancel = self.cancel_prefetch = Event()
             background = render
 
             def render():
                 return () if cancel.is_set() else background()
+
+        elif priority <= 0:
+            cancel = Event()
+            if priority < 0:
+                self.cancel_prefetch = cancel
+            else:
+                self.cancel_level = cancel
+            session = self.session
+            background = render
+
+            def render():
+                session.cancel = cancel
+                try:
+                    return () if cancel.is_set() else background()
+                except InterruptedError:
+                    if not (cancel.is_set() or session.retired):
+                        raise
+                    return ()
+                finally:
+                    session.cancel = None
 
         def ready(images, error):
             self.rendering = False
@@ -338,9 +359,16 @@ class Canvas(QWidget):
             self.page_revision += 1
             self.selected = None
             self.setToolTip("")
+        zooming_out = zoom < self.zoom
         self.motion = center - self.center if zoom == self.zoom and new_index == old else QPointF()
         self.zoom = max(.35, min(16, zoom))
         self.center = QPointF(max(0, min(1, center.x())), max(0, min(1, center.y())))
+        # A previous level can affect antialiased edge pixels even under
+        # complete tiles. Only skip it if the overview alone covers the target.
+        if zooming_out and self.rendering and self.image is not None:
+            geometry = self._tile_view(self._rect())
+            if geometry and self._overview_covers(self.image, geometry[0]):
+                self.cancel_level.set()
         self.invalidate(immediate=new_index != old)
         if new_index != old:
             self.page_changed.emit()

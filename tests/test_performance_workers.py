@@ -414,3 +414,59 @@ jobs.start(lambda: (time.sleep(0.15), mark('finished')), lambda *_: None)
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
     subprocess.run([sys.executable, "-c", code, str(marker)], env=env, check=True, timeout=15)
     assert marker.read_text() == "finishedshutdown"
+
+
+def test_cancel_tile_then_render_exact_pixels(tmp_path, monkeypatch):
+    from threading import Event
+    import pypdfium2.raw as raw
+    from plancheck.gui.backend import TileSession, render_tiles
+
+    path = tmp_path / "synthetic.pdf"
+    document(path)
+    size = page_sizes(path)[0]
+    boxes = [(2, 3, 120, 110), (115, 3, 225, 110)]
+    expected = render_tiles(path, 0, size, boxes, 1.5)
+    session = TileSession()
+    session.cancel = Event()
+    try:
+        session.cancel.set()
+        with pytest.raises(InterruptedError):
+            render_tiles(path, 0, size, boxes, 1.5, session=session)
+        session.cancel.clear()
+        start = raw.FPDF_RenderPageBitmap_Start
+
+        def pause(*args):
+            start(*args)
+            session.cancel.set()
+            return raw.FPDF_RENDER_TOBECONTINUED
+
+        with monkeypatch.context() as context:
+            context.setattr(raw, "FPDF_RenderPageBitmap_Start", pause)
+            with pytest.raises(InterruptedError):
+                render_tiles(path, 0, size, boxes, 1.5, session=session)
+        session.cancel.clear()
+        assert render_tiles(path, 0, size, boxes, 1.5, session=session) == expected
+    finally:
+        session.close()
+
+
+def test_cancel_only_on_return_to_complete_overview(tmp_path):
+    from PySide6.QtCore import QPointF
+    from plancheck.gui.jobs import Jobs
+    from plancheck.gui.preview import Canvas
+
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "return.pdf"
+    document(path)
+    sizes = page_sizes(path)
+    canvas = Canvas(Jobs())
+    canvas.resize(800, 580)
+    canvas.set_document(path, sizes, overview=(0, render_overview(path, 0, sizes[0])))
+    canvas.rendering = True
+    for zoom in (3, 6, 3):
+        canvas.set_view(zoom, QPointF(.5, .5))
+        assert not canvas.cancel_level.is_set()
+    canvas.set_view(.5, QPointF(.5, .5))
+    assert canvas.cancel_level.is_set()
+    canvas.rendering = False
+    canvas.close()

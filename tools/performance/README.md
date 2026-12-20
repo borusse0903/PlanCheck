@@ -80,3 +80,22 @@ Paint für den Beginn der Qt-Zeichnung. sharp beschreibt die Kachelverfügbarkei
 gap meldet Abstände des 16-ms-Timers über 50 ms. Diese Daten messen weder den
 Bildschirmwechsel noch die Grafikkarte. Die Protokollierung kostet selbst Zeit.
 Die Einstellungen sind temporär. Die Diagnose speichert keine Dateinamen oder Bilder.
+
+### P.3.1 unter Windows
+
+Im ausgecheckten Projekt mit eingerichteter GUI-Umgebung Navigation.cmd starten.
+Für RSS und Kindprozesszahl optional psutil in derselben Umgebung installieren.
+Die erste Zeile enthält den lokalen Git-Stand, sofern Git verfügbar ist, Systemdaten
+und je Bildschirm Breite, Höhe, Skalierung und nominelle Frequenz. Die Datei
+PlanCheck-Navigation-*.jsonl liegt im Benutzerordner. Zunächst ohne Eingabe warten,
+dann scrollen, schnell zoomen, die Richtung wechseln und den Vorgang nach einer
+Pause wiederholen. Danach ein zweites Dokument synchron bewegen, eine Ebene
+umschalten und das Fenster regulär schließen. Pro Lauf eine neue Datei verwenden.
+
+Zeiten in Sekunden. paint_interval ist der Abstand zweier Paint-Ereignisse derselben
+Ansicht einschließlich etwaiger Bedienpausen. Nur Zeitfenster mit fortlaufender
+Bewegung auswerten. gap bezeichnet einen Timerabstand über 50 ms. sample enthält
+etwa sekündlich kumulierte CPU-Zeit des Hauptprozesses und ausstehende Aufträge.
+Die Diagnosedaten enthalten keine Bilder, Eingabetexte oder Dokumentpfade.
+Die Protokollierung kostet selbst Zeit. Monitorlatenz und physische Bildrate
+lassen sich daraus allein nicht bestimmen.

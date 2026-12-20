@@ -134,6 +134,7 @@ class TileSession:
     def __init__(self):
         self.document = self.page = self.key = None
         self.retired = False
+        self.cancel = None
 
     def _release(self):
         if self.document is not None:
@@ -176,7 +177,7 @@ def _render_regions(path, index, crops, scale, grayscale, selected, session=None
             try:
                 page = session.acquire(path, index)
                 if page is not None:
-                    return tuple(_render_bitmap(page, crop, scale, grayscale, None, None, None)
+                    return tuple(_render_bitmap(page, crop, scale, grayscale, None, None, None, session)
                                  for crop in crops)
             finally:
                 if session.retired:
@@ -246,8 +247,48 @@ def _draw_selected_lines(image, position, line):
     painter.end()
 
 
-def _render_bitmap(page, crop, scale, grayscale, line, quad, selected):
-    bitmap = page.render(scale=scale, crop=crop)
+def _interruptible_bitmap(page, crop, scale, session):
+    """Match unmarked PdfPage.render defaults in pinned pypdfium2 5.15.2."""
+    import pypdfium2.internal as internal
+    import pypdfium2.raw as raw
+
+    def obsolete(_):
+        return session.retired or session.cancel.is_set()
+
+    if obsolete(None):
+        raise InterruptedError
+    w, h = ceil(page.get_width() * scale), ceil(page.get_height() * scale)
+    left, bottom, right, top = (ceil(c * scale) for c in crop)
+    width, height = w - left - right, h - top - bottom
+    if width <= 0 or height <= 0:
+        raise ValueError("Invalid tile dimensions")
+    pause = raw.IFSDK_PAUSE(version=1)
+    internal.set_callback(pause, "NeedToPauseNow", obsolete)
+    bitmap = pypdfium2.PdfBitmap.new_native(width, height, raw.FPDFBitmap_BGR)
+    try:
+        bitmap.fill_rect((255, 255, 255, 255), 0, 0, width, height)
+        status = raw.FPDF_RenderPageBitmap_Start(
+            bitmap, page, -left, -top, w, h, 0, raw.FPDF_ANNOT, pause)
+        try:
+            while status == raw.FPDF_RENDER_TOBECONTINUED:
+                if obsolete(None):
+                    raise InterruptedError
+                status = raw.FPDF_RenderPage_Continue(page, pause)
+            if status != raw.FPDF_RENDER_DONE:
+                raise RuntimeError("PDFium rendering failed")
+        finally:
+            raw.FPDF_RenderPage_Close(page)
+        return bitmap
+    except BaseException:
+        bitmap.close()
+        raise
+
+
+def _render_bitmap(page, crop, scale, grayscale, line, quad, selected, session=None):
+    if session is not None and session.cancel is not None and not page.formenv:
+        bitmap = _interruptible_bitmap(page, crop, scale, session)
+    else:
+        bitmap = page.render(scale=scale, crop=crop)
     try:
         if bitmap.mode == "BGR" and not grayscale and selected is None:
             # Detach before the native buffer is closed.

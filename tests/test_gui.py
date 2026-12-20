@@ -2005,6 +2005,8 @@ def test_pointer_selects_only_clicked_element_and_indicates_layer(app, window, t
     assert window.element_selection[3] == "Wände"
     assert color_at(40, 40) == (230, 0, 0)
     assert color_at(40, 60) == (0, 0, 0)
+    # First paint and picking can finish before the independent layer inspection.
+    wait(app, lambda: window.findChild(QToolButton, "layerEye_1") is not None)
     eye = window.findChild(QToolButton, "layerEye_1")
     assert eye.icon().pixmap(eye.iconSize()).toImage() == theme.icon(
         "eye-mixed", theme.LAYER_MASTER_RED, 22,

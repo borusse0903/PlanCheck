@@ -162,3 +162,10 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 | Dokumentgeneration | Eine offene PdfPage kann nach Wechsel veraltet sein. | Generation inklusive Änderungszeiten und Seite kontrollieren, externe Änderung und Seitenwechsel im Test. |
 | Letztes Fenster | Zwei Messprozesse endeten nach close ohne weitere Qt-Ereignisse mit Signal 11 und offener nativer Seite. | Nach Ende aktiver Aufträge Seite und Dokument vor Annahme des Schließens explizit freigeben. Bei sofortigem Interpreterende lief eine Seitenfreigabe nachweislich noch im Qt-Pool. Deshalb vor Bibliotheksabbau zusätzlich auf die Pools warten. Beide ursprünglichen Fehlerfälle liefen danach ohne Signal durch. |
 | Bildrate | Die erste Messung hatte auf komplexen Zeichnungen zu wenige Bildschirmproben. | Direkte Ausschnittabfrage mit höherer Frequenz und vertauschter Reihenfolge. Keine Umdeutung von Paint-Zählern in Monitorbilder. |
+
+## P.3.1 · Abbruch und Fensterrand
+
+- Reproduktion. Übersicht behalten, Detailcache leeren, dreifach vergrößern und nach 80 ms auf sechsfach wechseln. Ein Abbruch jedes überholten Auftrags änderte in 32 von 50 Fällen den fertigen RGBA-Puffer. Soll ist identische Darstellung.
+- Gegenprobe. Gerundete untere Ecken mischen beim Zeichnen noch Hintergrund und vorherige Zoomstufe ein. In zehn separat aufgenommenen Bildpaaren lagen alle Unterschiede innerhalb der beiden unteren 12 × 12 Pixel. Nach Entfernen älterer Zoomstufen in beiden Vergleichsarmen blieben keine Abweichungen. Die Referenzen bleiben unverändert.
+- Abhilfe. Sichtbare Kacheln nur beim Rückweg zu einer vollständig deckenden Übersicht verwerfen. Vorladen und verworfene Seitensitzungen gesondert behandeln. Keine harte Thread-Unterbrechung.
+- Lasttest der Ebenenanzeige. Ein synthetischer Test griff nach erfolgter Auswahl vor dem Aufbau der Ebenenknöpfe auf einen Knopf zu. Die Ebenenermittlung läuft unabhängig vom ersten Bild. Der Test wartet jetzt vor dem unveränderten Symbolvergleich auf das Steuerelement.
