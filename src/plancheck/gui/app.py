@@ -1,7 +1,9 @@
 """Anwendung und Steuerung der beiden PlanCheck-Ansichten."""
 
+from collections import OrderedDict
 from functools import partial
 from pathlib import Path
+from threading import Event
 import sys
 from tempfile import TemporaryDirectory
 
@@ -15,10 +17,12 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .backend import LayerSelection, build_result, inspect_plan, render_overview, save_result
+from .backend import LayerSelection, build_result, render_overview, save_result
 from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..extract import UNRESOLVED_LAYER_VISIBILITY
-from ..pdf_layers import write_layer_preview
+from .frame_base import generation
+from .process_lane import Lane
+from . import picking
 from .jobs import Jobs
 from .picking import FrameSelection, pick_element, prepare_selection
 from .preview import Preview
@@ -71,6 +75,16 @@ class Window(QMainWindow):
         self.prefs = load_preferences(self.settings)
         self.jobs = Jobs(self)
         self.workspace = TemporaryDirectory(prefix="plancheck-")
+        self.documents = Lane(self.jobs)
+        self.analysis = Lane(self.jobs)
+        self.generations = [None, None]
+        self.pending_layers = set()
+        self.layer_abort = [Event(), Event()]
+        self.layer_hits = 0
+        self.layer_fallbacks = 0
+        self.layer_cache = OrderedDict()
+        self.retired = set()
+        self.jobs.drained.connect(self._collect_previews)
         self.paths = [None, None]
         self.plans = [None, None]
         self.layer_visibility = [{}, {}]
@@ -515,12 +529,13 @@ class Window(QMainWindow):
         self.back()
         self.path_revisions[index] += 1
         revision = self.path_revisions[index]
+        self.layer_preview_revision[index] += 1
+        self._invalidate_document(index)
         self.paths[index], self.plans[index] = path, None
         self.initial_layer_previews[index] = False
         self.selection_preloaded[index] = None
         self.layer_visibility[index].clear()
         self.layer_removed[index].clear()
-        self.layer_preview_revision[index] += 1
         self.fields[index].set_path(path)
         self.previews[index].canvas.set_document(path)
         self._update_layer_rows()
@@ -528,7 +543,11 @@ class Window(QMainWindow):
         self._set_status("PDF wird gelesen …")
         self.settings.setValue("files/directory", str(path.parent))
 
-        def loaded(info, error):
+        def inspect():
+            stamp = generation(path)
+            return stamp, self.documents.worker.call("inspect", path, expected=stamp)
+
+        def loaded(result, error):
             if revision != self.path_revisions[index]:
                 return
             if error is not None:
@@ -537,6 +556,7 @@ class Window(QMainWindow):
                 self.previews[index].canvas.set_document(None)
                 self._error(f"{TITLES[index]} konnte nicht geöffnet werden.", error)
             else:
+                self.generations[index], info = result
                 self.plans[index] = info
                 canvas = self.previews[index].canvas
                 canvas.set_document(path, info.sizes, grayscale=self.prefs.plan_mode != "original")
@@ -554,7 +574,7 @@ class Window(QMainWindow):
             self._update_layer_rows()
             self._update_actions()
 
-        self.jobs.start(partial(inspect_plan, path), loaded, priority=1)
+        self.documents.submit(("open", index), inspect, loaded, priority=2)
 
     def swap(self):
         if self.comparing or self.closing:
@@ -570,11 +590,13 @@ class Window(QMainWindow):
                     self.layer_visibility[index].clear()
                     self.layer_removed[index].clear()
                     self.layer_preview_revision[index] += 1
+                    self._invalidate_document(index)
                     self.fields[index].set_path(None)
                     self.previews[index].canvas.set_document(None)
             self._update_layer_rows()
             self._update_actions()
             return
+        self.generations.reverse()
         self.paths.reverse()
         self.plans.reverse()
         self.layer_visibility.reverse()
@@ -687,8 +709,34 @@ class Window(QMainWindow):
             self.element_selection = None
             self._update_layer_rows()
 
+    def _invalidate_document(self, index):
+        self.layer_abort[index].set()
+        self.pending_layers.discard(index)
+        self.generations[index] = None
+        self.documents.cancel(("open", index), interrupt=True)
+        self.documents.cancel(("layer", index), interrupt=True)
+        self.analysis.cancel(("prepare", index), interrupt=True)
+        self.analysis.cancel(("pick", index), interrupt=True)
+
+    def _collect_previews(self):
+        if self.closing:
+            return
+        live = {preview.canvas.path for preview in self.previews}
+        for path in self.retired - live:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                continue
+            self.retired.discard(path)
+
+    def _selection_work(self, operation, *args):
+        # Keep injected local analysis providers together in the same address space.
+        if prepare_selection is not picking.prepare_selection or pick_element is not picking.pick_element:
+            return (prepare_selection if operation == "prepare" else pick_element)(*args)
+        return self.analysis.worker.call(operation, *args)
+
     def _preload_idle_plans(self):
-        if self.closing or self.comparing or self.stack.currentIndex():
+        if self.closing or self.comparing or self.pending_layers or self.stack.currentIndex():
             return
         visible = [(index, preview.canvas) for index, preview in enumerate(self.previews)
                    if preview.isVisible() and self.paths[index] is not None]
@@ -720,12 +768,16 @@ class Window(QMainWindow):
             if pending is not None:
                 pending()
 
-        self.jobs.start(partial(prepare_selection, *key), ready, priority=-1)
+        self.analysis.submit(("prepare", index), partial(self._selection_work, "prepare", *key),
+                             ready, priority=-1)
 
     def _pick_plan_element(self, index, point, tolerance):
         self.pick_revision += 1
+        if index in self.pending_layers:
+            return
         revision = self.pick_revision
         path_revision = self.path_revisions[index]
+        layer_revision = self.layer_preview_revision[index]
         canvas = self.previews[index].canvas
         source, page = canvas.path, canvas.index
         view_revision = (canvas.document_revision, canvas.page_revision)
@@ -733,6 +785,7 @@ class Window(QMainWindow):
         def current():
             return (not self.closing and revision == self.pick_revision
                     and path_revision == self.path_revisions[index] and not canvas.hand
+                    and layer_revision == self.layer_preview_revision[index]
                     and view_revision == (canvas.document_revision, canvas.page_revision)
                     and (canvas.path, canvas.index) == (source, page))
 
@@ -782,7 +835,9 @@ class Window(QMainWindow):
                         if pending is not None:
                             pending()
 
-                    self.jobs.start(partial(pick_element, source, page, point, tolerance), complete, priority=1)
+                    self.analysis.submit(("pick", index),
+                                         partial(self._selection_work, "pick", source, page, point, tolerance),
+                                         complete, priority=1)
 
             if key in self.selection_preparing:
                 self.selection_preparing[key] = start_pick
@@ -860,6 +915,13 @@ class Window(QMainWindow):
         self.initial_layer_previews[index] = False
         self.layer_preview_revision[index] += 1
         revision = self.layer_preview_revision[index]
+        self.layer_abort[index].set()
+        abort = self.layer_abort[index] = Event()
+        self.documents.cancel(("layer", index))
+        self.analysis.cancel(("prepare", index), interrupt=True)
+        self.analysis.cancel(("pick", index), interrupt=True)
+        self.selection_preloaded[index] = None
+        self.pending_layers.discard(index)
         source, info = self.paths[index], self.plans[index]
         canvas = self.previews[index].canvas
         visibility = dict(self.layer_visibility[index])
@@ -867,26 +929,62 @@ class Window(QMainWindow):
         mode = self.prefs.plan_mode
         grayscale = mode in ("black", "grayscale") and not highlighted
         if not visibility and not highlighted and mode == "original" and all(layer.visible for layer in info.layers):
+            if not self.pending_layers and self.status.text() == "Ebenen werden aktualisiert …":
+                self._set_status()
             if canvas.path != source or canvas.grayscale:
                 canvas.set_document(source, info.sizes, preserve=True)
             if on_ready is not None:
                 on_ready()
             return
+        self.pending_layers.add(index)
+        self._set_status("Ebenen werden aktualisiert …")
         self.layer_preview_sequence += 1
         destination = Path(self.workspace.name) / f"layer-preview-{self.layer_preview_sequence}.pdf"
 
         page_index = canvas.index
         protect_frame = bool(visibility or highlighted) or any(not layer.visible for layer in info.layers)
 
+        stamp = self.generations[index]
+        cache_key = (stamp, source, frozenset(visibility.items()), highlighted, mode, protect_frame)
+        cached = self.layer_cache.get(cache_key)
+
+        def file_stamp(path):
+            try:
+                return generation(path)
+            except OSError:
+                return None
+
         def build_preview():
-            path = write_layer_preview(source, destination, visibility, highlighted, mode, protect_frame=protect_frame)
+            if stamp is not None and generation(source) != stamp:
+                raise RuntimeError("Die Quelldatei wurde geändert. Bitte neu öffnen.")
+            reuse = cached is not None and cached[3] is not None and cached[3] == file_stamp(cached[0])
+            fallbacks = 0
+            if reuse:
+                path, previous_page, image, _ = cached
+                if previous_page == page_index:
+                    return path, image, True, 0
+            else:
+                # Coalesce rapid checkbox input before any PDF rewriting starts.
+                if abort.wait(.055):
+                    raise InterruptedError()
+                fallbacks = self.documents.worker.call(
+                    "preview", source, str(destination), list(visibility.items()),
+                    list(highlighted), mode, protect_frame, expected=stamp)
+                path = destination
+            if abort.is_set():
+                raise InterruptedError()
             image = render_overview(path, page_index, info.sizes[page_index], grayscale=grayscale)
-            return path, image
+            return path, image, reuse, fallbacks
 
         def ready(result, error):
             if revision != self.layer_preview_revision[index]:
+                self.retired.add(destination)
                 return
+            self.pending_layers.discard(index)
+            if not self.pending_layers and self.status.text() == "Ebenen werden aktualisiert …":
+                self._set_status()
             if error is not None:
+                self.retired.add(destination)
                 if highlighted:
                     key = next(iter(self.highlighted_layers))
                     self._toggle_layer_highlight(key)
@@ -896,12 +994,20 @@ class Window(QMainWindow):
                     self._update_layer_rows()
                 self._error("Planvorschau konnte nicht aktualisiert werden.", error)
                 return
-            path, image = result
+            path, image, reused, fallbacks = result
+            self.layer_hits += int(reused)
+            self.layer_fallbacks += fallbacks
+            if cached and cached[0] != path:
+                self.retired.add(cached[0])
+            self.layer_cache[cache_key] = (path, page_index, image, file_stamp(path))
+            self.layer_cache.move_to_end(cache_key)
+            while len(self.layer_cache) > 4:
+                self.retired.add(self.layer_cache.popitem(last=False)[1][0])
             canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale, overview=(page_index, image))
             if on_ready is not None:
                 on_ready()
 
-        self.jobs.start(build_preview, ready, priority=1)
+        self.documents.submit(("layer", index), build_preview, ready)
 
     def _toggle_layer_compare(self, key, checked):
         (self.layer_excluded.discard if checked else self.layer_excluded.add)(key)
@@ -1269,6 +1375,11 @@ class Window(QMainWindow):
         super().resizeEvent(event)
 
     def closeEvent(self, event):
+        self.plan_preload_timer.stop()
+        for abort in self.layer_abort:
+            abort.set()
+        self.documents.close()
+        self.analysis.close()
         if self.jobs.busy:
             event.ignore()
             if not self.closing:

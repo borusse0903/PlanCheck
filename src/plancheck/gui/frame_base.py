@@ -1,0 +1,78 @@
+"""Private, bounded cache of frame-protected PDF bytes for the document worker."""
+from collections import OrderedDict
+from io import BytesIO
+from pathlib import Path
+import logging
+
+import pikepdf
+
+from ..pdf_layers import UNASSIGNED_LAYER, _groups, write_layer_preview
+from ..plan_frame import detach_frames
+
+# Temporary catalogue reference array, removed before a preview can be written.
+_ORIGINS = "/PlanCheckLayerOrigins"
+
+
+def generation(path):
+    path = Path(path).resolve()
+    st = path.stat()
+    return path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _build(path):
+    with pikepdf.open(path) as pdf:
+        if _ORIGINS in pdf.Root:
+            raise ValueError("reserved catalogue entry")
+        groups = _groups(pdf)
+        keys = tuple(g.objgen for g in groups)
+        if (0, 0) in keys or len(set(keys)) != len(keys):
+            raise ValueError("ambiguous OCG references")
+        detach_frames(pdf, path)
+        pdf.Root[_ORIGINS] = pikepdf.Array(groups)
+        data = BytesIO()
+        pdf.save(data)
+        return data.getvalue(), keys
+
+
+class FrameBases:
+    def __init__(self, budget=64 * 1024**2):
+        self.budget = budget
+        self.entries = OrderedDict()
+        self.fallbacks = 0
+
+    def write(self, source, destination, visibility, highlighted, mode, protect):
+        if not protect:
+            return write_layer_preview(source, destination, visibility, highlighted, mode,
+                                       protect_frame=False)
+        key = generation(source)
+        try:
+            if key not in self.entries:
+                value = _build(source)
+                if generation(source) != key:
+                    raise ValueError("file changed")
+                if len(value[0]) > self.budget:
+                    raise ValueError("base exceeds budget")
+                self.entries[key] = value
+                while len(self.entries) > 2 or sum(len(x[0]) for x in self.entries.values()) > self.budget:
+                    self.entries.popitem(last=False)
+            self.entries.move_to_end(key)
+            data, keys = self.entries[key]
+            with pikepdf.open(BytesIO(data)) as pdf:
+                ids = tuple(g.objgen for g in pdf.Root[_ORIGINS])
+                del pdf.Root[_ORIGINS]
+                if (len(set(ids)) != len(keys) or len(ids) != len(keys)
+                        or set(ids) != {g.objgen for g in _groups(pdf)}):
+                    raise ValueError("OCG mapping lost")
+                mapping = dict(zip(keys, ids))
+                mapping[UNASSIGNED_LAYER] = UNASSIGNED_LAYER
+                return write_layer_preview(source, destination,
+                                           {mapping[k]: v for k, v in visibility.items()},
+                                           frozenset(mapping[k] for k in highlighted), mode,
+                                           protect_frame=False, prepared=pdf)
+        except (ValueError, KeyError, TypeError, pikepdf.PdfError) as error:
+            self.entries.pop(key, None)
+            self.fallbacks += 1
+            logging.warning("Rahmenbasis nicht verwendbar (%s), Originalpfad", type(error).__name__)
+            if generation(source) != key:
+                raise RuntimeError("PDF wurde geändert. Bitte neu öffnen.") from error
+            return write_layer_preview(source, destination, visibility, highlighted, mode)

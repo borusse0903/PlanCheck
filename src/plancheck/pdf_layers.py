@@ -1,5 +1,6 @@
 """PDF-Ebenen per OCG-Referenz lesen und auf Arbeitskopien anwenden."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import pikepdf
@@ -111,9 +112,9 @@ def _has_unassigned_content(pdf):
 
 
 def write_layer_preview(source, destination, visibility, highlighted=frozenset(), plan_mode="original",
-                        *, protect_frame=True):
+                        *, protect_frame=True, prepared=None):
     """Set optional-content visibility and highlight on a preview copy."""
-    with pikepdf.open(source) as pdf:
+    with (pikepdf.open(source) if prepared is None else nullcontext(prepared)) as pdf:
         if protect_frame:
             detach_frames(pdf, source)
         if visibility.get(UNASSIGNED_LAYER) is False:
