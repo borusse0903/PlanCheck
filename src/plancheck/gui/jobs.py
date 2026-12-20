@@ -1,6 +1,22 @@
 """Hintergrundarbeit mit Ergebnisübergabe an den Qt-Hauptthread."""
 
+import atexit
+from weakref import WeakSet
+
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal, Slot
+
+
+_pools = WeakSet()
+
+
+def _finish_workers():
+    # Embedded callers can leave Qt before the deferred close event.
+    # Native PDF handles must be idle before PDFium tears down.
+    for pool in list(_pools):
+        try:
+            pool.waitForDone()
+        except RuntimeError:
+            pass  # Qt already destroyed the pool and joined its threads.
 
 
 class _Task(QRunnable):
@@ -26,6 +42,10 @@ class Jobs(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.pool = QThreadPool(self)
+        if not _pools:
+            atexit.unregister(_finish_workers)
+            atexit.register(_finish_workers)
+        _pools.add(self.pool)
         self.pool.setMaxThreadCount(3)
         self._next = 0
         self._callbacks = {}

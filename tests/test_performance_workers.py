@@ -388,3 +388,29 @@ def test_close_releases_page_before_last_window_exits(tmp_path):
     assert win.close()
     assert canvas.session.page is canvas.session.document is None
     app.processEvents()
+
+
+def test_exit_joins_native_jobs_before_library_shutdown(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    marker = tmp_path / "order"
+    code = """
+import atexit, sys, time
+from pathlib import Path
+from PySide6.QtCore import QCoreApplication
+from plancheck.gui.jobs import Jobs
+
+app = QCoreApplication([])
+def mark(value):
+    with Path(sys.argv[1]).open('a') as stream:
+        stream.write(value)
+
+atexit.register(mark, 'shutdown')
+jobs = Jobs()
+jobs.start(lambda: (time.sleep(0.15), mark('finished')), lambda *_: None)
+"""
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+    subprocess.run([sys.executable, "-c", code, str(marker)], env=env, check=True, timeout=15)
+    assert marker.read_text() == "finishedshutdown"

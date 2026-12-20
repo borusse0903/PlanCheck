@@ -202,3 +202,7 @@ Zahl in Klammern = bestandene Varianten einschließlich Parametrisierung. Die ve
 ## Ergänzung P.2.1
 
 Der Stand ab14a19 wurde mit 355 Tests einschließlich tools/performance/test_probe.py sowie 70 separaten Referenz- und Auditprüfungen unter Linux geprüft. Die oben stehenden historischen Zahlen bleiben erhalten. [Prozess- und Rahmentests](../tests/test_performance_workers.py) prüfen insbesondere das Navigieren während verzögerter Metadaten, den Erhalt der Vergrößerung, Vektorrahmen in vier Drehungen, scheinbare Strichbefehle in Kommentaren und Zeichenketten, Inlinebilder und den Rückfall bei mehrteiligen Seiteninhalten. [Messverfahren und Grenzen](Performance.md).
+
+## P.3
+
+359 Programm- und Diagnosetests einschließlich vier neuer Gegenproben in tests/test_performance_workers.py für Seitenwiederverwendung, Zoomanker, Fensterschluss und Reihenfolge beim Interpreterende. Dazu 70 getrennte Auditprüfungen. Nachweise und Grenzen im Abschnitt P.3 von [Performance.md](Performance.md). Die nicht öffentlichen Messungen und Zeichnungen bleiben im vertraulichen Wiederherstellungsarchiv.

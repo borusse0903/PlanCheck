@@ -152,3 +152,13 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 | Zeilenaufbau | Einzelnes Auge wiederholt schalten. P.2 erzeugte die komplette Liste neu. | Aktuellen Gruppenzustand auswerten, nur betroffene Augen ändern. Masterauge, gemischte Zustände und Rückkehr prüfen. |
 | Strichadressen | Ein isoliertes S im Kommentar oder in einer Zeichenkette erzeugt einen falschen Bytekandidaten. | Keine direkte Ersetzung bei Abweichung zur Operatorliste. Mehrseitige Rückfallprobe, Inlinebild und vier Drehungen. |
 | Geteilte Inhalte | Pfad und Strichoperation auf zwei Teilströme verteilen. Einzelstrompfad greift nicht. | qpdf zusammenführen lassen. Bei mehrdeutiger Folgeseite bleiben beide Originalarrays erhalten. |
+
+## P.3 · Interaktive Vorschau
+
+| Fall | Befund | Gegenprobe |
+|---|---|---|
+| Dauerbewegung | Wiederholtes Starten der 40-ms-Frist verschiebt das Nachladen. | Aktiven Timer bei Folgeeingabe erhalten, Zoomanker nach vier Viertelschritten prüfen. |
+| Zwischenstufe | Weglassen der Zwischenebene änderte Pixel an geglätteten Fensterrändern. | Ursprüngliche Zeichenreihenfolge wiederherstellen und fertige RGBA-Puffer vergleichen. |
+| Dokumentgeneration | Eine offene PdfPage kann nach Wechsel veraltet sein. | Generation inklusive Änderungszeiten und Seite kontrollieren, externe Änderung und Seitenwechsel im Test. |
+| Letztes Fenster | Zwei Messprozesse endeten nach close ohne weitere Qt-Ereignisse mit Signal 11 und offener nativer Seite. | Nach Ende aktiver Aufträge Seite und Dokument vor Annahme des Schließens explizit freigeben. Bei sofortigem Interpreterende lief eine Seitenfreigabe nachweislich noch im Qt-Pool. Deshalb vor Bibliotheksabbau zusätzlich auf die Pools warten. Beide ursprünglichen Fehlerfälle liefen danach ohne Signal durch. |
+| Bildrate | Die erste Messung hatte auf komplexen Zeichnungen zu wenige Bildschirmproben. | Direkte Ausschnittabfrage mit höherer Frequenz und vertauschter Reihenfolge. Keine Umdeutung von Paint-Zählern in Monitorbilder. |
