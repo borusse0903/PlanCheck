@@ -138,3 +138,74 @@ def test_latest_layer_state_and_cache_recovery(tmp_path):
         win.close()
         wait(lambda: not win.isVisible())
     assert win.documents.worker.closed and win.analysis.worker.closed
+
+
+def test_replace_pending_document_and_reset(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    win = Window(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    win.show()
+    first, second = tmp_path / "first.pdf", tmp_path / "second.pdf"
+    document(first)
+    document(second)
+
+    def settle():
+        limit = time.monotonic() + 20
+        while win.jobs.busy or win.pending_layers:
+            app.processEvents()
+            time.sleep(.005)
+            assert time.monotonic() < limit
+
+    try:
+        win.set_file(0, first)
+        win.set_file(0, second)
+        settle()
+        assert win.paths[0] == second and win.plans[0]
+        layer = win.plans[0].layers[0]
+        win._set_layer_previews([(0, layer)], False)
+        win._new_comparison()
+        settle()
+        assert not win.pending_layers and not win.layer_cache
+        assert win.previews[0].canvas.path is None
+        win.set_file(0, first)
+        settle()
+        assert win.plans[0] and win.previews[0].canvas.path == first
+    finally:
+        win.close()
+        settle()
+
+
+@pytest.mark.parametrize("mode,highlight", [
+    ("original", True), ("black", False), ("grayscale", False),
+])
+def test_layer_mapping_across_modes(tmp_path, mode, highlight):
+    f = tmp_path / "duplicate.pdf"
+    first, second = document(f)
+    bases = FrameBases()
+    for chosen, marked in ((first, second), (second, first)):
+        state = {chosen.key: False}
+        marks = frozenset([marked.key]) if highlight else frozenset()
+        old = write_layer_preview(f, tmp_path / "old.pdf", state, marks, mode)
+        new = bases.write(f, tmp_path / "new.pdf", state, marks, mode, True)
+        assert raster(old) == raster(new)
+        with pikepdf.open(old) as a, pikepdf.open(new) as b:
+            assert [(l.name, l.visible) for l in read_layers(a)] == [
+                (l.name, l.visible) for l in read_layers(b)
+            ]
+    assert not bases.fallbacks
+
+
+def test_catalogue_collision_uses_fallback(tmp_path):
+    source = tmp_path / "first.pdf"
+    target = tmp_path / "marked.pdf"
+    document(source)
+    with pikepdf.open(source) as pdf:
+        pdf.Root.PlanCheckLayerOrigins = pikepdf.String("keep")
+        pdf.save(target)
+    with pikepdf.open(target) as pdf:
+        layer = read_layers(pdf)[0]
+    cache = FrameBases()
+    result = cache.write(target, tmp_path / "out.pdf", {layer.key: False}, set(),
+                         "original", True)
+    with pikepdf.open(result) as pdf:
+        assert str(pdf.Root.PlanCheckLayerOrigins) == "keep"
+    assert cache.fallbacks == 1

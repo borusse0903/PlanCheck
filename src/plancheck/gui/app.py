@@ -83,6 +83,7 @@ class Window(QMainWindow):
         self.layer_hits = 0
         self.layer_fallbacks = 0
         self.layer_cache = OrderedDict()
+        self.source_overviews = [None, None]
         self.retired = set()
         self.jobs.drained.connect(self._collect_previews)
         self.paths = [None, None]
@@ -327,6 +328,7 @@ class Window(QMainWindow):
         for index, preview in enumerate(self.previews):
             self.path_revisions[index] += 1
             self.layer_preview_revision[index] += 1
+            self._invalidate_document(index)
             self.paths[index] = self.plans[index] = None
             self.initial_layer_previews[index] = False
             self.selection_preloaded[index] = None
@@ -334,6 +336,12 @@ class Window(QMainWindow):
             self.layer_removed[index].clear()
             self.fields[index].set_path(None)
             preview.canvas.set_document(None)
+        self.documents.worker.stop()
+        self.analysis.worker.stop()
+        self.retired.update(entry[0] for entry in self.layer_cache.values())
+        self.layer_cache.clear()
+        if not self.jobs.busy:
+            self._collect_previews()
         self.show_new.setChecked(True)
         self.show_old.setChecked(True)
         self.findChild(QToolButton, "mode_pointer").setChecked(True)
@@ -596,6 +604,7 @@ class Window(QMainWindow):
             self._update_layer_rows()
             self._update_actions()
             return
+        self.source_overviews.reverse()
         self.generations.reverse()
         self.paths.reverse()
         self.plans.reverse()
@@ -712,6 +721,12 @@ class Window(QMainWindow):
     def _invalidate_document(self, index):
         self.layer_abort[index].set()
         self.pending_layers.discard(index)
+        self.source_overviews[index] = None
+        old = self.generations[index]
+        if old is not None and old != self.generations[1-index]:
+            for key in list(self.layer_cache):
+                if key[0] == old:
+                    self.retired.add(self.layer_cache.pop(key)[0])
         self.generations[index] = None
         self.documents.cancel(("open", index), interrupt=True)
         self.documents.cancel(("layer", index), interrupt=True)
@@ -753,7 +768,7 @@ class Window(QMainWindow):
 
     def _prepare_plan_selection(self, index):
         canvas = self.previews[index].canvas
-        if self.closing or self.highlighted_layers or canvas.path is None or not canvas.sizes:
+        if self.closing or self.highlighted_layers or index in self.pending_layers or canvas.path is None or not canvas.sizes:
             return
         key = (canvas.path, canvas.index)
         if key in self.selection_preparing or key == self.selection_preloaded[index]:
@@ -924,6 +939,9 @@ class Window(QMainWindow):
         self.pending_layers.discard(index)
         source, info = self.paths[index], self.plans[index]
         canvas = self.previews[index].canvas
+        stamp = self.generations[index]
+        if canvas.path == source and not canvas.grayscale and canvas.selected is None and canvas.image is not None:
+            self.source_overviews[index] = (stamp, canvas.index, canvas.image)
         visibility = dict(self.layer_visibility[index])
         highlighted = frozenset(layer.key for layer in info.layers if layer.filter_key in self.highlighted_layers)
         mode = self.prefs.plan_mode
@@ -932,7 +950,15 @@ class Window(QMainWindow):
             if not self.pending_layers and self.status.text() == "Ebenen werden aktualisiert …":
                 self._set_status()
             if canvas.path != source or canvas.grayscale:
-                canvas.set_document(source, info.sizes, preserve=True)
+                previous = self.source_overviews[index]
+                overview = None
+                if previous and previous[:2] == (stamp, canvas.index):
+                    try:
+                        if generation(source) == stamp:
+                            overview = previous[1:]
+                    except OSError:
+                        pass
+                canvas.set_document(source, info.sizes, preserve=True, overview=overview)
             if on_ready is not None:
                 on_ready()
             return
@@ -944,7 +970,6 @@ class Window(QMainWindow):
         page_index = canvas.index
         protect_frame = bool(visibility or highlighted) or any(not layer.visible for layer in info.layers)
 
-        stamp = self.generations[index]
         cache_key = (stamp, source, frozenset(visibility.items()), highlighted, mode, protect_frame)
         cached = self.layer_cache.get(cache_key)
 

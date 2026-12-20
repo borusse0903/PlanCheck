@@ -278,11 +278,11 @@ def detach_frames(pdf, source):
 def source_frames(source):
     path = Path(source)
     stat = path.stat()
-    return _source_frames(path, stat.st_mtime_ns, stat.st_size)
+    return _source_frames(path, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_dev, stat.st_ino)
 
 
 @lru_cache(maxsize=8)
-def _source_frames(path, modified, size):
+def _source_frames(path, modified, size, changed, device, inode):
     from .extract import analyze_pdf
 
     document = analyze_pdf(path, include_hidden_layers=True)

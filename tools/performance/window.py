@@ -44,19 +44,24 @@ def hook(m, k):
     setattr(m, k, wrap)
 
 
-import plancheck.plan_frame as pf, plancheck.pdf_layers as pl, plancheck.extract as ex
+def monitor(lane):
+    call = lane.worker.call
 
-hook(pl, "detach_frames")
-hook(pf, "source_frames")
-hook(ex, "analyze_pdf")
-for k in [
-    "inspect_plan",
-    "write_layer_preview",
-    "render_overview",
-    "prepare_selection",
-    "pick_element",
-]:
-    hook(a, k)
+    def timed(operation, *args, **kwargs):
+        start = clock()
+        try:
+            return call(operation, *args, **kwargs)
+        finally:
+            log(operation, round(clock() - start, 3))
+
+    lane.worker.call = timed
+
+
+monitor(w.documents)
+monitor(w.analysis)
+if "--no-preload" in sys.argv:
+    w.plan_preload_timer.timeout.disconnect()
+hook(a, "render_overview")
 for k in ["render_tiles", "render_overview"]:
     hook(v, k)
 
@@ -79,6 +84,8 @@ def test(name, action, done):
 
 
 test("open", lambda: w.set_file(0, f), lambda: c.sizes and c.is_sharp())
+if "--await-preload" in sys.argv and "--no-preload" not in sys.argv:
+    test("prepared", lambda: None, lambda: w.analysis.started > 0 and not w.jobs.busy)
 ls = w.plans[0].layers
 log("layers", len(ls))
 if ls:
@@ -95,5 +102,8 @@ if ls:
             lambda: c.document_revision > rev and c.is_sharp(),
         )
 test("idle", lambda: None, lambda: not w.jobs.busy)
+for name, lane in (("documents", w.documents), ("analysis", w.analysis)):
+    log(name, lane.started, lane.skipped, lane.worker.starts)
+log("layer_cache", w.layer_hits, w.layer_fallbacks)
 log("end")
 w.close()

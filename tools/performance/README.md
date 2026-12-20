@@ -42,3 +42,17 @@ Je Zoomschritt erste und letzte beobachtete Änderung in Sekunden sowie Zahl der
 soak.py PDF ... prüft unter Linux 24 Dokumentwechsel mit je sechs einzeln abgewarteten Zoomschritten. Spalten sind Zyklus ab 0, Sekunden bis Schärfe und für die Zoomfolge, Cachebytes, Prozess-RSS vor und nach set_document(None) in KiB. Ein kurzer Lauf liefert keinen Nachweis dauerhafter Leckfreiheit.
 
 isolation.py PDF thread und isolation.py PDF process jeweils in einem frischen Prozess ausführen. Erfordert echte PDF-Layer. Zwei Aufträge pro Lauf, jeweils mit vollständigem Rahmenschutz. Felder sind Modus, Index, Gesamtdauer und größte Pump-Lücke in Sekunden, Zahl der Lücken über 50 ms sowie SHA-256 des Übersichtsbildes. Eine leere Qt-Ereignisschleife misst die Erreichbarkeit des Steuerprozesses ohne sichtbare Oberfläche.
+
+## P.2 · Fenster einschließlich Kindprozessen
+
+Für die produktive Auftragssteuerung window.py verwenden. Start.cmd bleibt der isolierte P.1-Canvas-Versuch, einschließlich der absichtlich lokalen Kontrollvariante --analysis. Optional psutil in der Messumgebung installieren. Danach im Quellordner ausführen
+
+```powershell
+.venv\Scripts\python.exe -m pip install psutil
+.venv\Scripts\python.exe tools\performance\tree.py "D:\Pläne\Beispiel.pdf" --no-preload > ohne.jsonl
+.venv\Scripts\python.exe tools\performance\tree.py "D:\Pläne\Beispiel.pdf" > mit.jsonl
+```
+
+Der Schalter unterbindet nur im Messprogramm die automatische Auswahlvorbereitung und die verzögerte Erstkorrektur. Die Rahmenanalyse beim Wechsel bleibt aktiv. Für documents und analysis stehen gestartete Aufträge, verdrängte wartende Aufträge und Prozessstarts. layer_cache zählt wiederverwendete Varianten und gemeldete Rückfälle. IPC-Zeiten umfassen ggf. Prozessstart, Transport und Vorarbeit. tree.py ergänzt die Summe der RSS-Stichproben in Bytes (gemeinsame Seiten ggf. mehrfach), kumulierte abgetastete Prozess-CPU-Sekunden und maximale Zahl der Kinder. 50-ms-Abtastung kann kurzlebige Prozesse verfehlen. Eine Messung gilt nur bei Exit 0 und end. Nur isoliert in einer Testumgebung ausführen. Windows und die eingebettete Distribution stehen zur nativen Prüfung aus.
+
+Mit --await-preload vor dem Umschalten das Ende des ersten automatischen Auswahlauftrags abwarten. Die Option ist eine Zeitmessung und kein fachlicher Treffernachweis. Ohne diese Option kann eine kurze Folge vollständig vor dem Vorladen enden.
