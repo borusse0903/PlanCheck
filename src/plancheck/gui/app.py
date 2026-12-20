@@ -1444,6 +1444,9 @@ class Window(QMainWindow):
         self.plan_preload_timer.stop()
         for abort in self.layer_abort:
             abort.set()
+        if not self.closing:
+            for preview in (*self.previews, self.result):
+                preview.canvas.release_page()
         self.documents.close()
         self.analysis.close()
         if self.jobs.busy:

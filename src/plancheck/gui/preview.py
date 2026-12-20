@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from . import theme
-from .backend import PREVIEW_PIXEL_BUDGET, render_overview, render_tiles
+from .backend import PREVIEW_PIXEL_BUDGET, TileSession, render_overview, render_tiles
 from .preview_tiles import TILE_BLEED, TileCache, TileGrid, level_for_scale
 
 
@@ -31,6 +31,7 @@ class Canvas(QWidget):
         self.hand = False
         self.drag = None
         self.tile_cache = TileCache()
+        self.session = TileSession()
         self.document_revision = 0
         self.page_revision = 0
         self.selection_revision = 0
@@ -45,6 +46,7 @@ class Canvas(QWidget):
         self.setAccessibleName("Planvorschau")
 
     def set_document(self, path, sizes=(), preserve=False, *, grayscale=False, overview=None):
+        self.release_page()
         self.path = path
         self.selected = None
         self.setToolTip("")
@@ -61,6 +63,12 @@ class Canvas(QWidget):
         self.invalidate(immediate=True)
         self.changed.emit()
 
+    def release_page(self):
+        previous, self.session = self.session, TileSession()
+        previous.retired = True
+        if previous.document is not None:
+            self.jobs.start(previous.close, lambda *_: None, priority=1)
+
     def select_object(self, object_path):
         self.selected = object_path
         self.selection_revision += 1
@@ -75,7 +83,9 @@ class Canvas(QWidget):
 
     def invalidate(self, *, immediate=False):
         self.prefetch_timer.stop()
-        self.timer.start(0 if immediate else 40)
+        # Coalesce a burst without indefinitely postponing visible tiles.
+        if immediate or not self.timer.isActive():
+            self.timer.start(0 if immediate else 16)
         self.update()
 
     def _render_state(self, *, unmarked=False):
@@ -264,7 +274,7 @@ class Canvas(QWidget):
                     break
                 key_list.pop()
                 boxes.pop()
-            render = partial(render_tiles, self.path, self.index, page, boxes, grid.scale, **options)
+            render = partial(render_tiles, self.path, self.index, page, boxes, grid.scale, session=self.session, **options)
 
         self.rendering = True
 
@@ -299,6 +309,7 @@ class Canvas(QWidget):
         old = self.index
         self.index = new_index
         if new_index != old:
+            self.release_page()
             self.page_revision += 1
             self.selected = None
             self.setToolTip("")

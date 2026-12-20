@@ -78,7 +78,7 @@ def render_region(path, index, size, region, scale, *, grayscale=False, selected
     return _render_regions(path, index, (crop,), scale, grayscale, selected)[0]
 
 
-def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=None):
+def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=None, session=None):
     """Render pixel-aligned boxes from a shared full-page raster grid."""
     width, height = ceil(size.width * scale), ceil(size.height * scale)
     # PDFium rounds crop margins up. Subtract a fraction of a pixel to
@@ -90,9 +90,9 @@ def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=N
     left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
     right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
     if len(boxes) > 1 and (right-left)*(bottom-top) <= PREVIEW_PIXEL_BUDGET:
-        image, = _render_regions(path, index, (crop((left, top, right, bottom)),), scale, grayscale, selected)
+        image, = _render_regions(path, index, (crop((left, top, right, bottom)),), scale, grayscale, selected, session)
         return tuple(image.copy(x0-left, y0-top, x1-x0, y1-y0) for x0,y0,x1,y1 in boxes)
-    return _render_regions(path, index, tuple(map(crop, boxes)), scale, grayscale, selected)
+    return _render_regions(path, index, tuple(map(crop, boxes)), scale, grayscale, selected, session)
 
 
 
@@ -128,7 +128,57 @@ def _highlighted_hatch(path, index, object_paths, modified, size):
     return highlighted
 
 
-def _render_regions(path, index, crops, scale, grayscale, selected):
+class TileSession:
+    """One immutable, unmarked page per active canvas. Access under the PDFium lock."""
+
+    def __init__(self):
+        self.document = self.page = self.key = None
+        self.retired = False
+
+    def _release(self):
+        if self.document is not None:
+            self.document.close()
+            self.document = self.page = self.key = None
+
+    def close(self):
+        with _pdfium_lock:
+            self._release()
+
+    def acquire(self, path, index):
+        from .frame_base import generation
+
+        key = generation(path), index
+        if key != self.key:
+            self._release()
+            if key[0][3] > 32 * 1024**2:
+                return None
+            # The worker owns bytes, never a persistent OS file handle.
+            data = key[0][0].read_bytes()
+            if generation(path) != key[0]:
+                raise RuntimeError("Dokument wurde während des Lesens geändert.")
+            self.document = pypdfium2.PdfDocument(data)
+            try:
+                self.page = self.document[index]
+                self.key = key
+            except Exception:
+                self._release()
+                raise
+        return self.page
+
+
+def _render_regions(path, index, crops, scale, grayscale, selected, session=None):
+    if session is not None and selected is None:
+        with _pdfium_lock:
+            if session.retired:
+                return ()
+            try:
+                page = session.acquire(path, index)
+                if page is not None:
+                    return tuple(_render_bitmap(page, crop, scale, grayscale, None, None, None)
+                                 for crop in crops)
+            finally:
+                if session.retired:
+                    session._release()
     source = path
     if isinstance(selected, NativeHatchSelection):
         info = Path(path).stat()
@@ -197,6 +247,10 @@ def _draw_selected_lines(image, position, line):
 def _render_bitmap(page, crop, scale, grayscale, line, quad, selected):
     bitmap = page.render(scale=scale, crop=crop)
     try:
+        if bitmap.mode == "BGR" and not grayscale and selected is None:
+            # Detach before the native buffer is closed.
+            return QImage(bitmap.buffer, bitmap.width, bitmap.height, bitmap.stride,
+                          QImage.Format.Format_BGR888).copy()
         pixels = bitmap.to_pil()
         if grayscale and (not selected or (line is not None
                                             and not isinstance(line, NativeDimensionInkSelection))):
