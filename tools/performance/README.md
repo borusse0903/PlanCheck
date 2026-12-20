@@ -40,3 +40,5 @@ xvfb-run -a dbus-run-session -- python viewers.py --isolated-xvfb example.pdf
 Je Zoomschritt erste und letzte beobachtete Änderung in Sekunden sowie Zahl der Änderungen. Nullwerte nicht als Nullsekunden werten. Keine Messung der tatsächlichen Bildfrequenz oder Schärfe.
 
 soak.py PDF ... prüft unter Linux 24 Dokumentwechsel mit je sechs einzeln abgewarteten Zoomschritten. Spalten sind Zyklus ab 0, Sekunden bis Schärfe und für die Zoomfolge, Cachebytes, Prozess-RSS vor und nach set_document(None) in KiB. Ein kurzer Lauf liefert keinen Nachweis dauerhafter Leckfreiheit.
+
+isolation.py PDF thread und isolation.py PDF process jeweils in einem frischen Prozess ausführen. Erfordert echte PDF-Layer. Zwei Aufträge pro Lauf, jeweils mit vollständigem Rahmenschutz. Felder sind Modus, Index, Gesamtdauer und größte Pump-Lücke in Sekunden, Zahl der Lücken über 50 ms sowie SHA-256 des Übersichtsbildes. Eine leere Qt-Ereignisschleife misst die Erreichbarkeit des Steuerprozesses ohne sichtbare Oberfläche.

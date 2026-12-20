@@ -122,3 +122,14 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 | Textobjekt statt Maßlinie getroffen | Die Trennung der Träger braucht einen geeigneten Kontrollpunkt | Eine leere Segmentliste kann reinen Text bedeuten. Versetzte Gegenprobe und Nachweis der Eigentümer nötig. test_probe. |
 | Zwei Träger in einer Flucht | Zusammengehörigkeit vor dem Ausschluss prüfen | Getrennte Quellobjekte können Abschnitte einer Reihe sein. Das Überschreiten einer Deckungsschwelle allein beweist keine Fehlverbindung. |
 | Messung während eines Pakets unterbrochen | Abgeschlossene Ergebnisse bleiben verfügbar | Einzeltransaktion pro Position, Toleranz und Revision. test_interrupted_run. |
+
+## P.1 · Reproduzierbare Performancefälle
+
+| Fall | Soll | Ist am Bezugsstand | Gegenprobe und Beleg |
+|---|---|---|---|
+| P-Zoom | Scharfe Ansichten ohne lange Wartezeit | Erste Stufe teilweise erheblich langsamer | probe.py zoom und repeat bei gleicher Ansicht. Gemessen, keine Aussage über Monitor-FPS |
+| P-Rahmen | Rahmen trotz Sichtbarkeitswechsel erhalten | Wiederholte Streamarbeit auch bei gespeichertem Rahmenmodell | frame_base.py prüft Übersicht und Ausschnitt. Weglassen erzeugt Abweichungen. Wiederverwendung experimentell |
+| P-Folge | Nur letzter Layerzustand benötigt Arbeit | Überholte Kopien laufen weiter | Vier schnelle Wechsel, ursprünglicher Zustand wieder sichtbar, mehrere Dateien erzeugt. Laufzeitbefund und Revisionsprüfung |
+| P-Pumpe | Navigation während Vorarbeit möglich | Lange Pumpintervalle während Hintergrundaufträgen | isolation.py vergleicht Thread und Prozess bei gleicher Bildprüfung. Mechanismus nicht abschließend zugeordnet |
+
+[Messgrundlage und Abnahme](Performance.md)
