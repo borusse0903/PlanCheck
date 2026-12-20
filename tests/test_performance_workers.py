@@ -279,3 +279,41 @@ def test_preview_strokes_keep_frame_and_fail_closed(tmp_path, extra, fast):
     write_layer_preview(f, ref, {})
     FrameBases().write(f, actual, {}, set(), "original", True)
     assert raster(ref) == raster(actual)
+
+
+def test_split_stream_frame_verification(tmp_path):
+    from plancheck.plan_frame import preview_frames
+    from plancheck.preview_strokes import rewrite_preview
+    source = tmp_path / "parts.pdf"
+    with pikepdf.new() as pdf:
+        for extra in (b"", b"% S\n"):
+            page = pdf.add_blank_page(page_size=(310, 210))
+            page.Contents = pikepdf.Array([pdf.make_stream(b"10 10 290 190 re "),
+                                          pdf.make_stream(b"S\n" + extra)])
+        pdf.save(source)
+    frames = {i: p.elements for i, p in enumerate(preview_frames(source).pages)}
+    assert all(len(frame) == 1 for frame in frames.values())
+    with pikepdf.open(source) as pdf:
+        assert not rewrite_preview(pdf, frames)
+        assert all(isinstance(p.Contents, pikepdf.Array) for p in pdf.pages)
+        assert rewrite_preview(pdf, {0: frames[0]})
+        assert b"190 re n" in b" ".join(pdf.pages[0].Contents.read_bytes().split())
+
+
+@pytest.mark.parametrize("paint", [
+    b"0 0 20 20 re f*", b"0 0 m 1 1 l s", b"BT (a) Tj ET",
+    b"BT [(b)] TJ ET", b"BT (a) ' ET", b'BT 1 1 (b) " ET',
+    b"BI /W 1 /H 1 /BPC 8 /CS /G ID x EI", b"/Sh sh",
+])
+def test_filtered_layer_scan_keeps_unassigned_paints(paint):
+    from plancheck.pdf_layers import _has_unassigned_content
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page()
+        form = pdf.make_stream(b"/OC /A BDC /Other BMC " + paint + b" EMC EMC")
+        form.Subtype = pikepdf.Name.Form
+        form.BBox = [0, 0, 30, 30]
+        page.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(F=form))
+        page.Contents = pdf.make_stream(b"/F Do")
+        assert not _has_unassigned_content(pdf)
+        form.write(paint)
+        assert _has_unassigned_content(pdf)

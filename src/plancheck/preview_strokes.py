@@ -72,10 +72,16 @@ def rewrite_preview(pdf, frames):
     try:
         for index, frame in frames.items():
             page = pdf.pages[index]
-            if not isinstance(page.Contents, pikepdf.Stream):
-                return False
-            data = bytearray(page.Contents.read_bytes())
-            for offset in _verified_offsets(pdf, index, frame, data):
+            original = page.Contents
+            try:
+                # qpdf handles token boundaries across component streams.
+                if isinstance(original, pikepdf.Array):
+                    page.contents_coalesce()
+                data = bytearray(page.Contents.read_bytes())
+                offsets = _verified_offsets(pdf, index, frame, data)
+            finally:
+                page.Contents = original
+            for offset in offsets:
                 data[offset] = ord("n")
             commands = pikepdf.unparse_content_stream(frame_stream(frame, "original"))
             streams[index] = pdf.make_stream(b"q\n" + data + b"\nQ\n" + commands)

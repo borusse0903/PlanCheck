@@ -642,7 +642,7 @@ class Window(QMainWindow):
 
     def _update_layer_rows(self):
         self._update_layer_master_eye()
-        self.layer_eyes = []
+        self.layer_eyes = {}
         self.layers.clear()
         if not any(self.plans):
             row = self.layers.add()
@@ -684,7 +684,7 @@ class Window(QMainWindow):
             eye.clicked.connect(
                 lambda checked=False, items=members: self._set_layer_previews(items, not self._visible(items))
             )
-            self.layer_eyes.append((members, eye, picked, selected))
+            self.layer_eyes[key] = (members, eye, picked, selected)
             row.addWidget(eye)
             if picked:
                 picked_row = row.parentWidget().objectName()
@@ -780,9 +780,9 @@ class Window(QMainWindow):
         if self.closing or self.comparing or self.pending_layers or self.stack.currentIndex():
             return
         visible = [(index, preview.canvas) for index, preview in enumerate(self.previews)
-                   if preview.isVisible() and self.plans[index] is not None]
-        if any(canvas.image is None or canvas.rendering or not canvas.is_sharp()
-               for _, canvas in visible):
+                   if preview.isVisible() and self.paths[index] is not None]
+        if any(self.plans[index] is None or canvas.image is None or canvas.rendering or not canvas.is_sharp()
+               for index, canvas in visible):
             self.plan_preload_timer.start()
             return
         for index, _ in visible:
@@ -937,9 +937,10 @@ class Window(QMainWindow):
         for index in changed:
             self._refresh_layer_preview(index)
 
-    def _refresh_eyes(self):
+    def _refresh_eyes(self, keys=None):
         self._update_layer_master_eye()
-        for group, eye, picked, selected in self.layer_eyes:
+        for key in self.layer_eyes if keys is None else keys:
+            group, eye, picked, selected = self.layer_eyes[key]
             values = [self.layer_visibility[i].get(layer.key, layer.visible) for i, layer in group]
             state = "eye" if all(values) else "eye-mixed" if any(values) else "eye-off"
             eye.setIcon(theme.icon("eye-mixed" if picked else state,
@@ -962,7 +963,7 @@ class Window(QMainWindow):
             else:
                 state[layer.key] = visible
             changed.add(index)
-        self._refresh_eyes()
+        self._refresh_eyes({layer.filter_key for _, layer in members})
         for index in sorted(changed):
             self._refresh_layer_preview(index)
 
