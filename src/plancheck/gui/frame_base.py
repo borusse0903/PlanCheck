@@ -27,7 +27,7 @@ def _build(path):
         keys = tuple(g.objgen for g in groups)
         if (0, 0) in keys or len(set(keys)) != len(keys):
             raise ValueError("ambiguous OCG references")
-        detach_frames(pdf, path)
+        detach_frames(pdf, path, preview=True)
         pdf.Root[_ORIGINS] = pikepdf.Array(groups)
         data = BytesIO()
         pdf.save(data)

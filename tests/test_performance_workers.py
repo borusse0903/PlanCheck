@@ -209,3 +209,73 @@ def test_catalogue_collision_uses_fallback(tmp_path):
     with pikepdf.open(result) as pdf:
         assert str(pdf.Root.PlanCheckLayerOrigins) == "keep"
     assert cache.fallbacks == 1
+
+
+def test_navigation_during_inspection(tmp_path, monkeypatch):
+    from threading import Event
+    app = QApplication.instance() or QApplication([])
+    win = Window(QSettings(str(tmp_path / "early.ini"), QSettings.IniFormat))
+    source = tmp_path / "early.pdf"
+    document(source)
+    release = Event()
+    call = win.documents.worker.call
+
+    def slow(*args, **kwargs):
+        assert release.wait(10)
+        return call(*args, **kwargs)
+
+    def wait(done):
+        end = time.monotonic() + 10
+        while not done():
+            app.processEvents()
+            time.sleep(.005)
+            assert time.monotonic() < end
+
+    monkeypatch.setattr(win.documents.worker, "call", slow)
+    win.show()
+    try:
+        win.set_file(0, source)
+        canvas = win.previews[0].canvas
+        wait(lambda: canvas.image is not None)
+        assert win.plans[0] is None
+        canvas.step_zoom(1)
+        zoom = canvas.zoom
+        assert zoom > 1
+        release.set()
+        wait(lambda: win.plans[0] is not None)
+        assert canvas.zoom == zoom
+    finally:
+        release.set()
+        win.close()
+        wait(lambda: not win.isVisible())
+
+
+@pytest.mark.parametrize("extra,fast", [
+    (b"", True), (b"% S in comment\n", False), (b"/Tag << /K ( S ) >> BDC EMC", False),
+    (b"BI /W 1 /H 1 /BPC 8 /CS /G ID x EI", False),
+])
+def test_preview_strokes_keep_frame_and_fail_closed(tmp_path, extra, fast):
+    from plancheck.plan_frame import preview_frames, source_frames
+    from plancheck.preview_strokes import rewrite_preview
+    f = tmp_path / "frame.pdf"
+    with pikepdf.new() as pdf:
+        for rotation in (0, 90, 180, 270):
+            page = pdf.add_blank_page(page_size=(310, 210))
+            page.Rotate = rotation
+            page.UserUnit = 2
+            page.Contents = pdf.make_stream(
+                b"10 10 290 190 re S 80 10 m 80 15 l S 80 200 m 80 195 l S "
+                b"80 80 m 110 110 l S " + extra)
+        pdf.save(f)
+    frames = {i: p.elements for i, p in enumerate(preview_frames(f).pages)}
+    assert all(len(items) == 3 for items in frames.values())
+    assert frames == {i: p.elements for i, p in enumerate(source_frames(f).pages)}
+    with pikepdf.open(f) as pdf:
+        original = [page.Contents.read_bytes() for page in pdf.pages]
+        assert rewrite_preview(pdf, frames) == fast
+        if not fast:
+            assert original == [page.Contents.read_bytes() for page in pdf.pages]
+    ref, actual = tmp_path / "ref.pdf", tmp_path / "actual.pdf"
+    write_layer_preview(f, ref, {})
+    FrameBases().write(f, actual, {}, set(), "original", True)
+    assert raster(ref) == raster(actual)

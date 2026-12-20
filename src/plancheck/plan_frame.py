@@ -257,22 +257,28 @@ def append_frame(pdf, page, elements, plan_mode="original"):
     page.Contents = pdf.make_stream(pikepdf.unparse_content_stream(commands))
 
 
-def detach_frames(pdf, source):
+def detach_frames(pdf, source, *, preview=False):
     from .pdf_assets import grouped_paints
     from .pdf_content import instruction
 
-    model = source_frames(source)
+    model = preview_frames(source) if preview else source_frames(source)
     frames = {i: page.elements for i, page in enumerate(model.pages) if page.elements}
     if not frames:
         return
+    if preview:
+        from .preview_strokes import rewrite_preview
+        if rewrite_preview(pdf, frames):
+            return
     paints = grouped_paints(pdf, model, frozenset(), frames=frames)
     for index, frame in frames.items():
         page = pdf.pages[index]
-        page.Contents = pdf.make_stream(pikepdf.unparse_content_stream([
-            instruction("n") if number in paints.get(index, {}) else item
-            for number, item in enumerate(pikepdf.parse_content_stream(page))
-        ]))
-        append_frame(pdf, page, frame)
+        operations = paints.get(index, {})
+        commands = [instruction("q")]
+        commands.extend(instruction("n") if number in operations else item
+                        for number, item in enumerate(pikepdf.parse_content_stream(page)))
+        commands.append(instruction("Q"))
+        commands.extend(frame_stream(frame, "original"))
+        page.Contents = pdf.make_stream(pikepdf.unparse_content_stream(commands))
 
 
 def source_frames(source):
@@ -287,3 +293,60 @@ def _source_frames(path, modified, size, changed, device, inode):
 
     document = analyze_pdf(path, include_hidden_layers=True)
     return replace(document, pages=tuple(replace(page, elements=detect_frame(page)) for page in document.pages))
+
+
+def preview_frames(source):
+    """Extract only possible sheet strokes, retaining original PDFium addresses."""
+    from ctypes import c_int
+    import pypdfium2 as pdfium
+    from pypdfium2 import raw
+    from .extract import _clip_paths, _extract_element, _layer_info, _layout_layers, _pdfium_lock
+    from .model import Affine, Document, Page
+
+    def candidates(page, bounds, unit, layers):
+        # _sides accepts up to 15% inset. Allow a tolerance on both
+        # ends for joins and fold marks touching the inner edge.
+        inset = [.15 * (bounds[i + 2] - bounds[i]) + 3 * .15 * 72 / (25.4 * unit)
+                 for i in range(2)]
+        parent = Affine()
+        fill, stroke = c_int(), c_int()
+        for address, obj in enumerate(page.get_objects(max_depth=1)):
+            if obj.type != raw.FPDF_PAGEOBJ_PATH:
+                continue
+            box = obj.get_bounds()
+            if all(bounds[i] + inset[i] < box[i] <= box[i+2] < bounds[i+2] - inset[i]
+                   for i in range(2)):
+                continue
+            if not raw.FPDFPath_GetDrawMode(obj, fill, stroke):
+                raise ValueError("Unbekannter Zeichenmodus")
+            if fill.value or not stroke.value or _clip_paths(obj, parent):
+                continue
+            _, layer = _layer_info(obj, layers, set())
+            item = _extract_element(obj, (address,), parent, False, [], (), None, layer)
+            if _solid_stroke(item):
+                yield item
+
+    try:
+        from math import isfinite
+        pages = []
+        with pikepdf.open(source, attempt_recovery=False) as pdf, _pdfium_lock, pdfium.PdfDocument(source) as doc:
+            layers, _ = _layout_layers(pdf)
+            if layers is not None:
+                layers = dict.fromkeys(layers, True)
+            if len(pdf.pages) != len(doc):
+                raise ValueError("Seitenzahl")
+            for i, original in enumerate(pdf.pages):
+                unit = float(original.obj.get("/UserUnit", 1))
+                if not isfinite(unit) or unit <= 0:
+                    raise ValueError("UserUnit")
+                page = doc[i]
+                try:
+                    bounds = page.get_bbox()
+                    model = Page(i+1, bounds, page.get_rotation(), unit,
+                                 tuple(candidates(page, bounds, unit, layers)), ())
+                    pages.append(replace(model, elements=detect_frame(model)))
+                finally:
+                    page.close()
+        return Document(tuple(pages))
+    except (ValueError, pdfium.PdfiumError, pikepdf.PdfError):
+        return source_frames(source)

@@ -13,7 +13,7 @@ def peak():
 
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QCoreApplication, QEvent
 from plancheck.gui import app as a, preview as v
 
 i = 1
@@ -69,10 +69,18 @@ for k in ["render_tiles", "render_overview"]:
 def test(name, action, done):
     t = last = clock()
     gap = 0
+    observed = set()
     action()
     while True:
         app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         now = clock()
+        if name == "open":
+            for event, ready in (("visible", c.image is not None), ("layer_list", w.plans[0]),
+                                 ("sharp", c.sizes and c.is_sharp())):
+                if ready and event not in observed:
+                    log(event, round(now - t, 3))
+                    observed.add(event)
         gap = max(gap, now - last)
         last = now
         if done():
@@ -83,7 +91,7 @@ def test(name, action, done):
     log(name, round(now - t, 3), round(gap, 3), peak())
 
 
-test("open", lambda: w.set_file(0, f), lambda: c.sizes and c.is_sharp())
+test("open", lambda: w.set_file(0, f), lambda: w.plans[0] and c.sizes and c.is_sharp())
 if "--await-preload" in sys.argv and "--no-preload" not in sys.argv:
     test("prepared", lambda: None, lambda: w.analysis.started > 0 and not w.jobs.busy)
 ls = w.plans[0].layers

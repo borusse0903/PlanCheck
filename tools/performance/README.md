@@ -56,3 +56,14 @@ Für die produktive Auftragssteuerung window.py verwenden. Start.cmd bleibt der 
 Der Schalter unterbindet nur im Messprogramm die automatische Auswahlvorbereitung und die verzögerte Erstkorrektur. Die Rahmenanalyse beim Wechsel bleibt aktiv. Für documents und analysis stehen gestartete Aufträge, verdrängte wartende Aufträge und Prozessstarts. layer_cache zählt wiederverwendete Varianten und gemeldete Rückfälle. IPC-Zeiten umfassen ggf. Prozessstart, Transport und Vorarbeit. tree.py ergänzt die Summe der RSS-Stichproben in Bytes (gemeinsame Seiten ggf. mehrfach), kumulierte abgetastete Prozess-CPU-Sekunden und maximale Zahl der Kinder. 50-ms-Abtastung kann kurzlebige Prozesse verfehlen. Eine Messung gilt nur bei Exit 0 und end. Nur isoliert in einer Testumgebung ausführen. Windows und die eingebettete Distribution stehen zur nativen Prüfung aus.
 
 Mit --await-preload vor dem Umschalten das Ende des ersten automatischen Auswahlauftrags abwarten. Die Option ist eine Zeitmessung und kein fachlicher Treffernachweis. Ohne diese Option kann eine kurze Folge vollständig vor dem Vorladen enden.
+
+### P.2.1 – gestaffelte Öffnung
+
+Im Projektstamm mit aktivierter GUI-Umgebung ausführen, unter Windows z. B. in PowerShell.
+
+```powershell
+python tools/performance/window.py "C:\Testdaten\Blatt A.pdf" --no-preload > kalt.jsonl
+python tools/performance/window.py "C:\Testdaten\Blatt A.pdf" --await-preload > vorbereitet.jsonl
+```
+
+Je Durchlauf ein neues Fenster. visible erfasst den ersten verfügbaren Bildpuffer, sharp die scharfe Ansicht, layer_list die abgeschlossene Prüfung, open die gemeinsame Bereitschaft. Das sind keine Monitor- oder Hardwareeingabezeiten. Für Prozessspeicher siehe tree.py. Vergleichsläufe bei gleicher Skalierung und Anzeigegröße durchführen. Zeit bis zur Vorbereitung mitrechnen. Die zweite Variante kann bei großen Plänen mehrere Minuten dauern. Protokolle lokal prüfen und vertraulich behandeln.
