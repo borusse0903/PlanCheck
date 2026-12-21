@@ -295,7 +295,7 @@ def _source_frames(path, modified, size, changed, device, inode):
     return replace(document, pages=tuple(replace(page, elements=detect_frame(page)) for page in document.pages))
 
 
-def frame_candidates(page, bounds, unit, layers):
+def frame_candidates(page, bounds, unit, layers, root_index=None):
     from ctypes import c_float, c_int
     import pypdfium2 as pdfium
     from pypdfium2 import raw
@@ -333,7 +333,12 @@ def frame_candidates(page, bounds, unit, layers):
         obj = pdfium.PdfObject(handle, page=page, pdf=page.pdf)
         if _clip_paths(obj, parent):
             continue
-        _, layer = _layer_info(obj, layers, set())
+        # Hidden marks can have a different effective layer with all
+        # groups enabled. Reuse only a complete visible classification.
+        known = root_index is not None and address < len(root_index.codes)
+        visible, layer = root_index.names[root_index.codes[address]] if known else (False, None)
+        if not visible:
+            _, layer = _layer_info(obj, layers, set())
         item = _extract_element(obj, (address,), parent, False, [], (), None, layer)
         if _solid_stroke(item):
             yield item

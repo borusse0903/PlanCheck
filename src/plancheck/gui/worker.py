@@ -23,11 +23,19 @@ def execute(bases, operation, path, args, session=None):
                     frozenset(map(tuple, marks)), mode, protect)
         return bases.fallbacks - before
     from .picking import pick_element, prepare_selection
-    if operation in ("extract", "claims"):
+    if operation in ("extract", "slice", "normalize", "claims"):
         from .picking import _selection_page
-        state = _selection_page(path, *args)
+        if operation == "slice":
+            from .picking import extract_slice
+            state = extract_slice(path, *args)
+            if state is None:
+                return "more"
+        else:
+            state = _selection_page(path, *args)
         if session is not None:
             session.extracted = (generation(path), args[0], weakref.ref(state))
+        if operation == "normalize" and state.prepare_claims(pause=True):
+            return "normalizing"
         if operation == "claims":
             state.prepare_claims()
         return state.pending is None
@@ -51,9 +59,11 @@ def main():
             path = Path(filename)
             if list(generation(path)[1:]) != stamp:
                 raise RuntimeError("PDF wurde geändert. Bitte neu öffnen.")
-            if op in ("extract", "claims", "prepare", "pick") and session is None:
+            if op in ("normalize", "slice", "extract", "claims", "prepare", "pick") and session is None:
                 from . import picking
                 from ..normalize import StrokeCache
+                from .. import extract
+                extract._worker_index = {}
                 picking._strokes = StrokeCache()
                 session = picking.PickSession()
                 # Millions of short-lived geometry values. Restrict the
@@ -62,7 +72,7 @@ def main():
             value = execute(bases, op, path, args, session)
             if list(generation(path)[1:]) != stamp:
                 raise RuntimeError("PDF wurde während der Berechnung geändert.")
-            if op in ("claims", "prepare"):
+            if op in ("normalize", "claims", "prepare") and value != "normalizing":
                 session.prepared = (path, args[0], *stamp)
             data = pickle.dumps((value, None), protocol=5)
         except Exception as exc:
@@ -70,6 +80,9 @@ def main():
         output.write(data)
         output.flush()
     if session is not None:
+        for scan in picking._scans.values():
+            scan.close()
+        picking._scans.clear()
         session.close()
 
 

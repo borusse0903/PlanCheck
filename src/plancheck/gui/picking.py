@@ -507,16 +507,24 @@ class _SelectionPage:
         self.pending = (page, sheet, texts, paths, groups, frame)
         self.result = None
         self.stages = None
+        self.partial = None
         self.settled = {}
 
-    def _claims(self):
+    def _claims(self, pause=False):
         if self.stages is not None or self.pending is None:
             return
         page, sheet, texts, paths, _, _ = self.pending
-        stages = normalization_stages(page, frozenset({"line", "curve", "dimension", "hatch", "text"}),
-                                      .1, geometric_dimensions=True, preserve_hatch_segments=True, reusable=_strokes)
+        stages, self.partial = self.partial, None
+        if stages is None:
+            stages = normalization_stages(page, frozenset({"line", "curve", "dimension", "hatch", "text"}),
+                                          .1, geometric_dimensions=True, preserve_hatch_segments=True,
+                                          reusable=_strokes, cooperative=pause)
+        while (claims := next(stages)) is None:
+            if pause:
+                self.partial = stages
+                return "normalizing"
         settled = {}
-        for item in next(stages):
+        for item in claims:
             selection = _native_dimension_selection(item, texts, sheet, paths)
             if isinstance(selection, NativeDimensionSelection):
                 for ref in item.object_paths:
@@ -525,9 +533,9 @@ class _SelectionPage:
         self.settled = settled
         self.stages = stages
 
-    def prepare_claims(self):
+    def prepare_claims(self, pause=False):
         with self.lock:
-            self._claims()
+            return self._claims(pause)
 
     def dimension(self, ref):
         with self.lock:
@@ -547,9 +555,60 @@ class _SelectionPage:
             return self.result
 
 
+# Populated only by the serial worker. A foreground fallback takes
+# ownership of the same cursor instead of starting extraction twice.
+_scans = {}
+
+
+def _advance_scan(key):
+    from ..extract import _analysis_steps
+    if key not in _scans:
+        if len(_scans) >= 2:
+            _scans.pop(next(iter(_scans))).close()
+        _scans[key] = _analysis_steps(key[0], page_index=key[1], _serial=True)
+    try:
+        next(_scans[key])
+    except StopIteration as done:
+        _scans.pop(key)
+        return done.value
+    except Exception:
+        _scans.pop(key).close()
+        raise
+    return None
+
+
+_slicing = False
+
+
+class ScanPending(Exception):
+    """The cache must not publish incomplete pages."""
+
+
+def extract_slice(source, index):
+    global _slicing
+    _slicing = True
+    try:
+        return _selection_page(source, index)
+    except ScanPending:
+        return None
+    finally:
+        _slicing = False
+
+
 @lru_cache(maxsize=2)
 def _group_selections(source, index, modified, size, changed, device, inode):
-    page, = analyze_pdf(source, page_index=index).pages
+    key = source, index, modified, size, changed, device, inode
+    if _slicing:
+        document = _advance_scan(key)
+        if document is None:
+            raise ScanPending
+    elif key in _scans:
+        document = None
+        while document is None:
+            document = _advance_scan(key)
+    else:
+        document = analyze_pdf(source, page_index=index)
+    page, = document.pages
     return _SelectionPage(page)
 
 

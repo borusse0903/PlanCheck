@@ -611,3 +611,46 @@ def test_long_text_keeps_unicode_buffer_fallback(tmp_path):
         path = tmp_path / "long.pdf"
         pdf.save(path)
     assert analyze_pdf(path).pages[0].elements[0].text == "AB" * 170
+
+
+def test_suspended_extraction_handoff_and_resume(tmp_path, monkeypatch):
+    from plancheck import extract, normalize
+    from plancheck.gui import picking
+
+    path = tmp_path / "blocks.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(220, 220))
+        page.Contents = pdf.make_stream(b"".join(
+            f"0 {n} m 180 {n} l S\n".encode() for n in range(1, 200)))
+        pdf.save(path)
+    original = extract.analyze_pdf(path)
+    ticks = iter(range(10000))
+    monkeypatch.setattr(extract, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(normalize, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(extract, "_worker_index", {})
+    try:
+        assert picking.extract_slice(path, 0) is None
+        assert picking._scans
+        state = picking._selection_page(path, 0)
+        assert not picking._scans
+        assert state.pending[0] == original.pages[0]
+        assert state.prepare_claims(pause=True) == "normalizing"
+        assert not state.settled
+        state.prepare_claims()
+        assert state.partial is None
+        assert state.complete() is state.complete()
+        assert picking.extract_slice(path, 0) is state
+    finally:
+        picking._group_selections.cache_clear()
+
+
+def test_indexed_layer_visibility_matches_uncached(tmp_path, monkeypatch):
+    from plancheck import extract
+
+    path = tmp_path / "layers.pdf"
+    document(path)
+    reference = extract.analyze_pdf(path, page_index=0)
+    monkeypatch.setattr(extract, "_worker_index", {})
+    for _ in range(2):
+        assert extract.analyze_pdf(path, page_index=0) == reference
+    assert len(extract._worker_index) == 1

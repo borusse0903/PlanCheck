@@ -1,5 +1,6 @@
 """Objektanalyse mit PDFium und Auslesen der Seiteneinheit mit pikepdf."""
 
+from array import array
 from ctypes import c_float, c_int, c_uint, c_ulong
 from dataclasses import replace
 from hashlib import sha256
@@ -7,6 +8,8 @@ from math import isfinite
 from pathlib import Path
 import re
 from threading import Lock
+from time import monotonic
+from contextlib import nullcontext
 
 import pikepdf
 import pypdfium2 as pdfium
@@ -233,16 +236,62 @@ def _layer_info(obj, layers, details):
     return True, selected
 
 
+# Only enabled in the single-threaded selection process. Never retain
+# native pointers. Keep one tagged input plus compact root visibility codes.
+_worker_index = None
+
+
+class RootLayers:
+    def __init__(self):
+        self.codes = array("i")
+        self.names = []
+        self.ids = {}
+        self.notes = set()
+
+    def lookup(self, index, obj, layers, details):
+        if index < len(self.codes):
+            details.update(self.notes)
+            return self.names[self.codes[index]]
+        result = _layer_info(obj, layers, self.notes)
+        details.update(self.notes)
+        if index == len(self.codes):
+            if result not in self.ids:
+                self.ids[result] = len(self.names)
+                self.names.append(result)
+            self.codes.append(self.ids[result])
+        return result
+
+
+def _root_objects(page, textpage, layers, details, index_cache, partition, train_layer):
+    count = raw.FPDFPage_CountObjects(page)
+    if count < 0:
+        raise pdfium.PdfiumError("Fehlende Objektzahl")
+    for address in range(count):
+        obj = raw.FPDFPage_GetObject(page, address)
+        if not obj:
+            raise pdfium.PdfiumError("Fehlendes Objekt")
+        visible, layer = index_cache.lookup(address, obj, layers, details)
+        if not visible or (train_layer is not None and layer != train_layer):
+            continue
+        if partition and layer and layer != partition and raw.FPDFPageObj_GetType(obj) != raw.FPDF_PAGEOBJ_FORM:
+            continue
+        yield address, pdfium.PdfObject(obj, page=page, pdf=page.pdf, textpage=textpage), layer
+
+
 def _walk(
     page, textpage, max_form_depth, warnings, image_digests, include_clips, layers, layer_details,
-    form=None, prefix=(), parent=Affine(), inherited_clips=(), patterns=None, inherited_layer=None, train_layer=None, partition=None,
+    form=None, prefix=(), parent=Affine(), inherited_clips=(), patterns=None, inherited_layer=None, train_layer=None, partition=None, root_index=None,
 ):
-    objects = page.get_objects(max_depth=1, form=form, level=len(prefix), textpage=textpage)
+    if root_index is None:
+        objects = page.get_objects(max_depth=1, form=form, level=len(prefix), textpage=textpage)
+        stream = ((i, obj, None) for i, obj in enumerate(objects))
+    else:
+        stream = _root_objects(page, textpage, layers, layer_details, root_index, partition, train_layer)
     previous_clips = ()
-    for index, obj in enumerate(objects):
+    for index, obj, cached in stream:
         path = (*prefix, index)
         try:
-            visible, layer_name = _layer_info(obj, layers, layer_details)
+            visible, layer_name = ((True, cached) if root_index is not None else _layer_info(obj, layers, layer_details))
             layer_name = layer_name or inherited_layer
             if not visible:
                 continue
@@ -337,11 +386,11 @@ def _read_dimension_annotations(page):
                                       str(contents) if isinstance(contents, pikepdf.String) else "")
 
 
-def analyze_pdf(
+def _analysis_steps(
     source: str | Path, *, password: str | None = None, max_form_depth: int = 32,
     image_digests: bool = False, include_clips: bool = True, page_index: int | None = None,
-    include_hidden_layers: bool = False, _train_layer: str | None = None, _claim_ref=None,
-) -> Document:
+    include_hidden_layers: bool = False, _train_layer: str | None = None, _claim_ref=None, _serial=False,
+):
     """Analysiert alle Seiten in unrotierten PDF-Seitenkoordinaten."""
     if max_form_depth < 0:
         raise ValueError("max_form_depth muss mindestens 0 sein")
@@ -351,8 +400,20 @@ def analyze_pdf(
         layers, layer_notes = _layout_layers(structure)
         if include_hidden_layers and layers is not None:
             layers = {name: True for name in layers}
-        tagged, patterns = tagged_tiling_patterns(structure)
-        with _pdfium_lock, pdfium.PdfDocument(tagged or path, password=password) as document:
+        root_index = None
+        if _worker_index is not None and page_index is not None and not password and not include_hidden_layers:
+            stat = path.stat()
+            key = path.resolve(), page_index, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+            if key not in _worker_index:
+                _worker_index.clear()
+                tagged, patterns = tagged_tiling_patterns(structure)
+                if (not tagged or len(tagged) <= 64 * 1024**2) and len(patterns) <= 100000:
+                    _worker_index[key] = tagged, patterns, RootLayers()
+            if key in _worker_index:
+                tagged, patterns, root_index = _worker_index[key]
+        else:
+            tagged, patterns = tagged_tiling_patterns(structure)
+        with (nullcontext() if _serial else _pdfium_lock), pdfium.PdfDocument(tagged or path, password=password) as document:
             if len(structure.pages) != len(document):
                 raise ValueError("pikepdf und PDFium erkennen unterschiedliche Seitenzahlen")
             indices = range(len(structure.pages)) if page_index is None else (page_index,)
@@ -374,10 +435,24 @@ def analyze_pdf(
                         active, partition = _layer_info(obj, layers, layer_details)
                         if not active or not partition:
                             return Document(())
-                    elements = tuple(_walk(
+                    objects = _walk(
                         page, textpage, max_form_depth, warnings, image_digests, include_clips, layers, layer_details,
-                        patterns=patterns, train_layer=_train_layer, partition=partition,
-                    ))
+                        patterns=patterns, train_layer=_train_layer, partition=partition, root_index=root_index,
+                    )
+                    if _serial:
+                        # Only the single-threaded selection child may suspend
+                        # here. No native call or shared PDF lock spans a yield.
+                        batch = []
+                        deadline = monotonic() + .035
+                        for element in objects:
+                            batch.append(element)
+                            if len(batch) % 32 == 0 and monotonic() >= deadline:
+                                yield None
+                                deadline = monotonic() + .035
+                        elements = tuple(batch)
+                        del batch
+                    else:
+                        elements = tuple(objects)
                     warnings.extend(sorted(layer_details))
                     model = Page(
                         index + 1, page.get_bbox(), page.get_rotation(), unit,
@@ -386,7 +461,7 @@ def analyze_pdf(
                     )
                     if partition:
                         from .plan_frame import frame_candidates
-                        candidates = frame_candidates(page, model.bounds, unit, dict.fromkeys(layers, True))
+                        candidates = frame_candidates(page, model.bounds, unit, dict.fromkeys(layers, True), root_index)
                         frame = detect_frame(replace(model, elements=tuple(candidates)))
                         model = replace(model, frame_paths=tuple(e.object_path for e in frame))
                     elif _train_layer is None and layers and any(active is False for active in layers.values()):
@@ -398,3 +473,19 @@ def analyze_pdf(
                 finally:
                     page.close()
     return Document(tuple(pages))
+
+def analyze_pdf(
+    source: str | Path, *, password: str | None = None, max_form_depth: int = 32,
+    image_digests: bool = False, include_clips: bool = True, page_index: int | None = None,
+    include_hidden_layers: bool = False, _train_layer: str | None = None, _claim_ref=None,
+) -> Document:
+    """Analysiert alle Seiten in unrotierten PDF-Seitenkoordinaten."""
+    steps = _analysis_steps(source, password=password, max_form_depth=max_form_depth,
+                            image_digests=image_digests, include_clips=include_clips,
+                            page_index=page_index, include_hidden_layers=include_hidden_layers,
+                            _train_layer=_train_layer, _claim_ref=_claim_ref)
+    try:
+        next(steps)
+    except StopIteration as done:
+        return done.value
+    raise AssertionError("Unexpected suspension outside serial worker")

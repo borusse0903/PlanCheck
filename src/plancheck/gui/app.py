@@ -850,7 +850,7 @@ class Window(QMainWindow):
         # Yield the serial lane at safe checkpoints. A click for the same
         # page consumes completed stages before speculative work continues.
         staged = prepare_selection is picking.prepare_selection and pick_element is picking.pick_element
-        steps = iter(("extract", "claims", "prepare") if staged else ("prepare",))
+        steps = iter(("slice", "normalize", "prepare") if staged else ("prepare",))
         revision = canvas.document_revision
 
         def submit(operation):
@@ -859,14 +859,16 @@ class Window(QMainWindow):
 
         def ready(done, error):
             waiting = self.selection_preparing[key]
-            following = next(steps, None)
+            following = ("slice" if done == "more" else "normalize" if done == "normalizing" else None)
+            if following is None:
+                following = next(steps, None)
             current = (not self.closing and canvas.document_revision == revision
                        and (canvas.path, canvas.index) == key and index not in self.pending_layers)
             if error is None and current and done is not True and following and waiting is None:
                 submit(following)
                 return
             self.selection_preparing.pop(key)
-            if self.selection_preloaded[index] == key and (error or (following and not done)):
+            if self.selection_preloaded[index] == key and (error or (following and done is not True)):
                 self.selection_preloaded[index] = None
             if waiting is not None:
                 waiting()

@@ -1,5 +1,6 @@
 """Normalisierung des PDF-Objektmodells in sichtbare Blattkoordinaten."""
 
+from time import monotonic
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from itertools import chain
@@ -818,7 +819,7 @@ class StrokeCache:
 def normalization_stages(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False,
                    join_across_layers=False, experimental_dimensions=False, geometric_dimensions=False,
                    preserve_hatch_segments=False, compare_clipped_hatches=False, classify_axes=False,
-                   reusable=None, isolated_layer=None, contested=None):
+                   reusable=None, isolated_layer=None, contested=None, cooperative=False):
     """Yield settled legacy claims, then the full result without replay."""
     requested = kinds
     kinds = kinds | {"line", "text", "area", "hatch", "curve"}
@@ -832,7 +833,11 @@ def normalization_stages(page: Page, kinds: frozenset[str], tolerance: float, *,
     masked_strokes = set()
     frame_refs = (set(page.frame_paths) if page.frame_paths is not None
                   else {element.object_path for element in detect_frame(page)})
-    for element in page.elements:
+    deadline = monotonic() + .035
+    for ordinal, element in enumerate(page.elements):
+        if cooperative and ordinal % 32 == 0 and monotonic() >= deadline:
+            yield None
+            deadline = monotonic() + .035
         if element.object_path in frame_refs:
             continue
         if isinstance(element, PathElement):
