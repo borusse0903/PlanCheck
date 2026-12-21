@@ -173,3 +173,11 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 ## P.3.2 · Erste Ebenenänderung
 
 Die erste Schaltung kann den vollständigen Rahmenschutz und das erneute Rendern auslösen. Eine bekannte Konfiguration im Bildcache überspringt beides. Für eine belastbare Messung neuen Prozess, vorbereitete Rahmenbasis und vorhandenes Endbild unterscheiden. Eine Vorbereitung muss an die Dateigeneration gebunden bleiben. Eine neue Generation am selben Pfad darf keine ältere Basis verwenden. Bei zwei verschiedenen Dokumenten fehlt ein eindeutiges Vorbereitungsziel. Der reguläre Klick behält Vorrang.
+
+### P.4 · Schraffur am gleichen Strich
+
+Ein Treffer im Inneren einer geschlossenen Fläche belegte die übrigen Striche vor. Damit konnte ein zweiter Klick nahe einer Fuge dieselbe Fläche erben. Auch ein leerer Treffer am Rand konnte den Innenpunkt blockieren. Soll ist die isolierte Ortsprüfung. In umgekehrter Reihenfolge muss jeder einzelne Punkt sein Ergebnis behalten. Der Test test_hatch_miss_does_not_prejudge_another_point belegt zwei räumliche Prüfungen und die Wiederverwendung des identischen Punkts. Die Wahl der fachlich richtigen Gruppe an der Fuge braucht davon unabhängig einen Originalbeleg.
+
+### P.4 · Lebensdauer der Auswahlseite
+
+Vorher musste jede direkte Suche eine Seite neu öffnen. Eine Wiederverwendung ohne Seiten- und Dateigrenze könnte fremde Objekte liefern. test_pick_session_isolates_pages_and_generations vergleicht wiederholte Suchpunkte, gedrehte Folgeseite, Rückkehr und Kopie mit neuer Identität. Eine unmarkierte Datei bleibt nach dem Klick geschlossen. Der Vergleich und der Export erhalten keine lebenden Auswahlseiten.

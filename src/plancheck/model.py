@@ -8,7 +8,7 @@ Bounds = tuple[float, float, float, float]
 Color = tuple[int, int, int, int]
 
 
-@dataclass(frozen=True)
+@dataclass(slots=True, frozen=True)
 class Affine:
     a: float = 1
     b: float = 0
@@ -55,7 +55,7 @@ def bounds_of(points: tuple[Point, ...]) -> Bounds:
     return min(xs), min(ys), max(xs), max(ys)
 
 
-@dataclass(frozen=True)
+@dataclass(slots=True, frozen=True)
 class Style:
     stroke_rgba: Color | None = None
     fill_rgba: Color | None = None
@@ -67,14 +67,14 @@ class Style:
     fill_rule: Literal["nonzero", "evenodd"] | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(slots=True, frozen=True)
 class Segment:
     kind: Literal["move", "line", "cubic"]
     points: tuple[Point, ...]
     closes_subpath: bool
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(slots=True, frozen=True, kw_only=True)
 class Element:
     object_path: tuple[int, ...]
     transform: Affine
@@ -83,7 +83,7 @@ class Element:
     layer_name: str | None = None
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(slots=True, frozen=True, kw_only=True)
 class PathElement(Element):
     kind: Literal["path"] = field(default="path", init=False)
     segments: tuple[Segment, ...]
@@ -95,7 +95,7 @@ class PathElement(Element):
     pattern_preview_digest: str | None = None
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(slots=True, frozen=True, kw_only=True)
 class TextElement(Element):
     kind: Literal["text"] = field(default="text", init=False)
     text: str
@@ -106,7 +106,7 @@ class TextElement(Element):
     font_name: str | None = None
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(slots=True, frozen=True, kw_only=True)
 class ImageElement(Element):
     kind: Literal["image"] = field(default="image", init=False)
     pixel_size: tuple[int, int]

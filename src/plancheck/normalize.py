@@ -31,7 +31,7 @@ ObjectPaths = tuple[tuple[int, ...], ...]
 VectorPath = tuple[tuple[str, tuple[Point, ...]], ...]
 
 
-@dataclass(frozen=True)
+@dataclass(slots=True, frozen=True)
 class Primitive:
     kind: Kind
     geometry: BaseGeometry
@@ -780,6 +780,7 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
     items = []
     warnings = []
     masks = {}
+    rectangles = {}
     hatch_clips = {}
     transverse_clips = {}
     masked_strokes = set()
@@ -803,14 +804,24 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
             if compare_clipped_hatches and mask is not None:
                 masked_strokes.add(element.object_path)
             if (len(element.object_path) == 1 and element.stroked and not element.style.fill_rule
-                    and mask is not None and mask.geom_type == "Polygon" and not mask.is_empty):
-                x0, y0, x1, y1 = mask.bounds
-                width, height = x1 - x0, y1 - y0
-                if max(width, height) <= 500 and mask.equals(box(*mask.bounds)):
-                    if 1 <= min(width, height) <= 35:
-                        hatch_clips[element.object_path] = mask.bounds
+                    and mask is not None):
+                # The masks dictionary retains each clip for this page.
+                # Test its rectangularity once, even for thousands of strokes.
+                key = id(mask)
+                if key not in rectangles:
+                    rectangles[key] = None
+                    if mask.geom_type == "Polygon" and not mask.is_empty:
+                        bounds = mask.bounds
+                        x0, y0, x1, y1 = bounds
+                        if max(x1-x0, y1-y0) <= 500 and mask.equals(box(*bounds)):
+                            rectangles[key] = bounds
+                bounds = rectangles[key]
+                if bounds is not None:
+                    x0, y0, x1, y1 = bounds
+                    if 1 <= min(x1-x0, y1-y0) <= 35:
+                        hatch_clips[element.object_path] = bounds
                     if compare_clipped_hatches:
-                        transverse_clips[element.object_path] = mask.bounds
+                        transverse_clips[element.object_path] = bounds
             try:
                 for item in _path_primitives(page, sheet, element, kinds, tolerance):
                     clipped = _apply_clip(replace(item, layer_name=element.layer_name), mask)

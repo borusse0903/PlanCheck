@@ -227,6 +227,7 @@ def _walk(
     form=None, prefix=(), parent=Affine(), inherited_clips=(), patterns=None, inherited_layer=None,
 ):
     objects = page.get_objects(max_depth=1, form=form, level=len(prefix), textpage=textpage)
+    previous_clips = ()
     for index, obj in enumerate(objects):
         path = (*prefix, index)
         try:
@@ -238,6 +239,12 @@ def _walk(
             if include_clips:
                 try:
                     clips += _clip_paths(obj, parent)
+                    # Adjacent objects often repeat the same immutable clip.
+                    # Share only after transforming into the same page space.
+                    if clips == previous_clips:
+                        clips = previous_clips
+                    else:
+                        previous_clips = clips
                 except ValueError as error:
                     warnings.append(f"{path}: Clip-Pfad unvollständig: {error}")
             if obj.type == raw.FPDF_PAGEOBJ_FORM:

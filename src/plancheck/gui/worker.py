@@ -1,4 +1,5 @@
 """Private subprocess entry point. No GUI event loop or shared PDF handles."""
+import gc
 import json
 from pathlib import Path
 import pickle
@@ -7,7 +8,7 @@ import sys
 from .frame_base import FrameBases, generation
 
 
-def execute(bases, operation, path, args):
+def execute(bases, operation, path, args, session=None):
     if operation == "inspect":
         from .backend import inspect_plan
         return inspect_plan(path)
@@ -26,7 +27,7 @@ def execute(bases, operation, path, args):
         return None  # The geometry index stays in this process.
     if operation == "pick":
         page, point, tolerance = args
-        return pick_element(path, page, tuple(point), tolerance)
+        return pick_element(path, page, tuple(point), tolerance, session=session)
     raise ValueError("Unbekannter Auftrag")
 
 
@@ -34,13 +35,20 @@ def main():
     bases = FrameBases()
     output = sys.stdout.buffer
     sys.stdout = sys.stderr
+    session = None
     for line in sys.stdin.buffer:
         try:
             op, filename, stamp, args = json.loads(line)
             path = Path(filename)
             if list(generation(path)[1:]) != stamp:
                 raise RuntimeError("PDF wurde geändert. Bitte neu öffnen.")
-            value = execute(bases, op, path, args)
+            if op in ("prepare", "pick") and session is None:
+                from .picking import PickSession
+                session = PickSession()
+                # Millions of short-lived geometry values. Restrict the
+                # adjusted collection cadence to this serial child process.
+                gc.set_threshold(50000, 20, 20)
+            value = execute(bases, op, path, args, session)
             if list(generation(path)[1:]) != stamp:
                 raise RuntimeError("PDF wurde während der Berechnung geändert.")
             data = pickle.dumps((value, None), protocol=5)
@@ -48,6 +56,8 @@ def main():
             data = pickle.dumps((None, str(exc) or type(exc).__name__))
         output.write(data)
         output.flush()
+    if session is not None:
+        session.close()
 
 
 if __name__ == "__main__":

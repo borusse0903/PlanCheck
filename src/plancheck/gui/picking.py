@@ -1,6 +1,7 @@
 """PDFium hit testing in the coordinate system of the displayed page."""
 
 from array import array
+from contextlib import contextmanager
 from ctypes import c_double, c_float, c_int, c_ubyte, c_void_p, cast
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -115,22 +116,34 @@ def _cells(left, bottom, right, top):
     return ((x, y) for x in xs for y in ys)
 
 
-def _nearby(page, form, point, tolerance, grid):
-    if form is not None or grid is None:
+def _nearby(page, form, point, tolerance, grid, parent=Affine()):
+    if grid is None:
         yield from reversed(list(enumerate(page.get_objects(max_depth=1, form=form))))
         return
     # Only integer indices survive closing PDFium. Build under _pdfium_lock.
-    count = raw.FPDFPage_CountObjects(page)
+    if form is None:
+        count = raw.FPDFPage_CountObjects(page)
+        owner, get = page, raw.FPDFPage_GetObject
+    else:
+        count = raw.FPDFFormObj_CountObjects(form)
+        owner, get = form, raw.FPDFFormObj_GetObject
+    if count < 0:
+        raise pdfium.PdfiumError("Objektanzahl fehlt")
     if grid.get("count") != count:
         grid.clear()
         bounds = [c_float() for _ in range(4)]
         for index in range(count):
-            obj = raw.FPDFPage_GetObject(page, index)
+            obj = get(owner, index)
+            if not obj:
+                raise pdfium.PdfiumError("Seitenobjekt fehlt")
             cells = None
             if raw.FPDFPageObj_GetBounds(obj, *bounds):
                 values = [v.value for v in bounds]
                 if all(map(isfinite, values)):
-                    cells = _cells(*values)
+                    if form is not None:
+                        values = parent.bounds(values)
+                    if all(map(isfinite, values)):
+                        cells = _cells(*values)
             for cell in cells if cells is not None else (None,):
                 if cell not in grid:
                     grid[cell] = array("I")
@@ -146,14 +159,14 @@ def _nearby(page, form, point, tolerance, grid):
             nearby.update(grid.get(cell, ()))
         indices = sorted(nearby, reverse=True)
     for index in indices:
-        yield index, pdfium.PdfObject(raw.FPDFPage_GetObject(page, index), page=page, pdf=page.pdf)
+        yield index, pdfium.PdfObject(get(owner, index), page=page, pdf=page.pdf, container=form)
 
 
 def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None, candidates=None, grid=None):
     if len(prefix) >= 32:
         return None
     best = None
-    for index, obj in _nearby(page, form, point, tolerance, grid):
+    for index, obj in _nearby(page, form, point, tolerance, grid, parent):
         left, bottom, right, top = parent.bounds(obj.get_bounds())
         if not (left - tolerance <= point.x() <= right + tolerance
                 and bottom - tolerance <= point.y() <= top + tolerance):
@@ -164,7 +177,9 @@ def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None, c
         path = (*prefix, index)
         transform = parent.compose(Affine(*obj.get_matrix().get()))
         if obj.type == raw.FPDF_PAGEOBJ_FORM:
-            found = _hit(page, obj, transform, path, point, tolerance, layers, name, candidates)
+            # A reused form can appear with a different parent transform.
+            child = grid.setdefault(path, {}) if grid is not None else None
+            found = _hit(page, obj, transform, path, point, tolerance, layers, name, candidates, child)
             if found is None:
                 continue
         elif obj.type == raw.FPDF_PAGEOBJ_PATH:
@@ -476,8 +491,8 @@ class _SelectionPage:
             return self.result
 
 
-@lru_cache(maxsize=4)
-def _group_selections(source, index, modified, size, changed):
+@lru_cache(maxsize=2)
+def _group_selections(source, index, modified, size, changed, device, inode):
     page, = analyze_pdf(source, page_index=index).pages
     return _SelectionPage(page)
 
@@ -592,7 +607,8 @@ def _complete_selection(page, sheet, texts, paths, groups, frame):
 def _selection_page(source, index):
     source = Path(source)
     stat = source.stat()
-    return _group_selections(source.resolve(), index, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
+    return _group_selections(source.resolve(), index, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns,
+                             stat.st_dev, stat.st_ino)
 
 
 def prepare_selection(source, index):
@@ -671,7 +687,7 @@ def _axis_hit(hit, candidates, objects):
 
 
 @lru_cache(maxsize=1)
-def _pick_source(source, index, modified, size, changed):
+def _pick_source(source, index, modified, size, changed, device, inode):
     """Reuse tagged content only for the current page and file generation."""
     layers = {}
     tagged_source = source
@@ -685,51 +701,92 @@ def _pick_source(source, index, modified, size, changed):
         if layers:
             _tag_object_layers(structure, structure.pages[index])
             buffer = BytesIO()
-            structure.save(buffer)
+            structure.save(buffer, compress_streams=False)
             tagged_source = buffer.getvalue()
     return tagged_source, layers, dimensions, {}
 
 
-def pick_element(source, index, position, tolerance):
+class PickSession:
+    """One live PDFium page owned exclusively by the serial selection worker."""
+
+    def __init__(self):
+        self.document = self.page = self.grid = None
+
+    def close(self):
+        if self.document is not None:
+            self.document.close()
+            self.document = self.page = self.grid = None
+
+    def get(self, source, index, grid):
+        # The cached grid is unique to the file generation AND page index.
+        if self.grid is not grid:
+            self.close()
+            self.document = pdfium.PdfDocument(source)
+            try:
+                self.page = self.document[index]
+            except Exception:
+                self.close()
+                raise
+            self.grid = grid
+        return self.page
+
+
+@contextmanager
+def _pick_page(source, index, grid, session):
+    with _pdfium_lock:
+        # Do not keep an untagged file locked on Windows or retain an
+        # unbounded in-memory PDF. Large sources use the one-shot path.
+        retain = session is not None and isinstance(source, bytes) and len(source) <= 64 * 1024**2
+        if session is not None and not retain:
+            session.close()
+        owner = session if retain else PickSession()
+        try:
+            yield owner.get(source, index, grid)
+        except Exception:
+            owner.close()
+            raise
+        finally:
+            if not retain:
+                owner.close()
+
+
+def pick_element(source, index, position, tolerance, *, session=None):
     source = Path(source)
     stat = source.stat()
     tagged_source, layers, dimensions, grid = _pick_source(
-        source.resolve(), index, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
-    with _pdfium_lock, pdfium.PdfDocument(tagged_source) as document:
-        page = document[index]
-        try:
-            x, y = c_double(), c_double()
-            steps = 100_000
-            if not raw.FPDF_DeviceToPage(page, 0, 0, steps, steps, 0,
-                                         round(position[0] * steps), round(position[1] * steps), x, y):
-                return None
-            # Annotations are painted above the page content.
-            for selection in dimensions:
-                left, bottom, right, top = selection.bounds
-                if left <= x.value <= right and bottom <= y.value <= top:
-                    return selection, None
-            candidates = []
-            pixel_only = False
-            hit = _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers,
-                       candidates=candidates, grid=grid)
-            # Inspect the live text object before closing the page. Group
-            # preparation must stay outside the non-reentrant PDFium lock.
-            if hit is not None and len(candidates) > 1:
-                for h, obj in candidates:
-                    if h == hit and obj is not None:
-                        # A background fill is a fallback, not a second stroke.
-                        # A glyph gap may expose only one direct centreline.
-                        candidates = [(part, text) for part, text in candidates if not part[0]]
-                        if len(candidates) != 2 or sum(text is not None for _, text in candidates) != 1:
+        source.resolve(), index, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns,
+                             stat.st_dev, stat.st_ino)
+    with _pick_page(tagged_source, index, grid, session) as page:
+        x, y = c_double(), c_double()
+        steps = 100_000
+        if not raw.FPDF_DeviceToPage(page, 0, 0, steps, steps, 0,
+                                     round(position[0] * steps), round(position[1] * steps), x, y):
+            return None
+        # Annotations are painted above the page content.
+        for selection in dimensions:
+            left, bottom, right, top = selection.bounds
+            if left <= x.value <= right and bottom <= y.value <= top:
+                return selection, None
+        candidates = []
+        pixel_only = False
+        hit = _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers,
+                   candidates=candidates, grid=grid)
+        # Inspect the live text object before closing the page. Group
+        # preparation must stay outside the non-reentrant PDFium lock.
+        if hit is not None and len(candidates) > 1:
+            for h, obj in candidates:
+                if h == hit and obj is not None:
+                    # A background fill is a fallback, not a second stroke.
+                    # A glyph gap may expose only one direct centreline.
+                    candidates = [(part, text) for part, text in candidates if not part[0]]
+                    if len(candidates) != 2 or sum(text is not None for _, text in candidates) != 1:
+                        candidates.clear()
+                    else:
+                        gap = _text_clearance(page, obj, x.value, y.value)
+                        pixel_only = gap is None
+                        if gap is False or (pixel_only and not _clear_text_pixel(page, obj, x.value, y.value)):
                             candidates.clear()
-                        else:
-                            gap = _text_clearance(page, obj, x.value, y.value)
-                            pixel_only = gap is None
-                            if gap is False or (pixel_only and not _clear_text_pixel(page, obj, x.value, y.value)):
-                                candidates.clear()
-                        break
-        finally:
-            page.close()
+                    break
     if hit is None:
         return None
     state = _selection_page(source, index)

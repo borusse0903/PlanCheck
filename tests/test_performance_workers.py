@@ -534,3 +534,45 @@ def test_frame_intent_does_not_speculate_across_plans(tmp_path, monkeypatch):
         assert calls == [("frames", 0)]
     finally:
         win.close()
+
+
+def test_pick_session_isolates_pages_and_generations(tmp_path):
+    from plancheck.gui.picking import PickSession, pick_element
+
+    path = tmp_path / "session.pdf"
+    document(path)
+    session = PickSession()
+    try:
+        for index in (0, 0, 1, 0):
+            expected = pick_element(path, index, (.1, .7), .6)
+            assert pick_element(path, index, (.1, .7), .6, session=session) == expected
+            current = session.page
+            pick_element(path, index, (.3, .7), .6, session=session)
+            assert session.page is current
+        # A separate path must evict the previous live page even at equal size.
+        other = tmp_path / "second.pdf"
+        other.write_bytes(path.read_bytes())
+        pick_element(other, 0, (.1, .7), .6, session=session)
+        assert session.page is not current
+        assert not current.raw
+    finally:
+        session.close()
+    assert session.page is None
+
+
+def test_hatch_miss_does_not_prejudge_another_point(monkeypatch):
+    from types import SimpleNamespace
+    from plancheck.gui import hatch_picking as hp
+    from plancheck.model import Affine
+
+    seed = SimpleNamespace(style=SimpleNamespace(fill_rule=None, dash_array=()),
+                           object_path=(1,), layer_name=None, bounds=(0, 0, 5, 5))
+    index = hp.HatchIndex(None, Affine(), {}, set())
+    index.paths = {(1,): seed}
+    calls = []
+    monkeypatch.setattr(hp, "_straight_ink", lambda *_: [1])
+    monkeypatch.setattr(hp, "_distance", lambda *_: 0)
+    monkeypatch.setattr(hp, "_regions", lambda *args: calls.append(args[-1].x) or [])
+    for x in (1, 2, 1):
+        assert not index.pick((1,), (x, x), .1)
+    assert calls == [1, 2]

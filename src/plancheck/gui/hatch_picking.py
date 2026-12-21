@@ -447,8 +447,13 @@ class HatchIndex:
         clicked = min(_straight_ink(seed, self.sheet), key=lambda mark: _distance(mark, point), default=None)
         if clicked is None or _distance(clicked, point) > tolerance*self.scale:
             return ()
-        if clicked in self.groups:
-            return self.groups[clicked]
+        # Membership depends on the face containing the actual point.
+        # A stroke can continue across a seam into another face.
+        key = (ref, tuple(position), tolerance)
+        if key in self.groups:
+            return self.groups[key]
+        if len(self.groups) >= 128:
+            self.groups.clear()
 
         x, y = position
         radius = _SEARCH_RADIUS/self.scale
@@ -483,11 +488,7 @@ class HatchIndex:
                     group = next((fit for axis in _family_directions(ink, direction)
                                   if hit in (fit := _fit_face(region, ink, axis))), ())
             if hit in group:
-                # A smaller validated face can be bounded by a drawn joint
-                # inside a larger closed path from the same PDF.
-                for mark in group:
-                    self.groups[mark] = group
-                self.groups[clicked] = group
+                self.groups[key] = group
                 return group
-        self.groups[clicked] = ()
+        self.groups[key] = ()
         return ()

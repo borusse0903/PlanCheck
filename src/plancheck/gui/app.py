@@ -877,7 +877,10 @@ class Window(QMainWindow):
             if error is not None:
                 self._error("Planelement konnte nicht ausgewählt werden.", error)
                 return
-            if self.element_selection is not None:
+            if (hit is not None and self.element_selection == (index, source, page, hit[1])
+                    and canvas.selected == hit[0] and canvas.is_sharp()):
+                return  # The identical overlay has already been painted.
+            if self.element_selection is not None and (hit is None or self.element_selection[0] != index):
                 self.previews[self.element_selection[0]].canvas.select_object(None)
             self.element_selection = None
             if hit is not None:
@@ -921,6 +924,13 @@ class Window(QMainWindow):
                                          partial(self._selection_work, "pick", source, page, point, tolerance),
                                          complete, priority=1)
 
+            # A queued preload has done no useful work yet. A real click
+            # can use the direct label path without waiting for normalization.
+            queued = ("prepare", index)
+            if (self.selection_preloaded[index] == key and queued in self.analysis.waiting
+                    and key in self.selection_preparing):
+                self.analysis.cancel(queued)
+                self.selection_preloaded[index] = None
             if key in self.selection_preparing:
                 self.selection_preparing[key] = start_pick
             else:
