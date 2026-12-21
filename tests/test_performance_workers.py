@@ -654,3 +654,29 @@ def test_indexed_layer_visibility_matches_uncached(tmp_path, monkeypatch):
     for _ in range(2):
         assert extract.analyze_pdf(path, page_index=0) == reference
     assert len(extract._worker_index) == 1
+
+
+def test_selection_batch_yields_on_click():
+    from threading import Event
+    from types import SimpleNamespace
+
+    interrupt = Event()
+    calls = []
+
+    def step(op, *key):
+        calls.append((op, key))
+        if len(calls) == 2:
+            interrupt.set()
+        return "more"
+
+    host = SimpleNamespace(_selection_work=step)
+    assert Window._selection_batch(host, "slice", ("pdf", 0), interrupt) == "more"
+    assert calls == [("slice", ("pdf", 0))] * 2
+
+
+def test_stroke_boundaries_ignore_operator_suffixes():
+    from plancheck.preview_strokes import _STROKE, _REGULAR
+
+    data = b"gs /AS BTs S s SC"
+    assert [m.start() for m in _STROKE.finditer(data)
+            if not m.start() or not _REGULAR.match(data, m.start() - 1)] == [11, 13]

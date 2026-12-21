@@ -225,3 +225,19 @@ innerhalb der Schleifen. Ein neuer Auftrag kann nun zwischen Blöcken
 eine Pause und prüft die Identität der fortgesetzten Seite. Öffnung,
 einzelne native Aufrufe und abschließende Gruppierung können weiterhin
 länger blockieren. Eine unvollständige Seite darf nie veröffentlicht werden.
+
+### P.4.4 · Übergabe zwischen Hintergrundvorbereitung und Klick
+
+Bei langen Dokumenten verursachte jeder Teilschritt einen neuen Qt-Auftrag.
+Soll ist eine Fortsetzung ohne unnötige Wartezeit mit Vorrang für Eingaben.
+test_selection_batch_yields_on_click setzt das Ereignis beim zweiten
+Schritt und prüft das Ende des Auftrags. Gegenprobe sind die vollständigen
+Durchläufe ohne Eingabe. Beleggrad T für den Kontrollfluss. Die Dauer
+einzelner Schritte bleibt offen.
+
+### P.4.4 · Suche nach Strichoperatoren
+
+Eine linke Begrenzungsprüfung an jeder Byteposition kostet auch in
+Zahlenfolgen Zeit. Beim Vorziehen der Buchstabensuche dürfen Endungen
+längerer Tokens keine Treffer erzeugen. test_stroke_boundaries_ignore_operator_suffixes
+prüft solche Endungen neben freien Operatoren. Beleggrad T.

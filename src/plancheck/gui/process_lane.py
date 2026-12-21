@@ -15,6 +15,7 @@ class Worker:
         self.process = None
         self.lock = threading.Lock()
         self.closed = False
+        self.preempt = threading.Event()
         self.starts = 0
 
     def _spawn(self):
@@ -98,6 +99,7 @@ class Lane:
         key = max(self.waiting, key=lambda k: self.waiting[k][2])
         run, ready, priority = self.waiting.pop(key)
         self.active = key
+        self.worker.preempt.clear()
         self.started += 1
 
         def done(value, error):

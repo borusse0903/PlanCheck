@@ -290,3 +290,24 @@ an anderer Stelle oder eine wirklich andere Gruppe auswählt. Die gesamte
 Vorbereitung kann trotz kürzerer Eingabezeiten länger dauern. Die privaten
 Versuche und die [Fehlerfälle](Fehlerkatalog.md) belegen keine allgemeine
 Produktionsreife. Windows bleibt separat zu prüfen.
+
+## P.4.4 · Unterbrechbare Aufträge und Pfadattribute
+
+Die Qt-Auftragsverwaltung fasst die Extraktion und Normalisierung jeweils
+für bis zu 400 ms zusammen. Ein einzelner Arbeitsschritt kann diese Zeit
+überschreiten. Der Auswahlprozess prüft die Dateigeneration weiter pro
+Anfrage. Ein Klick setzt ein Ereignis im Hauptprozess. Am nächsten
+Rückgabepunkt kann die Qt-Auftragsverwaltung die Auswahl vorziehen.
+Ein synchroner nativer Aufruf lässt sich dadurch nicht abbrechen.
+
+Für die Rahmenvorschau sucht der reguläre Ausdruck zuerst nach S oder s.
+Die linke Tokenbegrenzung wird nur für Treffer geprüft. Betreiber müssen
+weiterhin die Kosten für die qpdf-Prüfung, die markierte PDFium-Probe
+und das scharfe Neuzeichnen berücksichtigen.
+
+Der separate Versuch in tools/performance/path_headers.py prüft Pfadindex,
+Segment- und Markierungszahl, Zeichenmodus, Grenzen, Breite und Matrix
+in Blöcken gegen PDFium. Er erfasst weder Namen der Ebenen noch Clips,
+Forminhalte oder Glyphen. Vergleich auf derselben Plattform mit selbst
+kompilierter path_batch.c über vier Durchläufe und SHA-256. Keine
+Laufzeitabhängigkeit und keine Freigabe für Binärverteilung.

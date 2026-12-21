@@ -13,12 +13,15 @@ from .plan_frame import frame_stream
 # Deliberate superset: every legal standalone S/s, even inside comments,
 # names or strings. Any extra match invalidates the operator count.
 _OTHER = rb"[^\x00\t\n\f\r ()<>\[\]{}/%]"
-_STROKE = re.compile(rb"(?<!" + _OTHER + rb")[Ss](?!" + _OTHER + rb")")
+_REGULAR = re.compile(_OTHER)
+# Scan for the rare operator first, then check its left boundary.
+_STROKE = re.compile(rb"[Ss](?!" + _OTHER + rb")")
 
 
 def _positions(page, data):
     ops = pikepdf.parse_content_stream(page, operators="S s BI ID EI")
-    positions = [m.start() for m in _STROKE.finditer(data)]
+    positions = [m.start() for m in _STROKE.finditer(data)
+                 if not m.start() or not _REGULAR.match(data, m.start() - 1)]
     if len(positions) != len(ops) or any(
         str(op.operator) != chr(data[pos]) or op.operands for op, pos in zip(ops, positions)
     ):

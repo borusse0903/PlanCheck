@@ -791,6 +791,17 @@ class Window(QMainWindow):
             return (prepare_selection if operation == "prepare" else pick_element)(*args)
         return self.analysis.worker.call(operation, *args)
 
+    def _selection_batch(self, operation, key, interrupt):
+        # Keep each checkpoint interruptible without scheduling a Qt job
+        # per chunk. Bound the batch so another page also gets a turn.
+        from time import monotonic
+        deadline = monotonic() + 0.4
+        while True:
+            result = self._selection_work(operation, *key)
+            if (result not in ("more", "normalizing") or interrupt.is_set()
+                    or monotonic() >= deadline):
+                return result
+
     def _prepare_layer_base(self):
         # A sustained visit to the layer panel is the only speculative trigger.
         # Never guess which of two different plans the user intends to edit.
@@ -854,7 +865,8 @@ class Window(QMainWindow):
         revision = canvas.document_revision
 
         def submit(operation):
-            self.analysis.submit(("prepare", index), partial(self._selection_work, operation, *key),
+            interrupt = self.analysis.worker.preempt
+            self.analysis.submit(("prepare", index), partial(self._selection_batch, operation, key, interrupt),
                                  ready, priority=-1)
 
         def ready(done, error):
@@ -955,6 +967,7 @@ class Window(QMainWindow):
             ready(cache[request], None)
         elif source is not None:
             key = (source, page)
+            self.analysis.worker.preempt.set()
 
             def start_pick():
                 if current():
