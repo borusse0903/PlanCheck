@@ -934,6 +934,12 @@ def _partition_selections(source, index, ref, pending=None):
         for members in trains(paths, texts, sheet):
             axis = AxisSelection(members)
             for member in members:
+                # A train label may also be a dimension number. Only use
+                # text free of all candidate claims and anonymous carriers.
+                label = texts.get(member)
+                if (label is not None and label.layer_name == layer and len(member) == 1
+                        and member not in contested and member not in result):
+                    result[member] = axis
                 stroke = paths.get(member)
                 if (stroke is None or stroke.layer_name != layer or member in contested
                         or stroke.tiling_pattern is not None or len(member) != 1):
@@ -967,9 +973,11 @@ def pick_element(source, index, position, tolerance, *, session=None):
         pixel_only = False
         hit = _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers,
                    candidates=candidates, grid=grid)
+        direct_label = next((obj for h, obj in candidates if h == hit and obj is not None), None)
         local_label = (session is not None and hit is not None and hit[4] and len(hit[3]) == 1
-                       and len(candidates) == 1 and candidates[0][1] is not None
-                       and not grid.get("grouped") and _named_label(page, candidates[0][1]))
+                       and direct_label is not None and not grid.get("grouped")
+                       and all(h == hit or h[0] for h, _ in candidates)
+                       and _named_label(page, direct_label))
         # Inspect the live text object before closing the page. Group
         # preparation must stay outside the non-reentrant PDFium lock.
         if hit is not None and len(candidates) > 1:
@@ -1000,7 +1008,9 @@ def pick_element(source, index, position, tolerance, *, session=None):
     if (cold and hit[4] and len(hit[3]) == 1 and not local_label
             and all(h == hit or (h[0] and h[3] in grid.get("background", ()))
                     for h, _ in candidates)):
-        if "local_selections" not in grid:
+        if ("local_selections" not in grid or
+                (direct_label is not None and grid.get("partition_layer") != hit[4])):
+            grid["partition_layer"] = hit[4]
             try:
                 pending = None
                 if session.extracted is not None:

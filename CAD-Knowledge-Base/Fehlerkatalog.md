@@ -203,3 +203,25 @@ keine neue Renderrevision auslösen. Geänderte Toleranz oder Ebenenrevision
 müssen die Wiederverwendung verhindern. Synthetischer GUI-Test
 test_confirmed_hit_during_preparation und private Klickfolgen bestätigen
 das Verhalten. Eine andere Position bleibt ein offener Leistungsfall.
+
+### P.4.3 – Wechsel der Objektgruppe während der Vorbereitung
+
+Bei angeforderter Vorarbeit zuerst ein Maß, anschließend einen Achskopf auf
+einer anderen Ebene anklicken. Ein einziger bereits belegter Ebenenindex
+führte beim zweiten Klick zur Vollanalyse. Füllungen hinter einem Text
+verhinderten außerdem die frühe Textentscheidung. Die Auswahl prüft nun
+die neue Ebene. Eine rein numerische Beschriftung benötigt eine Prüfung
+aller Maßansprüche einschließlich unzugeordneter Träger. Bei Konkurrenz
+bleibt der vollständige Weg erhalten. Im Test mit getrennt markierter
+Fläche müssen Buchstabe, Zahl und entfernter Achsstrich dieselbe Gruppe wie
+die Vollanalyse liefern. Die Messung an einem zweiten Teil der ersten
+Gruppe ist als Gegenprobe erforderlich.
+
+### P.4.3 – Hintergrundauftrag blockiert neue Eingaben
+
+Die Objektiteration und der Aufbau von Primitiven hatten keinen Übergabepunkt
+innerhalb der Schleifen. Ein neuer Auftrag kann nun zwischen Blöcken
+übernommen werden. test_suspended_extraction_handoff_and_resume erzwingt
+eine Pause und prüft die Identität der fortgesetzten Seite. Öffnung,
+einzelne native Aufrufe und abschließende Gruppierung können weiterhin
+länger blockieren. Eine unvollständige Seite darf nie veröffentlicht werden.

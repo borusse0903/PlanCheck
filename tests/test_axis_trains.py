@@ -246,11 +246,11 @@ def test_touching_named_trains_remain_independent(tmp_path):
     assert set(first.object_paths).isdisjoint(second.object_paths)
 
 
-@pytest.mark.parametrize("position", [(.1, .5), (.825, .5)])
-def test_layer_partition_includes_distant_train_and_skips_neighbor(tmp_path, monkeypatch, position):
+@pytest.mark.parametrize("position,label", [((.1, .5), "K"), ((.825, .5), "K"), ((.1, .5), "2")])
+def test_layer_partition_includes_distant_train_and_skips_neighbor(tmp_path, monkeypatch, position, label):
     from plancheck.gui import picking
 
-    drawing(tmp_path)
+    drawing(tmp_path, label=label)
     target = tmp_path / "marked.pdf"
     with pikepdf.open(tmp_path / "train.pdf") as pdf:
         page = pdf.pages[0]
@@ -259,7 +259,7 @@ def test_layer_partition_includes_distant_train_and_skips_neighbor(tmp_path, mon
         page.Resources.Properties = pikepdf.Dictionary(First=groups[0], Second=groups[1])
         pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=groups, D=pikepdf.Dictionary())
         page.Contents = pdf.make_stream(b"/OC /First BDC " + page.Contents.read_bytes() +
-                                        b" EMC /OC /Second BDC 30 55 m 170 55 l S 100 0 100 100 re f EMC")
+                                        b" EMC /OC /Second BDC 30 55 m 170 55 l S 0 0 200 100 re f EMC")
         pdf.save(target)
 
     session = picking.PickSession()

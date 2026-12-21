@@ -246,3 +246,47 @@ bleibt unteilbar. Keine Produktionsfreigabe. Eine spätere Zerlegung muss
 eine vollständige Objektadressierung sowie Form-, Clip- und Ebenenkontext
 erhalten. Arbeitszeiten bis zur Übergabe der Auswahl, scharfem Bild und
 Ende der Analyse getrennt berichten.
+
+## P.4.3 – Fortsetzbare Vorbereitung
+
+Die serielle Auswahl läuft in einem eigenen Interpreter. Zwischen Arbeitspaketen
+kann der Qt-Auftraggeber einen neuen Klick vorziehen. Die Rohobjektiteration
+und der erste Durchlauf der Normalisierung prüfen nach jeweils 32 Elementen
+die Zeit. Nach etwa 35 ms wird der Zustand zurückgestellt. Es werden weder
+laufende PDFium-Aufrufe unterbrochen noch native Zeiger übertragen. Der
+synchrone Vergleichs- und Exportpfad verwendet weiter die PDFium-Sperre.
+Der Auswahlprozess darf die fortsetzbare Extraktion nur in seinem einzigen
+Ausführungsthread betreiben.
+
+Maximal zwei offene Extraktionen bleiben im Prozess. Eine synchrone
+Vollanfrage verbraucht einen begonnenen Iterator derselben Dateigeneration.
+Unterbrechungen veröffentlichen keine Zwischenergebnisse im Gruppencache.
+Die neue Tabelle für Wurzelobjekte speichert kompakte Verweise auf die
+effektive Ebene und Sichtbarkeit. Nur eine Generation markierter Eingabedaten
+wird bis 64 MiB und höchstens 100.000 Mustereinträgen behalten. Eine Änderung
+der Datei oder Seite wechselt den Index. Verdeckte Objekte werden bei der
+Rahmenprüfung mit aktivierten Ebenen erneut beurteilt.
+
+Die Wiederverwendung einer vorbereiteten Rahmenbasis verringert die Kosten
+weiterer Ebenenzustände. Der erste Aufbau und die anschließende Darstellung
+bleiben teuer. Identische Objektanzahl zweier Vorschauen belegt keine
+identische Adressierung. Deshalb erfolgt keine pauschale Übertragung von
+Objektgruppen zwischen umgeschriebenen PDFs. Ein zweiter vollständiger
+Analyseprozess birgt zusätzliche Speicherkosten. Die hier gewählte
+kooperative Verarbeitung vermeidet die zweite Vollkopie, bietet aber keine
+harte Latenzgrenze. Strukturlesen, Musteraufbereitung, Ansprüche und die
+letzte Gruppierung bleiben teilweise unteilbar.
+
+Der native Pfadversuch in [tools/performance](../tools/performance/README.md)
+prüft Rohsegmente auf binäre Gleichheit. Transformation, Formkontext, Clip
+und Normalisierung sind nicht enthalten. Die isolierte Zeitersparnis
+rechtfertigt derzeit keinen neuen Binärbestandteil der Auslieferung.
+MuPDF und Poppler wurden nicht eingebunden. Für einen Austausch fehlen
+der Nachweis der Originalobjektidentität und eine Prüfung der Lizenz- und
+Weitergabebedingungen. Keine neue externe Abhängigkeit im Produkt.
+
+Bei der Abnahme getrennt messen, ob ein Klick eine bereits erkannte Gruppe
+an anderer Stelle oder eine wirklich andere Gruppe auswählt. Die gesamte
+Vorbereitung kann trotz kürzerer Eingabezeiten länger dauern. Die privaten
+Versuche und die [Fehlerfälle](Fehlerkatalog.md) belegen keine allgemeine
+Produktionsreife. Windows bleibt separat zu prüfen.
