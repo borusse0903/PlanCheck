@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from math import atan2, cos, degrees, radians, sin
 from statistics import median
 
-from shapely import set_precision
+from shapely import GeometryType, bounds, get_type_id, set_precision
 from shapely.geometry import LineString, box
 from shapely.ops import polygonize, unary_union
 from shapely.strtree import STRtree
@@ -14,16 +14,23 @@ _PITCH_TOLERANCE = .025
 _MIN_STROKES = 10
 
 
+def _line_bounds(items):
+    """Batch GEOS calls, preserving original indices and clipped geometry."""
+    for start in range(0, len(items), 4096):
+        candidates = [(i, item) for i, item in enumerate(items[start:start+4096], start)
+                      if item.kind == "line" and item.properties.get("dash_array_mm") == ()]
+        geoms = [item.comparison_geometry for _, item in candidates]
+        for (i, item), kind, box_bounds in zip(candidates, get_type_id(geoms), bounds(geoms).tolist()):
+            if kind == GeometryType.LINESTRING:
+                yield i, item, box_bounds
+
+
 def hatch_strips(items):
     """Yield source indices, rectangular support and pitch for regular strips."""
     references = Counter(ref for item in items for ref in item.object_paths)
     strokes = defaultdict(list)
     rails = [[], []]
-    for index, item in enumerate(items):
-        if (item.kind != "line" or item.comparison_geometry.geom_type != "LineString"
-                or item.properties.get("dash_array_mm") != ()):
-            continue
-        x0, y0, x1, y1 = item.comparison_geometry.bounds
+    for index, item, (x0, y0, x1, y1) in _line_bounds(items):
         along = int(y1 - y0 > x1 - x0)
         a, b, c, d = (y0, x0, y1, x1) if along else (x0, y0, x1, y1)
         if d - b > .005:
@@ -55,11 +62,7 @@ def compound_diagonal_strips(items):
     """Recover hatch strips emitted as many disconnected subpaths of one stroke."""
     rails = [[], []]
     candidates = defaultdict(list)
-    for index, item in enumerate(items):
-        if (item.kind != "line" or item.comparison_geometry.geom_type != "LineString"
-                or item.properties.get("dash_array_mm") != ()):
-            continue
-        x0, y0, x1, y1 = item.comparison_geometry.bounds
+    for index, item, (x0, y0, x1, y1) in _line_bounds(items):
         dx, dy = x1 - x0, y1 - y0
         if min(dx, dy) <= .005 and max(dx, dy) >= 3:
             rails[int(dy > dx)].append(index)

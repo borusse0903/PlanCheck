@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from math import hypot
 import re
 
+from shapely import get_coordinates
 from shapely.geometry import Point, box
 from shapely.strtree import STRtree
 
@@ -58,24 +59,33 @@ def _measurements(runs, stations, items, texts, across):
     return labels, members
 
 
-def dimension_groups(items, *, include_label_members=False):
+def dimension_groups(items, *, include_label_members=False, contested=None):
     """Yield groups of indices, ordered stations and their labels in sheet coordinates."""
     lines = {}
+    strokes = []
     texts = {}
     references = Counter(ref for item in items for ref in item.object_paths)
     for i, item in enumerate(items):
         if any(len(ref) != 1 for ref in item.object_paths):
             continue
         if item.kind == "line" and item.visible is None and item.properties.get("dash_array_mm") == ():
-            a, b = item.geometry.coords
-            dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
-            lines[i] = (a, b, dx, dy)
+            strokes.append(i)
         elif item.kind == "text" and item.text_origin is not None and item.properties.get("render_mode") in (0, 1, 2):
             value = item.properties["text"].strip()
             if re.fullmatch(r"[\d.,+<>≤≥\s\-mc]+", value):
                 texts[i] = value
-    if not lines or not texts:
+    if not strokes or not texts:
         return
+    for start in range(0, len(strokes), 4096):
+        batch = strokes[start:start+4096]
+        coordinates, owners = get_coordinates([items[i].geometry for i in batch], return_index=True)
+        if len(owners) != 2 * len(batch) or not (owners[0::2] == owners[1::2]).all():
+            pairs = [items[i].geometry.coords for i in batch]
+        else:
+            points = coordinates.tolist()
+            pairs = zip(map(tuple, points[::2]), map(tuple, points[1::2]))
+        for i, (a, b) in zip(batch, pairs):
+            lines[i] = (a, b, abs(b[0]-a[0]), abs(b[1]-a[1]))
     short = [i for i, (_, _, dx, dy) in lines.items() if 0.25 <= hypot(dx, dy) <= 12]
     text_ids = list(texts)
     line_index = STRtree([items[i].geometry for i in short])
@@ -154,6 +164,10 @@ def dimension_groups(items, *, include_label_members=False):
                 claims.append((members, points, tuple(labels), label_members,
                                tuple(tick for _, tick, _ in stations),
                                {support for _, _, support in stations}))
+    if contested is not None:
+        # Keep even rejected claims. Their competitors may live on a
+        # different layer when a carrier has no layer assignment.
+        contested.update(ref for members, *_ in claims for i in members for ref in items[i].object_paths)
     ownership = Counter(i for members, *_ in claims for i in members)
     support_ownership = Counter(i for *_, supports in claims for i in supports)
     for group in claims:

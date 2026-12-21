@@ -114,6 +114,15 @@ def _clip_paths(obj, matrix):
     )
 
 
+def _object_text(obj):
+    """Get most labels in a single call, retrying oversized strings."""
+    buf = (raw.FPDF_WCHAR * 128)()
+    size = raw.FPDFTextObj_GetText(obj, obj.textpage, buf, 256)
+    if not size or size >= 256 or size % 2:
+        return obj.extract()
+    return bytes(buf)[:size - 2].decode("utf-16-le")
+
+
 def _extract_element(obj, path, parent, image_digests, warnings, clips, patterns, layer_name):
     transform = parent.compose(Affine(*obj.get_matrix().get()))
     if obj.type == raw.FPDF_PAGEOBJ_PATH:
@@ -163,7 +172,7 @@ def _extract_element(obj, path, parent, image_digests, warnings, clips, patterns
     finally:
         font.close()
     return TextElement(
-        **common, text=obj.extract(), font_size=obj.get_font_size(),
+        **common, text=_object_text(obj), font_size=obj.get_font_size(),
         render_mode=mode if mode >= 0 else None, style=style, font_name=name,
     )
 
@@ -224,7 +233,7 @@ def _layer_info(obj, layers, details):
 
 def _walk(
     page, textpage, max_form_depth, warnings, image_digests, include_clips, layers, layer_details,
-    form=None, prefix=(), parent=Affine(), inherited_clips=(), patterns=None, inherited_layer=None,
+    form=None, prefix=(), parent=Affine(), inherited_clips=(), patterns=None, inherited_layer=None, train_layer=None, partition=None,
 ):
     objects = page.get_objects(max_depth=1, form=form, level=len(prefix), textpage=textpage)
     previous_clips = ()
@@ -234,6 +243,11 @@ def _walk(
             visible, layer_name = _layer_info(obj, layers, layer_details)
             layer_name = layer_name or inherited_layer
             if not visible:
+                continue
+            if partition and layer_name and layer_name != partition and obj.type != raw.FPDF_PAGEOBJ_FORM:
+                continue
+            if train_layer is not None and (layer_name != train_layer or
+                    obj.type not in (raw.FPDF_PAGEOBJ_PATH, raw.FPDF_PAGEOBJ_TEXT)):
                 continue
             clips = inherited_clips
             if include_clips:
@@ -254,7 +268,7 @@ def _walk(
                 transform = parent.compose(Affine(*obj.get_matrix().get()))
                 yield from _walk(
                     page, textpage, max_form_depth, warnings, image_digests, include_clips,
-                    layers, layer_details, obj, path, transform, clips, patterns, layer_name,
+                    layers, layer_details, obj, path, transform, clips, patterns, layer_name, partition=partition,
                 )
             elif obj.type in (raw.FPDF_PAGEOBJ_PATH, raw.FPDF_PAGEOBJ_TEXT, raw.FPDF_PAGEOBJ_IMAGE):
                 yield _extract_element(obj, path, parent, image_digests, warnings, clips, patterns, layer_name)
@@ -262,6 +276,36 @@ def _walk(
                 warnings.append(f"{path}: Nicht unterstützter PDFium-Objekttyp {obj.type}")
         except (pdfium.PdfiumError, ValueError) as error:
             warnings.append(f"{path}: {error}")
+
+
+def _frame_elements(page, elements, layers, patterns, clips):
+    """Frame detection only accepts unclipped, top-level solid paths.
+
+    Visible paths already have full provenance. Decode only missing ones,
+    including OCG-hidden paths. Keep original PDF paint order.
+    """
+    visible = {e.object_path: e for e in elements if isinstance(e, PathElement)
+               and len(e.object_path) == 1} if clips else {}
+    enabled = dict.fromkeys(layers, True)
+    for i in range(raw.FPDFPage_CountObjects(page)):
+        ref = (i,)
+        if ref in visible:
+            yield visible[ref]
+            continue
+        handle = raw.FPDFPage_GetObject(page, i)
+        if not handle or raw.FPDFPageObj_GetType(handle) != raw.FPDF_PAGEOBJ_PATH:
+            continue
+        obj = pdfium.PdfObject(handle, page=page, pdf=page.pdf)
+        try:
+            try:
+                mask = _clip_paths(obj, Affine())
+            except ValueError:
+                mask = ()
+            if not mask:
+                _, layer = _layer_info(obj, enabled, set())
+                yield _extract_element(obj, ref, Affine(), False, [], (), patterns, layer)
+        except (pdfium.PdfiumError, ValueError):
+            continue
 
 
 def _read_dimension_annotations(page):
@@ -294,7 +338,7 @@ def _read_dimension_annotations(page):
 def analyze_pdf(
     source: str | Path, *, password: str | None = None, max_form_depth: int = 32,
     image_digests: bool = False, include_clips: bool = True, page_index: int | None = None,
-    include_hidden_layers: bool = False,
+    include_hidden_layers: bool = False, _train_layer: str | None = None, _claim_ref=None,
 ) -> Document:
     """Analysiert alle Seiten in unrotierten PDF-Seitenkoordinaten."""
     if max_form_depth < 0:
@@ -320,9 +364,17 @@ def analyze_pdf(
                     textpage = page.get_textpage()
                     warnings = []
                     layer_details = set(layer_notes)
+                    partition = None
+                    if _claim_ref is not None:
+                        obj = raw.FPDFPage_GetObject(page, _claim_ref[0])
+                        if not obj:
+                            raise ValueError("Fehlender Gruppenanker")
+                        active, partition = _layer_info(obj, layers, layer_details)
+                        if not active or not partition:
+                            return Document(())
                     elements = tuple(_walk(
                         page, textpage, max_form_depth, warnings, image_digests, include_clips, layers, layer_details,
-                        patterns=patterns,
+                        patterns=patterns, train_layer=_train_layer, partition=partition,
                     ))
                     warnings.extend(sorted(layer_details))
                     model = Page(
@@ -330,12 +382,14 @@ def analyze_pdf(
                         elements, tuple(warnings),
                         dimension_annotations=tuple(_read_dimension_annotations(structural_page)),
                     )
-                    if layers and any(active is False for active in layers.values()):
+                    if partition:
+                        from .plan_frame import frame_candidates
+                        candidates = frame_candidates(page, model.bounds, unit, dict.fromkeys(layers, True))
+                        frame = detect_frame(replace(model, elements=tuple(candidates)))
+                        model = replace(model, frame_paths=tuple(e.object_path for e in frame))
+                    elif _train_layer is None and layers and any(active is False for active in layers.values()):
                         # A frame may have one edge on a layer that is off by default.
-                        all_elements = tuple(_walk(
-                            page, textpage, max_form_depth, [], False, True,
-                            dict.fromkeys(layers, True), set(), patterns=patterns,
-                        ))
+                        all_elements = tuple(_frame_elements(page, elements, layers, patterns, include_clips))
                         frame = detect_frame(replace(model, elements=all_elements))
                         model = replace(model, frame_paths=tuple(element.object_path for element in frame))
                     pages.append(model)

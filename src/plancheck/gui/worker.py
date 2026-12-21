@@ -22,6 +22,12 @@ def execute(bases, operation, path, args, session=None):
                     frozenset(map(tuple, marks)), mode, protect)
         return bases.fallbacks - before
     from .picking import pick_element, prepare_selection
+    if operation in ("extract", "claims"):
+        from .picking import _selection_page
+        state = _selection_page(path, *args)
+        if operation == "claims":
+            state.prepare_claims()
+        return state.pending is None
     if operation == "prepare":
         prepare_selection(path, *args)
         return None  # The geometry index stays in this process.
@@ -42,15 +48,19 @@ def main():
             path = Path(filename)
             if list(generation(path)[1:]) != stamp:
                 raise RuntimeError("PDF wurde geändert. Bitte neu öffnen.")
-            if op in ("prepare", "pick") and session is None:
-                from .picking import PickSession
-                session = PickSession()
+            if op in ("extract", "claims", "prepare", "pick") and session is None:
+                from . import picking
+                from ..normalize import StrokeCache
+                picking._strokes = StrokeCache()
+                session = picking.PickSession()
                 # Millions of short-lived geometry values. Restrict the
                 # adjusted collection cadence to this serial child process.
                 gc.set_threshold(50000, 20, 20)
             value = execute(bases, op, path, args, session)
             if list(generation(path)[1:]) != stamp:
                 raise RuntimeError("PDF wurde während der Berechnung geändert.")
+            if op in ("claims", "prepare"):
+                session.prepared = (path, args[0], *stamp)
             data = pickle.dumps((value, None), protocol=5)
         except Exception as exc:
             data = pickle.dumps((None, str(exc) or type(exc).__name__))

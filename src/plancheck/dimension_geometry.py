@@ -6,6 +6,7 @@ from math import dist, hypot
 import re
 from statistics import median
 
+from shapely import length as lengths
 from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
 
@@ -222,18 +223,21 @@ def geometric_dimension_groups(items, reserved, *, recover_displaced=False):
     """Recognize separate rows and yield only geometrically owned pieces."""
     lines = [i for i, item in enumerate(items) if item.kind == "line" and item.visible is None
              and item.properties.get("dash_array_mm") == ()]
-    short = [i for i in lines if .23 <= items[i].geometry.length <= 18]
+    sizes = lengths([items[i].geometry for i in lines]).tolist()
+    short = [i for i, size in zip(lines, sizes) if .23 <= size <= 18]
     texts = [i for i, item in enumerate(items) if item.kind == "text" and item.text_origin is not None
              and item.visible is None and item.properties.get("render_mode") in (0, 1, 2)
              and re.fullmatch(r"[\d.,+<>≤≥\s\-mc]+", item.properties["text"].strip())]
+    if not texts:
+        return
     mark_index = STRtree([items[i].geometry for i in short])
     text_index = STRtree([Point(items[i].text_origin) for i in texts])
     claims = []
-    for i in lines:
+    for i, size in zip(lines, sizes):
         if i in reserved:
             continue
         carrier = items[i].geometry
-        if carrier.length < 5 or not len(text_index.query(carrier, predicate="dwithin", distance=3.35)):
+        if size < 5 or not len(text_index.query(carrier, predicate="dwithin", distance=3.35)):
             continue
         length, project, point = _frame(carrier)
         stations = _end_marks(carrier, length, project, items, short, mark_index, {i})

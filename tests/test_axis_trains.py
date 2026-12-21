@@ -244,3 +244,33 @@ def test_touching_named_trains_remain_independent(tmp_path):
     second, _ = pick_element(path, 0, (296.34/340, 1-76.6/120), .4)
     assert isinstance(first, AxisSelection) and isinstance(second, AxisSelection)
     assert set(first.object_paths).isdisjoint(second.object_paths)
+
+
+@pytest.mark.parametrize("position", [(.1, .5), (.825, .5)])
+def test_layer_partition_includes_distant_train_and_skips_neighbor(tmp_path, monkeypatch, position):
+    from plancheck.gui import picking
+
+    drawing(tmp_path)
+    target = tmp_path / "marked.pdf"
+    with pikepdf.open(tmp_path / "train.pdf") as pdf:
+        page = pdf.pages[0]
+        groups = [pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=name))
+                  for name in ("Ink", "Other")]
+        page.Resources.Properties = pikepdf.Dictionary(First=groups[0], Second=groups[1])
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=groups, D=pikepdf.Dictionary())
+        page.Contents = pdf.make_stream(b"/OC /First BDC " + page.Contents.read_bytes() +
+                                        b" EMC /OC /Second BDC 30 55 m 170 55 l S 100 0 100 100 re f EMC")
+        pdf.save(target)
+
+    session = picking.PickSession()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(picking, "_selection_page", lambda *_: pytest.fail("unexpected full extraction"))
+            result = pick_element(target, 0, position, .4, session=session)
+        assert isinstance(result[0], AxisSelection)
+        assert len(result[0].object_paths) == 17
+        picking.prepare_selection(target, 0)
+        assert pick_element(target, 0, (.1, .5), .4) == result
+        assert pick_element(target, 0, (.825, .5), .4) == result
+    finally:
+        session.close()

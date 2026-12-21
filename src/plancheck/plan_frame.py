@@ -295,51 +295,54 @@ def _source_frames(path, modified, size, changed, device, inode):
     return replace(document, pages=tuple(replace(page, elements=detect_frame(page)) for page in document.pages))
 
 
-def preview_frames(source):
-    """Extract only possible sheet strokes, retaining original PDFium addresses."""
-    from ctypes import c_int
+def frame_candidates(page, bounds, unit, layers):
+    from ctypes import c_float, c_int
     import pypdfium2 as pdfium
     from pypdfium2 import raw
-    from .extract import _clip_paths, _extract_element, _layer_info, _layout_layers, _pdfium_lock
-    from .model import Affine, Document, Page
+    from .extract import _clip_paths, _extract_element, _layer_info
+    from .model import Affine
 
-    def candidates(page, bounds, unit, layers):
-        # _sides accepts up to 15% inset. Allow a tolerance on both
-        # ends for joins and fold marks touching the inner edge.
-        inset = [.15 * (bounds[i + 2] - bounds[i]) + 3 * .15 * 72 / (25.4 * unit)
-                 for i in range(2)]
-        parent = Affine()
-        fill, stroke = c_int(), c_int()
-        # Avoid allocating a PdfObject for every interior drawing operation.
-        # Keep the original root index even for non-path objects.
-        from ctypes import c_float
-        left, bottom, right, top = c_float(), c_float(), c_float(), c_float()
-        x0, y0 = bounds[0] + inset[0], bounds[1] + inset[1]
-        x1, y1 = bounds[2] - inset[0], bounds[3] - inset[1]
-        count = raw.FPDFPage_CountObjects(page)
-        if count < 0:
-            raise ValueError("Unbekannte Objektzahl")
-        for address in range(count):
-            handle = raw.FPDFPage_GetObject(page, address)
-            if not handle:
-                raise ValueError("Fehlendes Seitenobjekt")
-            if raw.FPDFPageObj_GetType(handle) != raw.FPDF_PAGEOBJ_PATH:
-                continue
-            if not raw.FPDFPageObj_GetBounds(handle, left, bottom, right, top):
-                raise ValueError("Unbekannte Objektgrenzen")
-            if x0 < left.value <= right.value < x1 and y0 < bottom.value <= top.value < y1:
-                continue
-            if not raw.FPDFPath_GetDrawMode(handle, fill, stroke):
-                raise ValueError("Unbekannter Zeichenmodus")
-            if fill.value or not stroke.value:
-                continue
-            obj = pdfium.PdfObject(handle, page=page, pdf=page.pdf)
-            if _clip_paths(obj, parent):
-                continue
-            _, layer = _layer_info(obj, layers, set())
-            item = _extract_element(obj, (address,), parent, False, [], (), None, layer)
-            if _solid_stroke(item):
-                yield item
+    # _sides accepts up to 15% inset. Allow a tolerance on both
+    # ends for joins and fold marks touching the inner edge.
+    inset = [.15 * (bounds[i + 2] - bounds[i]) + 3 * .15 * 72 / (25.4 * unit)
+             for i in range(2)]
+    parent = Affine()
+    fill, stroke = c_int(), c_int()
+    # Avoid allocating a PdfObject for every interior drawing operation.
+    # Keep the original root index even for non-path objects.
+    left, bottom, right, top = c_float(), c_float(), c_float(), c_float()
+    x0, y0 = bounds[0] + inset[0], bounds[1] + inset[1]
+    x1, y1 = bounds[2] - inset[0], bounds[3] - inset[1]
+    count = raw.FPDFPage_CountObjects(page)
+    if count < 0:
+        raise ValueError("Unbekannte Objektzahl")
+    for address in range(count):
+        handle = raw.FPDFPage_GetObject(page, address)
+        if not handle:
+            raise ValueError("Fehlendes Seitenobjekt")
+        if raw.FPDFPageObj_GetType(handle) != raw.FPDF_PAGEOBJ_PATH:
+            continue
+        if not raw.FPDFPageObj_GetBounds(handle, left, bottom, right, top):
+            raise ValueError("Unbekannte Objektgrenzen")
+        if x0 < left.value <= right.value < x1 and y0 < bottom.value <= top.value < y1:
+            continue
+        if not raw.FPDFPath_GetDrawMode(handle, fill, stroke):
+            raise ValueError("Unbekannter Zeichenmodus")
+        if fill.value or not stroke.value:
+            continue
+        obj = pdfium.PdfObject(handle, page=page, pdf=page.pdf)
+        if _clip_paths(obj, parent):
+            continue
+        _, layer = _layer_info(obj, layers, set())
+        item = _extract_element(obj, (address,), parent, False, [], (), None, layer)
+        if _solid_stroke(item):
+            yield item
+
+def preview_frames(source):
+    """Extract only possible sheet strokes, retaining original PDFium addresses."""
+    import pypdfium2 as pdfium
+    from .extract import _layout_layers, _pdfium_lock
+    from .model import Document, Page
 
     try:
         from math import isfinite
@@ -358,7 +361,7 @@ def preview_frames(source):
                 try:
                     bounds = page.get_bbox()
                     model = Page(i+1, bounds, page.get_rotation(), unit,
-                                 tuple(candidates(page, bounds, unit, layers)), ())
+                                 tuple(frame_candidates(page, bounds, unit, layers)), ())
                     pages.append(replace(model, elements=detect_frame(model)))
                 finally:
                     page.close()

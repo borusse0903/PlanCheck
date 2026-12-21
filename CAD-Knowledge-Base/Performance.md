@@ -174,3 +174,41 @@ In der Linux-Messung mit zehn Dokumenten und fünf frischen Fensterprozessen je 
 Alle 35 bekannten Schraffurpaare sind in beiden Reihenfolgen stabil. Vier weitere Abweichungen in 470 Maßproben betreffen eng benachbarte Ersatzpunkte auf zwei schraffierten Wandabschnitten mit Maßlinie. Die neue Serie entspricht jeweils dem isolierten Aufruf beider Stände. Das frühere Stapelergebnis schloss mehr Striche ein als beide Einzelaufrufe. Die fachliche Eigentümerfrage bleibt offen. Der Achsenkatalog blieb unverändert. Im Belastungslauf wurden 40 abgeschlossene Endzustände nach 1.000 Umschaltungen und 10.000 Ansichtsänderungen kontrolliert.
 
 Nachbesserung erforderlich. Die lange erste Auswahl hat Vorrang vor zusätzlichen spekulativen Vorbereitungen. Direkte Suche, Normalisierung und Markierung getrennt messen. Prüfen, wie sich zuerst der lokale Kandidatenbestand nachweislich vervollständigen lässt. Vor dem Übertragen einer Gruppe über Sichtbarkeitswechsel ihre Abhängigkeiten einschließlich Clip, Forminstanz und Nachbarschaft belegen.
+
+## P.4.1 – Erste Auswahl und Grenzen der Wiederverwendung
+
+Die GUI trennt Extraktion, eindeutige Maßansprüche und vollständige Gruppierung.
+Zwischen den Aufträgen kann ein Klick Vorrang erhalten. Eine laufende native
+Operation bleibt bis zur Rückkehr gebunden. Der serielle Auswahlprozess besitzt
+die PDFium-Seite. Bei der Messung getrennt erfassen, wann das Bild scharf ist,
+wann die Auswahl vorliegt und wann die gesamte Vorbereitung abgeschlossen ist.
+
+Eine kalte Auswahl auf einem benannten Wurzelobjekt darf die vollständige
+Ebene einschließlich nicht zugeordneter Geometrie untersuchen. Für Maßgruppen
+zählen konkurrierende Träger, für Achsstriche zusätzlich Rahmen, Faltbereich,
+andere Ansprüche und die Priorität von Endmarken. Die Achsköpfe benötigen
+auch entfernte Elemente derselben Gruppe. Ein Rechteck rund um den Mauszeiger
+reicht als Nachweis nicht aus. Bleibt die Zugehörigkeit offen, übernimmt die
+vollständige Auswertung. Neue Klassifikatoren müssen auch gegen diese
+Vorentscheidungen geprüft werden.
+
+Ein begrenzter Prozesscache hält Grundgeometrie einfacher unveränderter
+Striche. Zuschnitt, Sichtbarkeit und Gruppenzugehörigkeit werden erneut
+bestimmt. Koordinatenabfragen und Größenfilter nutzen gebündelte GEOS-Aufrufe.
+Ein Wechsel der PDF-Generation verwirft den räumlichen Klickindex.
+Ein dauerhafter Geometriecache wäre erst mit Inhalts-, Ebenen-, Parser- und
+Regelversion, Zugriffsschutz, Quoten und verlässlicher Löschung vertretbar.
+Er hilft beim ersten Öffnen unbekannter Dateien nicht. Native Erweiterungen
+für die Objektiteration benötigen einen Abgleich von Transformationen,
+Markierungen und Formobjekten sowie eine reproduzierbare Windows-Auslieferung.
+
+Für die Abnahme Sofortklick, Klick nach Ebenenwechsel, vorbereiteten Erstklick,
+Wiederholung und wechselnde Positionen getrennt bewerten. Prozessneustarts
+leeren den Betriebssystemcache nicht. CPU und Speicher über GUI und Kinder
+messen. Detaillierte Messungen und Zeichnungen verbleiben im privaten Archiv.
+
+Die Messreihe bestätigt schnellere erste Auswahlen in den schweren Fällen.
+Das Ziel für die vollständige Vorbereitung wurde verfehlt. Historischer
+Vergleich und unmittelbar gepaarte Läufe unterscheiden sich in der Richtung.
+Die Optimierung bleibt auf dem Entwicklungszweig. Siehe auch
+[Fehlerkatalog](Fehlerkatalog.md) und [lokale Diagnose](../tools/performance/README.md).

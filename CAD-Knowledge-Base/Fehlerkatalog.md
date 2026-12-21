@@ -181,3 +181,14 @@ Ein Treffer im Inneren einer geschlossenen Fläche belegte die übrigen Striche 
 ### P.4 · Lebensdauer der Auswahlseite
 
 Vorher musste jede direkte Suche eine Seite neu öffnen. Eine Wiederverwendung ohne Seiten- und Dateigrenze könnte fremde Objekte liefern. test_pick_session_isolates_pages_and_generations vergleicht wiederholte Suchpunkte, gedrehte Folgeseite, Rückkehr und Kopie mit neuer Identität. Eine unmarkierte Datei bleibt nach dem Klick geschlossen. Der Vergleich und der Export erhalten keine lebenden Auswahlseiten.
+
+### P.4.1 – Große Hintergrundfläche erzwingt Vollanalyse
+
+Ein direkt getroffener Strich kann vor mehreren Füllflächen liegen. Eine
+pauschale Mehrdeutigkeitsprüfung blockiert dann die frühe Gruppenauswahl.
+Die beiden Achsenerkenner verwenden gefüllte Pfade nur als Punkte bis 0,3 mm.
+Größere Füllungen auf Seitenebene dürfen daher bei dieser Konkurrenzprüfung
+ausgenommen werden. Die normale Trefferreihenfolge bleibt erhalten. Maßgeblich
+ist die Größe auf dem Blatt einschließlich UserUnit. Bei einer Änderung der
+Endmarkenregeln diese Grenze in der Klickauswahl mitprüfen. Regressionstest
+in test_axis_trains.py mit separat markierter Fläche und entferntem Achskopf.

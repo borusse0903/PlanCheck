@@ -843,15 +843,31 @@ class Window(QMainWindow):
         self.selection_preloaded[index] = key
         self.selection_preparing[key] = None
 
-        def ready(_value, _error):
-            # An optional preload must not show an error for an unclicked plan.
-            # The normal picking job handles errors if there is a pending click.
-            pending = self.selection_preparing.pop(key)
-            if pending is not None:
-                pending()
+        # Yield the serial lane at safe checkpoints. A click for the same
+        # page consumes completed stages before speculative work continues.
+        staged = prepare_selection is picking.prepare_selection and pick_element is picking.pick_element
+        steps = iter(("extract", "claims", "prepare") if staged else ("prepare",))
+        revision = canvas.document_revision
 
-        self.analysis.submit(("prepare", index), partial(self._selection_work, "prepare", *key),
-                             ready, priority=-1)
+        def submit(operation):
+            self.analysis.submit(("prepare", index), partial(self._selection_work, operation, *key),
+                                 ready, priority=-1)
+
+        def ready(done, error):
+            waiting = self.selection_preparing[key]
+            following = next(steps, None)
+            current = (not self.closing and canvas.document_revision == revision
+                       and (canvas.path, canvas.index) == key and index not in self.pending_layers)
+            if error is None and current and done is not True and following and waiting is None:
+                submit(following)
+                return
+            self.selection_preparing.pop(key)
+            if self.selection_preloaded[index] == key and (error or (following and not done)):
+                self.selection_preloaded[index] = None
+            if waiting is not None:
+                waiting()
+
+        submit(next(steps))
 
     def _pick_plan_element(self, index, point, tolerance):
         self.pick_revision += 1
@@ -917,6 +933,11 @@ class Window(QMainWindow):
                     def complete(hit, error):
                         pending = self.selection_preparing.pop(key)
                         ready(hit, error)
+                        if (current() and error is None and pending is None
+                                and self.selection_preloaded[index] != key
+                                and prepare_selection is picking.prepare_selection
+                                and pick_element is picking.pick_element):
+                            self.plan_preload_timer.start()
                         if pending is not None:
                             pending()
 

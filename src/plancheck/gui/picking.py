@@ -31,7 +31,7 @@ from .pattern_picking import PatternIndex
 
 from ..extract import analyze_pdf, _clip_paths, _color, _mark_string, _pdfium_lock, _segments
 from ..model import Affine, PathElement, TextElement
-from ..normalize import normalize_page, _sheet_transform, _styles
+from ..normalize import normalization_stages, _sheet_transform, _styles
 from ..pdf_content import instruction
 from ..pdf_layers import read_layers
 from ..plan_frame import detect_frame
@@ -88,7 +88,17 @@ def _tag_object_layers(pdf, page):
                 owner.write(pikepdf.unparse_content_stream(output))
             owner.Resources = updated
 
-    if "/Contents" in page.obj:
+    def needs_marks(resources, seen):
+        for node in resources.get("/XObject", {}).values():
+            if node.get("/OC") is not None:
+                return True
+            if node.get("/Subtype") == pikepdf.Name.Form and node.objgen not in seen:
+                seen.add(node.objgen)
+                if needs_marks(node.get("/Resources", resources), seen):
+                    return True
+        return False
+
+    if "/Contents" in page.obj and needs_marks(page.resources, set()):
         rewrite(page, page.resources)
 
 
@@ -130,7 +140,10 @@ def _nearby(page, form, point, tolerance, grid, parent=Affine()):
     if count < 0:
         raise pdfium.PdfiumError("Objektanzahl fehlt")
     if grid.get("count") != count:
+        scale = grid.get("mm_per_unit")
         grid.clear()
+        if scale is not None:
+            grid["mm_per_unit"] = scale
         bounds = [c_float() for _ in range(4)]
         for index in range(count):
             obj = get(owner, index)
@@ -218,6 +231,12 @@ def _hit(page, form, parent, prefix, point, tolerance, layers, inherited=None, c
                 candidates.append((found, obj))
             elif obj.type == raw.FPDF_PAGEOBJ_PATH and (found[0] or found[2] <= .05):
                 candidates.append((found, None))
+                if found[0] and not prefix and grid is not None:
+                    # Both axis classifiers accept filled paths only as terminal
+                    # dots up to 0.3 mm. Keep them in the normal hit ordering.
+                    span = max(right-left, top-bottom)
+                    if span * grid.get("mm_per_unit", 0) > .300001:
+                        grid.setdefault("background", set()).add(path)
         # Fill interiors are a fallback. Keep paint order on equal hits,
         # except that competing strokes are ranked by centerline distance.
         if (best is None or found[:2] < best[:2]
@@ -469,6 +488,11 @@ def _early_labels(groups, texts, frame):
     return labels
 
 
+# Set only in the serial worker entry point. Comparison and export use
+# independent data, and no document cache survives the worker process.
+_strokes = None
+
+
 class _SelectionPage:
     """Defer normalization for direct, uncontested named axis labels."""
 
@@ -482,12 +506,44 @@ class _SelectionPage:
         self.labels = _early_labels(groups, texts, {e.object_path for e in frame})
         self.pending = (page, sheet, texts, paths, groups, frame)
         self.result = None
+        self.stages = None
+        self.settled = {}
+
+    def _claims(self):
+        if self.stages is not None or self.pending is None:
+            return
+        page, sheet, texts, paths, _, _ = self.pending
+        stages = normalization_stages(page, frozenset({"line", "curve", "dimension", "hatch", "text"}),
+                                      .1, geometric_dimensions=True, preserve_hatch_segments=True, reusable=_strokes)
+        settled = {}
+        for item in next(stages):
+            selection = _native_dimension_selection(item, texts, sheet, paths)
+            if isinstance(selection, NativeDimensionSelection):
+                for ref in item.object_paths:
+                    if ref not in paths or paths[ref].tiling_pattern is None:
+                        settled[ref] = selection
+        self.settled = settled
+        self.stages = stages
+
+    def prepare_claims(self):
+        with self.lock:
+            self._claims()
+
+    def dimension(self, ref):
+        with self.lock:
+            self._claims()
+            return self.settled.get(ref)
 
     def complete(self):
         with self.lock:
             if self.pending is not None:
-                self.result = _complete_selection(*self.pending)
+                self._claims()
+                stages, self.stages = self.stages, None
+                primitives, _ = next(stages)
+                stages.close()
+                self.result = _complete_selection(*self.pending, primitives)
                 self.pending = None
+                self.settled.clear()
             return self.result
 
 
@@ -497,10 +553,8 @@ def _group_selections(source, index, modified, size, changed, device, inode):
     return _SelectionPage(page)
 
 
-def _complete_selection(page, sheet, texts, paths, groups, frame):
+def _complete_selection(page, sheet, texts, paths, groups, frame, primitives):
     sheet_to_pdf = sheet.inverse()
-    primitives, _ = normalize_page(page, frozenset({"line", "curve", "dimension", "hatch", "text"}), .1,
-                                   geometric_dimensions=True, preserve_hatch_segments=True)
     compound_paths = {
         element.object_path for element in page.elements
         if isinstance(element, PathElement)
@@ -692,6 +746,7 @@ def _pick_source(source, index, modified, size, changed, device, inode):
     layers = {}
     tagged_source = source
     with pikepdf.open(source) as structure:
+        scale = float(structure.pages[index].obj.get("/UserUnit", 1)) * 25.4 / 72
         dimensions = tuple(_dimension_annotations(structure.pages[index]))
         for number, layer in enumerate(read_layers(structure)):
             # PDFium's mark getter can lose non-ASCII PDF string characters.
@@ -703,11 +758,13 @@ def _pick_source(source, index, modified, size, changed, device, inode):
             buffer = BytesIO()
             structure.save(buffer, compress_streams=False)
             tagged_source = buffer.getvalue()
-    return tagged_source, layers, dimensions, {}
+    return tagged_source, layers, dimensions, {"mm_per_unit": scale}
 
 
 class PickSession:
     """One live PDFium page owned exclusively by the serial selection worker."""
+
+    prepared = None
 
     def __init__(self):
         self.document = self.page = self.grid = None
@@ -750,12 +807,79 @@ def _pick_page(source, index, grid, session):
                 owner.close()
 
 
+def _named_label(page, obj):
+    text = page.get_textpage()
+    try:
+        buf = (raw.FPDF_WCHAR * 32)()
+        size = raw.FPDFTextObj_GetText(obj, text, buf, 64)
+        if not 2 < size < 64 or size % 2:
+            return False
+        value = bytes(buf)[:size-2].decode("utf-16-le", errors="replace").strip()
+        return len(value) <= 10 and any(c.isalpha() and c not in "mc" for c in value)
+    finally:
+        text.close()
+
+
+def _train_labels(source, index, layer):
+    # trains() partitions exactly by (parent object path, effective layer).
+    # Read the complete root partition so that even distant heads are present.
+    page, = analyze_pdf(source, page_index=index, _train_layer=layer).pages
+    texts = {e.object_path: e for e in page.elements if isinstance(e, TextElement)}
+    paths = {e.object_path: e for e in page.elements if isinstance(e, PathElement)}
+    # Frame detection admits only PathElement, never the clicked text.
+    return _early_labels(trains(paths, texts, _sheet_transform(page)), texts, set())
+
+
+def _partition_selections(source, index, ref):
+    """Only accept exclusive claims for a complete named layer plus unassigned ink."""
+    document = analyze_pdf(source, page_index=index, _claim_ref=ref)
+    if not document.pages:
+        return {}
+    page, = document.pages
+    layer = next((e.layer_name for e in page.elements if e.object_path == ref), None)
+    if not layer:
+        return {}
+    sheet = _sheet_transform(page)
+    texts = {e.object_path: e for e in page.elements if isinstance(e, TextElement)}
+    paths = {e.object_path: e for e in page.elements if isinstance(e, PathElement)}
+    contested = set(page.frame_paths or ())
+    stages = normalization_stages(page, frozenset({"line", "curve", "dimension", "hatch", "text"}),
+                                  .1, preserve_hatch_segments=True, isolated_layer=layer,
+                                  reusable=_strokes, contested=contested)
+    try:
+        result = {}
+        for item in next(stages):
+            selection = _native_dimension_selection(item, texts, sheet, paths)
+            if isinstance(selection, NativeDimensionSelection):
+                for member in item.object_paths:
+                    if member not in paths or paths[member].tiling_pattern is None:
+                        result[member] = selection
+        # Only interior train strokes can bypass full visible-frame detection.
+        # Frame and fold marks remain within the candidate border band.
+        left, bottom, right, top = page.bounds
+        pad = 3 * .15 * 72 / (25.4 * page.user_unit)
+        dx, dy = .15 * (right-left) + pad, .15 * (top-bottom) + pad
+        for members in trains(paths, texts, sheet):
+            axis = AxisSelection(members)
+            for member in members:
+                stroke = paths.get(member)
+                if (stroke is None or stroke.layer_name != layer or member in contested
+                        or stroke.tiling_pattern is not None or len(member) != 1):
+                    continue
+                x, y, u, v = stroke.bounds
+                if left+dx < x <= u < right-dx and bottom+dy < y <= v < top-dy:
+                    result[member] = axis
+        return result
+    finally:
+        stages.close()
+
+
 def pick_element(source, index, position, tolerance, *, session=None):
     source = Path(source)
     stat = source.stat()
     tagged_source, layers, dimensions, grid = _pick_source(
         source.resolve(), index, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns,
-                             stat.st_dev, stat.st_ino)
+        stat.st_dev, stat.st_ino)
     with _pick_page(tagged_source, index, grid, session) as page:
         x, y = c_double(), c_double()
         steps = 100_000
@@ -771,6 +895,9 @@ def pick_element(source, index, position, tolerance, *, session=None):
         pixel_only = False
         hit = _hit(page, None, Affine(), (), QPointF(x.value, y.value), tolerance, layers,
                    candidates=candidates, grid=grid)
+        local_label = (session is not None and hit is not None and hit[4] and len(hit[3]) == 1
+                       and len(candidates) == 1 and candidates[0][1] is not None
+                       and not grid.get("grouped") and _named_label(page, candidates[0][1]))
         # Inspect the live text object before closing the page. Group
         # preparation must stay outside the non-reentrant PDFium lock.
         if hit is not None and len(candidates) > 1:
@@ -789,9 +916,35 @@ def pick_element(source, index, position, tolerance, *, session=None):
                     break
     if hit is None:
         return None
+    cold = (session is not None and not grid.get("grouped")
+            and session.prepared != (source.resolve(), index, stat.st_dev, stat.st_ino,
+                                      stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+    if local_label and cold:
+        if grid.get("label_layer") != hit[4]:
+            grid["labels"] = _train_labels(source, index, hit[4])
+            grid["label_layer"] = hit[4]
+        if hit[3] in grid["labels"]:
+            return grid["labels"][hit[3]], hit[4]
+    if (cold and hit[4] and len(hit[3]) == 1 and not local_label
+            and all(h == hit or (h[0] and h[3] in grid.get("background", ()))
+                    for h, _ in candidates)):
+        if "local_selections" not in grid:
+            try:
+                grid["local_selections"] = _partition_selections(source, index, hit[3])
+            except (ValueError, pdfium.PdfiumError, pikepdf.PdfError):
+                grid["local_selections"] = {}
+        if hit[3] in grid["local_selections"]:
+            return grid["local_selections"][hit[3]], hit[4]
     state = _selection_page(source, index)
+    grid["grouped"] = True
     if len(candidates) <= 1 and hit[3] in state.labels:
         return state.labels[hit[3]], hit[4]
+    # The legacy recognizer owns all ink in each claimed object path.
+    # An additional axis hit can still change precedence at a crossing.
+    if len(candidates) <= 1 and state.pending is not None:
+        dimension = state.dimension(hit[3])
+        if dimension is not None:
+            return dimension, hit[4]
     lines, objects, patterns, hatches, inverse, dimensions, paths = state.complete()
     if pixel_only and isinstance(objects.get(hit[3]), (NativeDimensionSelection, AxisSelection)):
         candidates.clear()

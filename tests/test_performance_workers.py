@@ -576,3 +576,38 @@ def test_hatch_miss_does_not_prejudge_another_point(monkeypatch):
     for x in (1, 2, 1):
         assert not index.pick((1,), (x, x), .1)
     assert calls == [1, 2]
+
+
+def test_continuation_reuses_only_exact_raw_strokes(tmp_path, monkeypatch):
+    from plancheck.gui import picking
+    from plancheck.normalize import StrokeCache
+
+    cache = StrokeCache(limit=1)
+    monkeypatch.setattr(picking, "_strokes", cache)
+    for n, y in enumerate((30, 30, 40)):
+        path = tmp_path / f"stroke-{n}.pdf"
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(100, 100))
+            page.Contents = pdf.make_stream(f"5 {y} m 90 {y} l S 5 80 m 90 80 l S".encode())
+            pdf.save(path)
+        state = picking._selection_page(path, 0)
+        state.prepare_claims()
+        assert state.stages is not None
+        result = state.complete()
+        assert state.stages is None and state.complete() is result
+        assert len(cache.entries) == 1
+        assert picking.pick_element(path, 0, (.5, 1-y/100), .1)[0] == (0,)
+    assert (cache.hits, cache.misses) == (1, 2)
+
+
+def test_long_text_keeps_unicode_buffer_fallback(tmp_path):
+    from plancheck.extract import analyze_pdf
+
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(2000, 100))
+        page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F=pikepdf.Dictionary(
+            Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Courier)))
+        page.Contents = pdf.make_stream(b"BT /F 6 Tf 10 30 Td (" + b"AB" * 170 + b") Tj ET")
+        path = tmp_path / "long.pdf"
+        pdf.save(path)
+    assert analyze_pdf(path).pages[0].elements[0].text == "AB" * 170

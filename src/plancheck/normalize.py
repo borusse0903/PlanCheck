@@ -774,6 +774,52 @@ def _axis_primitives(page, sheet, items):
 def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False,
                    join_across_layers=False, experimental_dimensions=False, geometric_dimensions=False,
                    preserve_hatch_segments=False, compare_clipped_hatches=False, classify_axes=False):
+    stages = normalization_stages(
+        page, kinds, tolerance, ignore_colors=ignore_colors, join_across_layers=join_across_layers,
+        experimental_dimensions=experimental_dimensions, geometric_dimensions=geometric_dimensions,
+        preserve_hatch_segments=preserve_hatch_segments, compare_clipped_hatches=compare_clipped_hatches,
+        classify_axes=classify_axes)
+    next(stages)
+    return next(stages)
+
+
+class StrokeCache:
+    """One bounded prefix of simple strokes in the serial selection worker.
+
+    Reuse only raw primitives. Re-evaluate clipping, visibility, joins and
+    ownership even for unchanged ink after a layer transition.
+    """
+
+    def __init__(self, limit=16384):
+        self.limit = limit
+        self.entries = {}
+        self.hits = self.misses = 0
+
+    def accepts(self, element):
+        return (not element.clip_paths and not element.tiling_pattern
+                and not element.style.fill_rule and element.style.dash_array == ()
+                and len(element.segments) == 2 and element.segments[0].kind == "move"
+                and element.segments[1].kind == "line" and len(element.object_path) == 1
+                and element.object_path[0] < self.limit)
+
+    def read(self, page, sheet, element, kinds, tolerance):
+        key = (sheet, page.user_unit, page.rotation, element, kinds, tolerance)
+        ref = element.object_path
+        old = self.entries.get(ref)
+        if old is not None and key == old[0]:
+            self.hits += 1
+            return old[1]
+        self.misses += 1
+        items = tuple(_path_primitives(page, sheet, element, kinds, tolerance))
+        self.entries[ref] = key, items
+        return items
+
+
+def normalization_stages(page: Page, kinds: frozenset[str], tolerance: float, *, ignore_colors=False,
+                   join_across_layers=False, experimental_dimensions=False, geometric_dimensions=False,
+                   preserve_hatch_segments=False, compare_clipped_hatches=False, classify_axes=False,
+                   reusable=None, isolated_layer=None, contested=None):
+    """Yield settled legacy claims, then the full result without replay."""
     requested = kinds
     kinds = kinds | {"line", "text", "area", "hatch", "curve"}
     sheet = _sheet_transform(page)
@@ -823,7 +869,11 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
                     if compare_clipped_hatches:
                         transverse_clips[element.object_path] = bounds
             try:
-                for item in _path_primitives(page, sheet, element, kinds, tolerance):
+                if reusable is not None and reusable.accepts(element):
+                    raw_items = reusable.read(page, sheet, element, kinds, tolerance)
+                else:
+                    raw_items = _path_primitives(page, sheet, element, kinds, tolerance)
+                for item in raw_items:
                     clipped = _apply_clip(replace(item, layer_name=element.layer_name), mask)
                     if clipped is not None:
                         if (compare_clipped_hatches and clipped.kind == "hatch" and element.pattern_cell
@@ -923,9 +973,37 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
     curves = _merge_curves([item for item in strokes if item.kind == "curve"])
     result = [item for item in items if item.kind not in {"line", "curve"}] + lines + list(curves)
     grouped = set()
-    dimension_claims = dimension_groups(result, include_label_members=experimental_dimensions)
+    if isolated_layer:
+        # A carrier with no layer can consume labels and marks across
+        # partitions. Its search extends at most 5 mm beyond its endpoints
+        # and 3.15 mm sideways. Bound all such competitors conservatively.
+        from shapely import STRtree
+        unassigned = STRtree([v.geometry for v in result if v.kind == "line" and not v.layer_name
+                              and v.visible is None and v.properties.get("dash_array_mm") == ()
+                              and v.geometry.length >= 5 and all(len(ref) == 1 for ref in v.object_paths)])
+
+        def independent(v):
+            if v.layer_name != isolated_layer:
+                return False
+            geom = v.geometry
+            if v.text_origin is not None:
+                x, y = v.text_origin
+                region = box(x-6, y-6, x+6, y+6)
+            else:
+                x, y, u, w = geom.bounds
+                region = box(x-6, y-6, u+6, w+6)
+            return not len(unassigned.query(region))
+
+        if contested is not None and len(unassigned):
+            for v in result:
+                if v.layer_name == isolated_layer and not independent(v):
+                    contested.update(v.object_paths)
+
+    dimension_claims = dimension_groups(result, include_label_members=experimental_dimensions, contested=contested)
     source_counts = Counter(ref for item in result for ref in item.object_paths) if experimental_dimensions else {}
     for members, stations, labels, *details in dimension_claims:
+        if isolated_layer and not all(independent(result[i]) for i in members):
+            continue
         grouped.update(members)
         label_members, tick_members = details if details else ((), ())
         origin = stations[0]
@@ -940,6 +1018,11 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
             dimension_ticks=tuple(result[j].geometry for j in tick_members),
             partial_object_paths=tuple(ref for ref in paths if counts[ref] < source_counts.get(ref, 0)),
         ))
+    # All references in a non-experimental claim are exclusively owned.
+    # The following classifiers receive the remaining primitives only.
+    yield tuple(dimensions)
+    if isolated_layer:
+        return
     if geometric_dimensions or experimental_dimensions:
         references = Counter(ref for item in result for ref in item.object_paths)
         additional = list(geometric_dimension_groups(
@@ -961,7 +1044,8 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
             ))
     if requested == {"dimension"}:
         dimensions.sort(key=lambda item: (item.geometry.bounds, item.object_paths))
-        return dimensions, warnings
+        yield dimensions, warnings
+        return
     remaining = [item for i, item in enumerate(result) if i not in grouped]
     framed = set()
     hatches = curved_hatches
@@ -1019,4 +1103,4 @@ def normalize_page(page: Page, kinds: frozenset[str], tolerance: float, *, ignor
         result.extend(axes)
     result = list(_join_continuous_lines(recognize_line_patterns(group_text(result)), across_layers=join_across_layers))
     result.sort(key=lambda item: (item.kind, item.comparison_geometry.bounds, item.object_paths))
-    return result, warnings
+    yield result, warnings
