@@ -310,16 +310,31 @@ def preview_frames(source):
                  for i in range(2)]
         parent = Affine()
         fill, stroke = c_int(), c_int()
-        for address, obj in enumerate(page.get_objects(max_depth=1)):
-            if obj.type != raw.FPDF_PAGEOBJ_PATH:
+        # Avoid allocating a PdfObject for every interior drawing operation.
+        # Keep the original root index even for non-path objects.
+        from ctypes import c_float
+        left, bottom, right, top = c_float(), c_float(), c_float(), c_float()
+        x0, y0 = bounds[0] + inset[0], bounds[1] + inset[1]
+        x1, y1 = bounds[2] - inset[0], bounds[3] - inset[1]
+        count = raw.FPDFPage_CountObjects(page)
+        if count < 0:
+            raise ValueError("Unbekannte Objektzahl")
+        for address in range(count):
+            handle = raw.FPDFPage_GetObject(page, address)
+            if not handle:
+                raise ValueError("Fehlendes Seitenobjekt")
+            if raw.FPDFPageObj_GetType(handle) != raw.FPDF_PAGEOBJ_PATH:
                 continue
-            box = obj.get_bounds()
-            if all(bounds[i] + inset[i] < box[i] <= box[i+2] < bounds[i+2] - inset[i]
-                   for i in range(2)):
+            if not raw.FPDFPageObj_GetBounds(handle, left, bottom, right, top):
+                raise ValueError("Unbekannte Objektgrenzen")
+            if x0 < left.value <= right.value < x1 and y0 < bottom.value <= top.value < y1:
                 continue
-            if not raw.FPDFPath_GetDrawMode(obj, fill, stroke):
+            if not raw.FPDFPath_GetDrawMode(handle, fill, stroke):
                 raise ValueError("Unbekannter Zeichenmodus")
-            if fill.value or not stroke.value or _clip_paths(obj, parent):
+            if fill.value or not stroke.value:
+                continue
+            obj = pdfium.PdfObject(handle, page=page, pdf=page.pdf)
+            if _clip_paths(obj, parent):
                 continue
             _, layer = _layer_info(obj, layers, set())
             item = _extract_element(obj, (address,), parent, False, [], (), None, layer)

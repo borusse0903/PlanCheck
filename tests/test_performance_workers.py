@@ -470,3 +470,67 @@ def test_cancel_only_on_return_to_complete_overview(tmp_path):
     assert canvas.cancel_level.is_set()
     canvas.rendering = False
     canvas.close()
+
+
+def test_frame_preparation_reused_and_bounded(tmp_path, monkeypatch):
+    from plancheck.gui import frame_base
+    from plancheck.gui.worker import execute
+
+    sources = [tmp_path / f"sheet-{i}.pdf" for i in range(3)]
+    for source in sources:
+        document(source)
+    calls = []
+    original = frame_base._build
+
+    def track(source):
+        calls.append(source)
+        return original(source)
+
+    monkeypatch.setattr(frame_base, "_build", track)
+    bases = FrameBases()
+    for path in sources:
+        execute(bases, "prepare_frames", path, ())
+        bases.write(path, tmp_path / "view.pdf", {}, frozenset(), "original", True)
+    assert calls == sources
+    assert len(bases.entries) == 2
+    assert generation(sources[0]) not in bases.entries
+    old = generation(sources[-1])
+    with sources[-1].open("ab") as stream:
+        stream.write(b"\n")
+    with pytest.raises(RuntimeError):
+        bases.prepare(sources[-1], old)
+    bases.prepare(sources[-1])
+    assert len(calls) == 4
+
+
+def test_frame_intent_does_not_speculate_across_plans(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    win = Window(QSettings(str(tmp_path / "frame.ini"), QSettings.IniFormat))
+    win.show()
+    source = tmp_path / "one.pdf"
+    other = tmp_path / "two.pdf"
+    document(source)
+    document(other)
+    from plancheck.gui.backend import inspect_plan
+    calls = []
+    canvas = win.previews[0].canvas
+    monkeypatch.setattr(win.layers, "underMouse", lambda: True)
+    monkeypatch.setattr(canvas, "is_sharp", lambda: True)
+    monkeypatch.setattr(win.documents, "submit", lambda key, *a, **k: calls.append(key))
+    try:
+        canvas.timer.stop()
+        win.paths[0] = source
+        win.generations[0] = generation(source)
+        win.plans[0] = inspect_plan(source)
+        win.paths[1] = other
+        win.generations[1] = generation(other)
+        win._prepare_layer_base()
+        win.paths[1] = None
+        win.pending_layers.add(0)
+        win._prepare_layer_base()
+        assert not calls
+        win.pending_layers.clear()
+        win._prepare_layer_base()
+        assert calls == [("frames", 0)]
+    finally:
+        win.close()

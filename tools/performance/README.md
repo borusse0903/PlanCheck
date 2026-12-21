@@ -99,3 +99,9 @@ etwa sekündlich kumulierte CPU-Zeit des Hauptprozesses und ausstehende Aufträg
 Die Diagnosedaten enthalten keine Bilder, Eingabetexte oder Dokumentpfade.
 Die Protokollierung kostet selbst Zeit. Monitorlatenz und physische Bildrate
 lassen sich daraus allein nicht bestimmen.
+
+### P.3.2 · Ebenen unter Windows
+
+Im Projekt mit aktiver GUI-Umgebung Ebenen.cmd öffnen, lokale PDF auswählen und das Konsolenfenster bis zum Abschluss offen lassen. Die lokale JSONL-Datei im Benutzerordner protokolliert zuerst die Inspektion, dann den Wechsel der ersten sichtbaren Ebene (ersatzweise der ersten Ebene) in zwei temporären Kopien. cold baut eine neue geschützte Basis, warm verwendet dieselbe Sitzung. Die Originaldatei bleibt unverändert. Zeiten in Sekunden. write umfasst den Aufbau, detach_frames umfasst preview_frames und gegebenenfalls rewrite_preview. Diese Werte nicht addieren. overview endet beim Übersichtsbild der ersten Seite. Einträge error und fallbacks gesondert prüfen.
+
+Für die interaktive Messung Navigation.cmd separat starten. Im ersten Durchlauf direkt schalten, im zweiten nach längerer Pause mit dem Mauszeiger über der Ebenenliste. Im dritten Durchlauf denselben Zustand erneut aufrufen. Die Zeilen layers zeigen Änderungen der Anforderungsnummern, ausstehende Ansichten, Cachetreffer und Rückfälle. Das 16-ms-Abtastraster kann kurze Übergänge übersehen. Paint mit sharp=true für die neue Dokumentgeneration kennzeichnet die Kachelbereitschaft. Die Dateien werden lokal gespeichert. Keine PDF, Ebenenbezeichnungen oder Dateipfade werden in den Messbericht übernommen.

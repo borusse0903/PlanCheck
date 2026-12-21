@@ -169,3 +169,7 @@ Die ursprünglichen historischen Einträge bleiben unverändert. Die Testfälle 
 - Gegenprobe. Gerundete untere Ecken mischen beim Zeichnen noch Hintergrund und vorherige Zoomstufe ein. In zehn separat aufgenommenen Bildpaaren lagen alle Unterschiede innerhalb der beiden unteren 12 × 12 Pixel. Nach Entfernen älterer Zoomstufen in beiden Vergleichsarmen blieben keine Abweichungen. Die Referenzen bleiben unverändert.
 - Abhilfe. Sichtbare Kacheln nur beim Rückweg zu einer vollständig deckenden Übersicht verwerfen. Vorladen und verworfene Seitensitzungen gesondert behandeln. Keine harte Thread-Unterbrechung.
 - Lasttest der Ebenenanzeige. Ein synthetischer Test griff nach erfolgter Auswahl vor dem Aufbau der Ebenenknöpfe auf einen Knopf zu. Die Ebenenermittlung läuft unabhängig vom ersten Bild. Der Test wartet jetzt vor dem unveränderten Symbolvergleich auf das Steuerelement.
+
+## P.3.2 · Erste Ebenenänderung
+
+Die erste Schaltung kann den vollständigen Rahmenschutz und das erneute Rendern auslösen. Eine bekannte Konfiguration im Bildcache überspringt beides. Für eine belastbare Messung neuen Prozess, vorbereitete Rahmenbasis und vorhandenes Endbild unterscheiden. Eine Vorbereitung muss an die Dateigeneration gebunden bleiben. Eine neue Generation am selben Pfad darf keine ältere Basis verwenden. Bei zwei verschiedenen Dokumenten fehlt ein eindeutiges Vorbereitungsziel. Der reguläre Klick behält Vorrang.

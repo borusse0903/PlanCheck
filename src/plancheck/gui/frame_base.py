@@ -40,22 +40,30 @@ class FrameBases:
         self.entries = OrderedDict()
         self.fallbacks = 0
 
+    def prepare(self, source, expected=None):
+        """Populate the same generation-checked LRU used by foreground writes."""
+        path = Path(source)
+        key = generation(path)
+        if expected is not None and key != expected:
+            raise RuntimeError("PDF wurde geändert. Bitte neu öffnen.")
+        if key not in self.entries:
+            value = _build(source)
+            if generation(source) != key:
+                raise ValueError("file changed")
+            if len(value[0]) > self.budget:
+                raise ValueError("base exceeds budget")
+            self.entries[key] = value
+            while len(self.entries) > 2 or sum(len(x[0]) for x in self.entries.values()) > self.budget:
+                self.entries.popitem(last=False)
+        self.entries.move_to_end(key)
+
     def write(self, source, destination, visibility, highlighted, mode, protect):
         if not protect:
             return write_layer_preview(source, destination, visibility, highlighted, mode,
                                        protect_frame=False)
         key = generation(source)
         try:
-            if key not in self.entries:
-                value = _build(source)
-                if generation(source) != key:
-                    raise ValueError("file changed")
-                if len(value[0]) > self.budget:
-                    raise ValueError("base exceeds budget")
-                self.entries[key] = value
-                while len(self.entries) > 2 or sum(len(x[0]) for x in self.entries.values()) > self.budget:
-                    self.entries.popitem(last=False)
-            self.entries.move_to_end(key)
+            self.prepare(source, key)
             data, keys = self.entries[key]
             with pikepdf.open(BytesIO(data)) as pdf:
                 ids = tuple(g.objgen for g in pdf.Root[_ORIGINS])

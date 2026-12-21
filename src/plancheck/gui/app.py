@@ -214,12 +214,20 @@ class Window(QMainWindow):
         self.layer_master_eye.setFixedSize(28, 28)
         self.layer_master_eye.clicked.connect(self._toggle_all_layer_previews)
         self.layers = shadow(Sidebar("Layer", "layers", footer_control=self.layer_master_eye))
+        self.frame_timer = QTimer(self, interval=600, singleShot=True)
+        self.frame_timer.timeout.connect(self._prepare_layer_base)
+        self.layers.installEventFilter(self)
         self.layers.setFixedWidth(SIDEBAR_WIDTH)
         body.addWidget(self.layers)
         column.addLayout(body, 1)
         return page
 
     def eventFilter(self, watched, event):
+        if watched is getattr(self, "layers", None):
+            if event.type() == QEvent.Type.Enter:
+                self.frame_timer.start()
+            elif event.type() in (QEvent.Type.Leave, QEvent.Type.Hide):
+                self.frame_timer.stop()
         if watched is getattr(self, "filebar", None) and event.type() in (
             QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show,
         ):
@@ -754,6 +762,9 @@ class Window(QMainWindow):
                 if key[0] == old:
                     self.retired.add(self.layer_cache.pop(key)[0])
         self.generations[index] = None
+        self.frame_timer.stop()
+        for slot in range(2):
+            self.documents.cancel(("frames", slot), interrupt=True)
         self.documents.cancel(("open", index), interrupt=True)
         self.documents.cancel(("layer", index), interrupt=True)
         self.analysis.cancel(("prepare", index), interrupt=True)
@@ -776,6 +787,31 @@ class Window(QMainWindow):
             return (prepare_selection if operation == "prepare" else pick_element)(*args)
         return self.analysis.worker.call(operation, *args)
 
+    def _prepare_layer_base(self):
+        # A sustained visit to the layer panel is the only speculative trigger.
+        # Never guess which of two different plans the user intends to edit.
+        if (self.closing or self.comparing or self.stack.currentIndex() or self.pending_layers
+                or self.documents.active is not None or self.analysis.active is not None
+                or not self.layers.underMouse() or not self.layers.isVisible()):
+            return
+        indices = [i for i, path in enumerate(self.paths) if path is not None]
+        if not indices:
+            return
+        index = indices[0]
+        stamp = self.generations[index]
+        if stamp is None or any(self.generations[i] != stamp for i in indices):
+            return
+        for i in indices:
+            canvas = self.previews[i].canvas
+            if (not self.plans[i] or not self.plans[i].layers or canvas.rendering
+                    or canvas.timer.isActive() or not canvas.is_sharp()):
+                return
+        # The worker owns the cache. Failure is optional and foreground
+        # preparation still performs all validations and fallback handling.
+        self.documents.submit(("frames", index),
+                              partial(self.documents.worker.call, "prepare_frames", stamp[0], expected=stamp),
+                              lambda *_: None, priority=-1)
+
     def _preload_idle_plans(self):
         if self.closing or self.comparing or self.pending_layers or self.stack.currentIndex():
             return
@@ -789,6 +825,11 @@ class Window(QMainWindow):
             if self.initial_layer_previews[index]:
                 self._refresh_layer_preview(index, on_ready=self.plan_preload_timer.start)
                 return
+        if self.frame_timer.isActive() or (
+            self.documents.active and self.documents.active[0] == "frames"
+        ):
+            self.plan_preload_timer.start()
+            return
         for index, _ in visible:
             self._prepare_plan_selection(index)
 
@@ -1441,6 +1482,7 @@ class Window(QMainWindow):
         super().resizeEvent(event)
 
     def closeEvent(self, event):
+        self.frame_timer.stop()
         self.plan_preload_timer.stop()
         for abort in self.layer_abort:
             abort.set()

@@ -40,6 +40,7 @@ class Trace(QObject):
         for canvas in self.views:
             canvas.installEventFilter(self)
         self.paint = {}
+        self.layer_state = None
         self.last_sample = self.last = self.start
         self.timer = QTimer(self, interval=16)
         self.timer.timeout.connect(self.tick)
@@ -47,6 +48,14 @@ class Trace(QObject):
 
     def tick(self):
         now = time.perf_counter()
+        win = self.parent()
+        state = (tuple(win.layer_preview_revision), tuple(sorted(win.pending_layers)),
+                 win.layer_hits, win.layer_fallbacks, win.documents.started)
+        if state != self.layer_state:
+            self.layer_state = state
+            print(json.dumps(dict(event="layers", t=now-self.start, revisions=state[0],
+                                  pending=state[1], hits=state[2], fallbacks=state[3],
+                                  started=state[4])), file=self.stream)
         if now - self.last > .050:
             self.write("gap", None, now - self.last)
         if now - self.last_sample >= 1:

@@ -41,7 +41,8 @@ def _verified_offsets(pdf, index, frame, data):
     buf = BytesIO()
     try:
         page.Contents = pdf.make_stream(tagged.getvalue())
-        pdf.save(buf)
+        # Only the in-memory address probe is discarded immediately.
+        pdf.save(buf, compress_streams=False)
     finally:
         page.Contents = original
     offsets = set()

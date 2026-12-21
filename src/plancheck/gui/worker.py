@@ -11,6 +11,9 @@ def execute(bases, operation, path, args):
     if operation == "inspect":
         from .backend import inspect_plan
         return inspect_plan(path)
+    if operation == "prepare_frames":
+        bases.prepare(path)
+        return None
     if operation == "preview":
         destination, state, marks, mode, protect = args
         before = bases.fallbacks
