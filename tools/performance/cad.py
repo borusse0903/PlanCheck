@@ -27,7 +27,19 @@ def measure(app, path, log):
         process = psutil.Process() if psutil else None
         clock = time.perf_counter
 
+        applied = None
+        original = canvas.select_object
+
+        def observe(value):
+            nonlocal applied
+            applied = clock()
+            return original(value)
+
+        canvas.select_object = observe
+
         def step(name, action, done):
+            nonlocal applied
+            applied = None
             start = previous = clock()
             first = None
             peak = gap = sampled = 0
@@ -55,6 +67,8 @@ def measure(app, path, log):
                     raise RuntimeError()
                 if done():
                     log(name, seconds=now-start, gap=gap, first_image=first if name == "open" else None,
+                        applied=applied-start if applied is not None else None,
+                        confirmed_hits=win._repeat_count, analysis_active=bool(win.analysis.active),
                         selected=canvas.selected is not None, rss_peak=peak or None,
                         process_cpu_total=sum(cpus.values()) if cpus else None,
                         submitted=win.analysis.started, dropped=win.analysis.skipped)
@@ -62,15 +76,18 @@ def measure(app, path, log):
                 time.sleep(.005)
 
         def click(name, position):
+            hits = win._repeat_count
             step(name, lambda: win._pick_plan_element(0, position, .6),
-                 lambda: not win.analysis.active and canvas.is_sharp())
+                 lambda: (win._repeat_count > hits or not win.analysis.active) and canvas.is_sharp())
 
         try:
             step("open", lambda: win.set_file(0, path),
                  lambda: win.plans[0] and canvas.sizes and canvas.is_sharp())
             canvas.hand = False
             click("cold", (.5, .5))
-            step("finish_groups", lambda: win._prepare_plan_selection(0),
+            win._prepare_plan_selection(0)
+            click("during_groups", (.5, .5))
+            step("finish_groups", lambda: None,
                  lambda: not win.selection_preparing)
             click("repeat", (.5, .5))
             for y in range(4):

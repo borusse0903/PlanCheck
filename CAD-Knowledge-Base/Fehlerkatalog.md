@@ -192,3 +192,14 @@ ausgenommen werden. Die normale Trefferreihenfolge bleibt erhalten. Maßgeblich
 ist die Größe auf dem Blatt einschließlich UserUnit. Bei einer Änderung der
 Endmarkenregeln diese Grenze in der Klickauswahl mitprüfen. Regressionstest
 in test_axis_trains.py mit separat markierter Fläche und entferntem Achskopf.
+
+### P.4.2 – Bestätigter Klick wartet auf Hintergrundarbeit
+
+Nach einer erfolgreichen Auswahl Vorbereitung anfordern und dieselbe
+Position bei gleicher Toleranz erneut anwählen. Bisher konnte die Anfrage
+bis zum Ende eines Analyseabschnitts warten. Soll ist sofortige Bestätigung
+ohne erneuten Analyseauftrag. Auch eine laufende identische Markierung darf
+keine neue Renderrevision auslösen. Geänderte Toleranz oder Ebenenrevision
+müssen die Wiederverwendung verhindern. Synthetischer GUI-Test
+test_confirmed_hit_during_preparation und private Klickfolgen bestätigen
+das Verhalten. Eine andere Position bleibt ein offener Leistungsfall.

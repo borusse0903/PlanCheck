@@ -111,3 +111,10 @@ Für die interaktive Messung Navigation.cmd separat starten. Im ersten Durchlauf
 In einer eingerichteten Windows-Entwicklungsumgebung CAD.cmd öffnen und lokale PDFs wählen. Alternativ mit der Projektumgebung python tools/performance/cad.py DATEI ausführen. Für CPU und RSS optional psutil in der Projektumgebung installieren. Im Benutzerverzeichnis entsteht PlanCheck-CAD-*.jsonl. Das Diagnosefenster während des Ablaufs frei lassen. Die PDF bleibt unverändert. Die Ausgabe enthält keine Plannamen, Ebenennamen, Klickkoordinaten oder Planinhalte. Es gibt keine Netzübertragung.
 
 Gemessen werden erste Seite, erstes scharfes Bild, Sofortklick in der Mitte, restliche Vorbereitung, Wiederholung, 20 Rasterpunkte, soweit verfügbar eine Ebene und der Klick danach. Die Punkte können leer sein. selected bezeichnet eine vorhandene Auswahl und bewertet keine Geometrie. Zeiten in Sekunden. gap ist der längste Abstand der Ereignisabfragen inklusive Wartezeit. rss_peak summiert die Stichproben der Prozesse in Bytes und kann gemeinsam genutzten Speicher mehrfach zählen. process_cpu_total umfasst die zuletzt abgelesene kumulative CPU-Zeit je beobachtetem Prozess im jeweiligen Schritt. Werte bei Prozesswechseln sind nur eingeschränkt vergleichbar. Die Protokolle enthalten keine privaten Dokumentdaten. CAD.cmd setzt die Projektumgebung voraus.
+
+Die CAD-Diagnose wiederholt den Mittelklick auch bei angeforderter Vorbereitung.
+`applied` erfasst die Übergabe an die Zeichenfläche, `seconds` bei Klicks
+die Rückmeldung mit scharfem Bild. Bei einer unverändert sichtbaren Markierung
+kann `applied` leer bleiben. `confirmed_hits` zählt sofort wiederverwendete
+Treffer, `analysis_active` kennzeichnet laufende Arbeit. Ein leerer Messpunkt
+(`selected` ist falsch) belegt keine erfolgreiche Objektauswahl.

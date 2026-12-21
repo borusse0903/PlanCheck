@@ -920,8 +920,8 @@ class Window(QMainWindow):
                     if len(cache) > 16:
                         cache.popitem(last=False)
             if (hit is not None and self.element_selection == (index, source, page, hit[1])
-                    and canvas.selected == hit[0] and canvas.is_sharp()):
-                return  # The identical overlay has already been painted.
+                    and canvas.selected == hit[0] and (canvas.is_sharp() or canvas.rendering or canvas.timer.isActive())):
+                return  # Leave the identical painted or scheduled overlay intact.
             if self.element_selection is not None and (hit is None or self.element_selection[0] != index):
                 self.previews[self.element_selection[0]].canvas.select_object(None)
             self.element_selection = None

@@ -212,3 +212,37 @@ Das Ziel für die vollständige Vorbereitung wurde verfehlt. Historischer
 Vergleich und unmittelbar gepaarte Läufe unterscheiden sich in der Richtung.
 Die Optimierung bleibt auf dem Entwicklungszweig. Siehe auch
 [Fehlerkatalog](Fehlerkatalog.md) und [lokale Diagnose](../tools/performance/README.md).
+
+## P.4.2 – Bestätigte Klicks und laufende Vorarbeit
+
+Die Oberfläche speichert pro Ansicht höchstens 16 positive Treffer in
+Zugriffsreihenfolge. Der Schlüssel kombiniert Dateigeneration, Pfad-, Ebenen-,
+Dokument- und Seitenrevision, Seite, unveränderte Position und Toleranz.
+Hervorhebungen, fehlende Dateien und alternative Auswahlprovider umgehen den
+Cache. Eine geänderte Auswahl muss weiterhin neu gerendert werden. Identische
+Markierungen mit laufendem Renderauftrag behalten ihre Revision. Siehe
+[Fehlerkatalog](Fehlerkatalog.md) und [Diagnose](../tools/performance/README.md).
+
+Die automatische Vorbereitung wartet 1,5 s auf Ruhe. Der Auswahlprozess
+verwendet bei identischer Generation und Seite die bereits extrahierten
+Elemente für die lokale Gruppierung. Eine schwache Referenz bindet die
+Lebenszeit an den vorhandenen Seitenbestand. Ohne Vorarbeit bleibt die
+bisherige Extraktion verfügbar. Ebenenwechsel erzeugen eigene Generationen.
+Übergreifende Gruppentreffer werden dabei nicht übernommen. Ein separater
+Plattencache entfällt wegen Vertraulichkeit, Invalidierung und fehlender
+Wirkung bei Erstkontakt. Zusätzliche Vollkopien pro Prozess wären teuer.
+
+Ein nativer Prototyp für Objektgrenzen sparte isoliert weniger als eine
+Sekunde auf den untersuchten Seiten. Auslieferung und Wartung einer weiteren
+Binärbibliothek sind dafür derzeit nicht gerechtfertigt. Der bestehende
+PDFium-Zugriff verwendet für Markierungsnamen einen ersten Lesepuffer und
+fordert längere Werte nach.
+
+Nachweis im Linux-Prüflauf mit zehn Dokumenten und gepaarten Starts.
+Wiederholungen derselben bestätigten Anfrage umgehen die Analyse. Neue
+Positionen können während laufender Vorarbeit weiter warten. Auch der
+erste Ebenenwechsel überschreitet das Ziel. Die laufende native Extraktion
+bleibt unteilbar. Keine Produktionsfreigabe. Eine spätere Zerlegung muss
+eine vollständige Objektadressierung sowie Form-, Clip- und Ebenenkontext
+erhalten. Arbeitszeiten bis zur Übergabe der Auswahl, scharfem Bild und
+Ende der Analyse getrennt berichten.

@@ -2298,9 +2298,12 @@ def test_confirmed_hit_during_preparation(app, window, tmp_path):
     window.selection_preparing[key] = None
     try:
         started = window.analysis.started
+        canvas.invalidate(immediate=True)
+        paint_revision = canvas.selection_revision
         window._pick_plan_element(0, (.5, .5), .2)
         assert window._repeat_count == 1
         assert window.analysis.started == started
+        assert canvas.selection_revision == paint_revision
         assert window.selection_preparing[key] is None
         window._pick_plan_element(0, (.5, .5), .3)
         assert callable(window.selection_preparing[key])
