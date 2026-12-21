@@ -118,3 +118,26 @@ die Rückmeldung mit scharfem Bild. Bei einer unverändert sichtbaren Markierung
 kann `applied` leer bleiben. `confirmed_hits` zählt sofort wiederverwendete
 Treffer, `analysis_active` kennzeichnet laufende Arbeit. Ein leerer Messpunkt
 (`selected` ist falsch) belegt keine erfolgreiche Objektauswahl.
+
+### Isolierter Pfadversuch
+
+Unter Linux im Werkzeugordner mit einer eigenen vertrauenswürdigen Bibliothek
+aus dem mitgelieferten Quelltext ausführen.
+
+```sh
+cc -O3 -fPIC -shared path_batch.c -o /tmp/plancheck-paths.so
+python path_batch.py /tmp/plancheck-paths.so zeichnung.pdf
+```
+
+Der Prototyp vergleicht die binären Segmentdaten der Wurzelpfade der ersten
+Seite in Blöcken zu 256 Objekten. Ausgabe je Zeile sind Objektanzahl,
+Segmentanzahl, native Variante und Sekunden. Die Messung umfasst keine
+Formauflösung, Transformation oder Gruppierung. Keine Einbindung in die App.
+
+Die CAD-Diagnose erfasst auch eine zweite Position. Die Zeilen worker_slice,
+worker_normalize und worker_prepare zählen die Prozessaufrufe und enthalten
+Gesamtdauer, Maximum, 95. Perzentil und Anzahl über 50 ms. Diese Werte
+enthalten die Kommunikation mit dem Worker. Ein großer Einzelwert kann
+beim Einlesen der PDF-Struktur oder bei der Gruppierung entstehen.
+Für die Auswertung die JSONL-Datei im Benutzerordner öffnen. Nur Schritte
+mit erfolgreicher Markierung als Auswahlzeiten werten.

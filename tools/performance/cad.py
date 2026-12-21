@@ -1,5 +1,7 @@
 """Measure the production window locally without recording document data."""
 import json
+from collections import defaultdict
+from threading import Lock
 from pathlib import Path
 import platform
 import sys
@@ -27,6 +29,19 @@ def measure(app, path, log):
         process = psutil.Process() if psutil else None
         clock = time.perf_counter
 
+        durations = defaultdict(list)
+        guard = Lock()
+        call = win.analysis.worker.call
+
+        def observe_worker(operation, *args, **kwargs):
+            start = clock()
+            try:
+                return call(operation, *args, **kwargs)
+            finally:
+                with guard:
+                    durations[operation].append(clock()-start)
+
+        win.analysis.worker.call = observe_worker
         applied = None
         original = canvas.select_object
 
@@ -87,6 +102,8 @@ def measure(app, path, log):
             click("cold", (.5, .5))
             win._prepare_plan_selection(0)
             click("during_groups", (.5, .5))
+            click("new_position", (.55, .55))
+            win._prepare_plan_selection(0)
             step("finish_groups", lambda: None,
                  lambda: not win.selection_preparing)
             click("repeat", (.5, .5))
@@ -102,6 +119,12 @@ def measure(app, path, log):
         finally:
             errors.clear()
             step("close", win.close, lambda: not win.isVisible() and not win.jobs.busy)
+            with guard:
+                for operation, samples in sorted(durations.items()):
+                    samples.sort()
+                    log("worker_" + operation, count=len(samples), total=sum(samples),
+                        maximum=max(samples), p95=samples[(95*len(samples)-1)//100],
+                        above_50ms=sum(t > .05 for t in samples))
 
 
 def main():
