@@ -210,3 +210,9 @@ Der Stand ab14a19 wurde mit 355 Tests einschließlich tools/performance/test_pro
 ## P.3.1
 
 In tests/test_performance_workers.py prüfen test_cancel_tile_then_render_exact_pixels und test_cancel_only_on_return_to_complete_overview den Abbruch vor dem Rendern, einen simulierten Fortsetzungsstatus, die anschließende Wiederverwendung derselben Seite und die Einschränkung auf vollständige Übersichten. Zusätzlich wurden echte PDFium-Aufträge in den vertraulichen Lastreihen beobachtet. 361 Programm- und Diagnosetests bestanden unter Linux mit Qt offscreen. Keine Windows-Abnahme.
+
+## P.3.2 · Ebenen
+
+363 Programm- und Diagnosetests bestanden unter Linux. test_frame_preparation_reused_and_bounded prüft Wiederverwendung, LRU und geänderte Dateigeneration. test_frame_intent_does_not_speculate_across_plans prüft, dass unterschiedliche Pläne und ausstehende Änderungen keine spekulative Vorbereitung auslösen. Die Ebenendiagnose und der Navigationstrace wurden lokal ausgeführt. Windows-Starter nicht auf einer Windows-Maschine geprüft.
+
+Auf zehn Zeichnungen stimmten 190 RGBA-Raster nach dem ersten Schalten überein. 48 zusätzliche Varianten mit unter anderem Hervorhebungen, Sichtbarkeitswechseln und unzugeordnetem Inhalt lieferten dieselben Übersichten und Ebenenzustände. Achsen-, Klick- und Maßprüfungen unverändert. Der Belastungstest prüfte nach je 25 Änderungen das tatsächliche Zielbild. 1.000 Änderungen, 3.000 synchronisierte Ansichtswechsel und 40 Bildkontrollen bestanden. Keine Gleichsetzung mit 1.000 vollständig gerenderten Zuständen.
