@@ -94,10 +94,13 @@ class Window(QMainWindow):
         self.highlighted_layers = set()
         self.element_selection = None
         self.pick_revision = 0
+        # GUI-owned completed results never wait behind speculative native work.
+        self._confirmed = [OrderedDict(), OrderedDict()]
+        self._repeat_count = 0
         self.selection_preparing = {}
         self.selection_preloaded = [None, None]
         self.initial_layer_previews = [False, False]
-        self.plan_preload_timer = QTimer(self, interval=350, singleShot=True)
+        self.plan_preload_timer = QTimer(self, interval=1500, singleShot=True)
         self.plan_preload_timer.timeout.connect(self._preload_idle_plans)
         self.layer_preview_revision = [0, 0]
         self.layer_preview_sequence = 0
@@ -761,6 +764,7 @@ class Window(QMainWindow):
             for key in list(self.layer_cache):
                 if key[0] == old:
                     self.retired.add(self.layer_cache.pop(key)[0])
+        self._confirmed[index].clear()
         self.generations[index] = None
         self.frame_timer.stop()
         for slot in range(2):
@@ -887,12 +891,34 @@ class Window(QMainWindow):
                     and view_revision == (canvas.document_revision, canvas.page_revision)
                     and (canvas.path, canvas.index) == (source, page))
 
+        cache = self._confirmed[index]
+        request = None
+        if (source is not None and point is not None and not self.highlighted_layers
+                and pick_element is picking.pick_element and prepare_selection is picking.prepare_selection):
+            try:
+                request = (generation(source), path_revision, layer_revision, view_revision,
+                           page, tuple(point), tolerance)
+            except OSError:
+                cache.clear()  # The worker reports missing files through its usual error path.
+
         def ready(hit, error):
             if not current():
                 return
             if error is not None:
                 self._error("Planelement konnte nicht ausgewählt werden.", error)
                 return
+            if request is not None and hit is not None:
+                try:
+                    if generation(source) != request[0]:
+                        cache.clear()
+                        return
+                except OSError:
+                    cache.clear()
+                    return
+                if request not in cache:
+                    cache[request] = hit
+                    if len(cache) > 16:
+                        cache.popitem(last=False)
             if (hit is not None and self.element_selection == (index, source, page, hit[1])
                     and canvas.selected == hit[0] and canvas.is_sharp()):
                 return  # The identical overlay has already been painted.
@@ -921,6 +947,10 @@ class Window(QMainWindow):
                     self._refresh_layer_preview(plan_index, on_ready=retry)
                 elif plan is not None and any(layer.filter_key in previous for layer in plan.layers):
                     self._refresh_layer_preview(plan_index)
+        elif request is not None and request in cache:
+            cache.move_to_end(request)
+            self._repeat_count += 1
+            ready(cache[request], None)
         elif source is not None:
             key = (source, page)
 

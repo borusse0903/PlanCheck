@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import pickle
 import sys
+import weakref
 
 from .frame_base import FrameBases, generation
 
@@ -25,6 +26,8 @@ def execute(bases, operation, path, args, session=None):
     if operation in ("extract", "claims"):
         from .picking import _selection_page
         state = _selection_page(path, *args)
+        if session is not None:
+            session.extracted = (generation(path), args[0], weakref.ref(state))
         if operation == "claims":
             state.prepare_claims()
         return state.pending is None

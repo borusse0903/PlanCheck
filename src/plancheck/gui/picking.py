@@ -765,6 +765,7 @@ class PickSession:
     """One live PDFium page owned exclusively by the serial selection worker."""
 
     prepared = None
+    extracted = None
 
     def __init__(self):
         self.document = self.page = self.grid = None
@@ -830,12 +831,24 @@ def _train_labels(source, index, layer):
     return _early_labels(trains(paths, texts, _sheet_transform(page)), texts, set())
 
 
-def _partition_selections(source, index, ref):
+def _partition_selections(source, index, ref, pending=None):
     """Only accept exclusive claims for a complete named layer plus unassigned ink."""
-    document = analyze_pdf(source, page_index=index, _claim_ref=ref)
-    if not document.pages:
-        return {}
-    page, = document.pages
+    if pending is None:
+        document = analyze_pdf(source, page_index=index, _claim_ref=ref)
+        if not document.pages:
+            return {}
+        page, = document.pages
+    else:
+        # The serial worker already owns the immutable, transformed page.
+        # Share its elements, including nested and unassigned competitors.
+        original, _, texts, paths, _, frame = pending
+        anchor = paths.get(ref) or texts.get(ref)
+        if anchor is None or not anchor.layer_name:
+            return {}
+        elements = tuple(e for e in original.elements
+                         if not e.layer_name or e.layer_name == anchor.layer_name)
+        page = replace(original, elements=elements,
+                       frame_paths=tuple(e.object_path for e in frame))
     layer = next((e.layer_name for e in page.elements if e.object_path == ref), None)
     if not layer:
         return {}
@@ -930,7 +943,15 @@ def pick_element(source, index, position, tolerance, *, session=None):
                     for h, _ in candidates)):
         if "local_selections" not in grid:
             try:
-                grid["local_selections"] = _partition_selections(source, index, hit[3])
+                pending = None
+                if session.extracted is not None:
+                    stamp, number, weak = session.extracted
+                    state = weak()
+                    if (state is not None and number == index and
+                            stamp == (source.resolve(), stat.st_dev, stat.st_ino, stat.st_size,
+                                      stat.st_mtime_ns, stat.st_ctime_ns)):
+                        pending = state.pending
+                grid["local_selections"] = _partition_selections(source, index, hit[3], pending)
             except (ValueError, pdfium.PdfiumError, pikepdf.PdfError):
                 grid["local_selections"] = {}
         if hit[3] in grid["local_selections"]:

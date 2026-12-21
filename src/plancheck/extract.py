@@ -198,12 +198,14 @@ def _layout_layers(structure):
 
 def _mark_string(getter, *args):
     size = c_ulong()
-    if not getter(*args, None, 0, size) or not size.value:
+    buffer = (raw.FPDF_WCHAR * 64)()
+    if not getter(*args, buffer, 128, size) or not size.value:
         return None
-    buffer = (raw.FPDF_WCHAR * ((size.value + 1) // 2))()
-    if not getter(*args, buffer, size.value, size):
-        return None
-    return bytes(buffer).decode("utf-16-le", errors="replace").rstrip("\x00")
+    if size.value > 128:
+        buffer = (raw.FPDF_WCHAR * ((size.value + 1) // 2))()
+        if not getter(*args, buffer, size.value, size):
+            return None
+    return bytes(buffer)[:size.value].decode("utf-16-le", errors="replace").rstrip("\x00")
 
 
 def _marked_names(obj):

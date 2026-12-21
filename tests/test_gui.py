@@ -2278,3 +2278,34 @@ def test_preview_tiles_share_pdfium_pixel_grid_at_seam(tmp_path, scale):
                 actual = tile.pixelColor(x-offset, y).getRgb()
                 # Bitmap-local antialiasing can round a line edge differently.
                 assert max(abs(a-b) for a, b in zip(actual, expected)) <= 3
+
+
+def test_confirmed_hit_during_preparation(app, window, tmp_path):
+    import pikepdf
+
+    source = tmp_path / "interactive.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.Contents = pdf.make_stream(b"1 w 10 50 m 90 50 l S")
+        pdf.save(source)
+    window.set_file(0, source)
+    canvas = window.previews[0].canvas
+    wait(app, lambda: window.plans[0] and canvas.is_sharp())
+    canvas.hand = False
+    window._pick_plan_element(0, (.5, .5), .2)
+    wait(app, lambda: canvas.selected is not None and canvas.is_sharp())
+    key = canvas.path, canvas.index
+    window.selection_preparing[key] = None
+    try:
+        started = window.analysis.started
+        window._pick_plan_element(0, (.5, .5), .2)
+        assert window._repeat_count == 1
+        assert window.analysis.started == started
+        assert window.selection_preparing[key] is None
+        window._pick_plan_element(0, (.5, .5), .3)
+        assert callable(window.selection_preparing[key])
+        window.layer_preview_revision[0] += 1
+        window._pick_plan_element(0, (.5, .5), .2)
+        assert window._repeat_count == 1
+    finally:
+        window.selection_preparing.pop(key)
