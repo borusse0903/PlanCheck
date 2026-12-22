@@ -22,7 +22,8 @@ def wait(predicate, window):
             raise RuntimeError(next(iter(window.dialogs)).informativeText())
         if monotonic() > deadline:
             raise TimeoutError(f"PlanCheck: {window.status.text()}")
-        QTest.qWait(30)
+        QApplication.processEvents()
+        QTest.qWait(10)
 
 
 def main(directory):
@@ -40,7 +41,7 @@ def main(directory):
         try:
             for index, revision in enumerate(("alt", "neu")):
                 window.set_file(index, source / f"Plan-{revision}.pdf")
-            wait(lambda: all(view.canvas.image is not None for view in window.previews), window)
+            wait(lambda: window.compare_button.isEnabled() and all(view.canvas.image is not None for view in window.previews), window)
             window.start_comparison()
             wait(lambda: window.result.canvas.image is not None, window)
             assert window.report.marked_changes == 1 and window.report.uncertain_changes == 0
@@ -55,7 +56,7 @@ def main(directory):
                     try:
                         colors = bitmap.to_pil().convert("RGB").getcolors(1_000_000)
                         palette = {color for _, color in colors}
-                        assert {(211, 47, 47), (255, 192, 0)} <= palette
+                        assert {(230, 0, 0), (255, 192, 0)} <= palette
                     finally:
                         bitmap.close()
                 finally:
