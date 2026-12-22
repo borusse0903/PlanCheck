@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const src = pathToFileURL(process.argv[2]+'/src/lib/');
+const {renderSlot, PRIORITY} = await import(new URL('renderQueue.ts',src));
+const {keepCanvas,takeCanvas} = await import(new URL('pageCache.ts',src));
+const {pageBuffer} = await import(new URL('render/pageBuffer.ts',src));
+const log=[];
+function add(name,p){
+  const job=renderSlot(p);
+  job.ready.then(()=>log.push(name));
+  return job;
+}
+const a=add('A',PRIORITY.page), t=add('T',PRIORITY.thumbnail);
+const b=add('B',PRIORITY.page), c=add('C',PRIORITY.page);
+c.done();
+await Promise.resolve();
+assert.deepEqual(log,['A']);
+a.done();
+await Promise.resolve();
+assert.deepEqual(log,['A','B']);
+b.done();
+await Promise.resolve();
+assert.deepEqual(log,['A','B','T']);
+const d=add('D',PRIORITY.page);
+await Promise.resolve();
+assert.equal(log.at(-1),'D');
+d.done();
+t.done();
+const mock = width=>({width,height:2000});
+for(let i=0;i<5;i++)keepCanvas(String(i),mock(5000));
+assert.equal(takeCanvas('0'),null);
+assert.ok(takeCanvas('1'));
+keepCanvas('large',mock(5001));
+assert.equal(takeCanvas('large'),null);
+const dropped=[], buf=pageBuffer();
+for(let i=0;i<7;i++)buf.drawn({cleanup:()=>dropped.push(i)});
+assert.deepEqual(dropped,[0]);
+console.log(JSON.stringify({log,dropped,cacheChecks:'passed'}));

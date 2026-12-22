@@ -324,3 +324,7 @@ Keine Produktfreigabe. Die Zeitziele erfordern weitere Arbeit an der
 Seitenaufbereitung und an nicht unterbrechbaren Einzeloperationen.
 Der isolierte Durchsatz des nativen Versuchs lässt keinen Schluss auf die
 Beschleunigung der vollständigen Verarbeitung zu.
+
+## P.4.4.1 · Externe Architekturprüfung
+
+[Bericht, Messreihe und Entscheidung](P4441.md). PDFium beibehalten. Kosten wartender Aufträge und fehlende scharfe Fläche messen. Keine Übernahme fremder Komponenten.
