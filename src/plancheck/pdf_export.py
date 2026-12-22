@@ -22,12 +22,13 @@ from .pdf_assets import grouped_paints, read_assets
 from .pdf_content import ContentEditor
 from .plan_frame import append_frame, detect_frame, source_frames
 
-DEFAULT_NEW_COLOR = "#D32F2F"
+DEFAULT_NEW_COLOR = "#E60000"
 DEFAULT_OLD_COLOR = "#FFC000"
 
 _HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
 _OLD = {"removed", "moved", "geometry_changed", "properties_changed"}
 _NEW = {"added", "moved", "geometry_changed", "properties_changed"}
+_HALO_MM = 0.18
 _PLAN_MODES = ("original", "black", "gray", "grayscale")
 
 
@@ -101,28 +102,21 @@ def _vector(item):
 
 
 def _stroke_width(item):
-    # Nonzero marking width keeps PDF hairlines identifiable at large scales.
-    return max(0.30, item.properties.get("stroke_width_mm") or 0)
+    # Zero is a PDF hairline. Only synthetic frames need a fallback width.
+    width = item.properties.get("stroke_width_mm")
+    return width if width is not None and item.kind in {"line", "curve"} else 0.30
 
 
-def _outline_width(item, old, opposite):
-    width = _stroke_width(item)
-    if old:
-        # Keep an outer band visible when the revised stroke follows the same path.
-        width = max(width, _stroke_width(opposite) if opposite else width) + 0.65
-    return width
-
-
-def _draw_mark_outline(item, color, old, opposite=None):
+def _draw_mark_outline(item, color, *, halo=False):
     spans = item.properties.get("stroke_spans_mm")
     if spans:
         commands = []
         for start, end, style in spans:
             points = (item.geometry.interpolate(start), item.geometry.interpolate(end))
             section = replace(item, geometry=LineString(points), properties=dict(style))
-            commands.extend(_draw_mark_outline(section, color, old, opposite))
+            commands.extend(_draw_mark_outline(section, color, halo=halo))
         return commands
-    width = _outline_width(item, old, opposite)
+    width = _stroke_width(item) + (2 * _HALO_MM if halo else 0)
     path = _vector(item)
     commands = ["q", _command("RG", *color), _command("w", width)]
     if item.kind in {"line", "curve"}:
@@ -251,11 +245,11 @@ def _change_layer(pdf, old):
     return layer
 
 
-def _protect_adjacent_ink(item, old, opposite, tree, retained):
+def _protect_adjacent_ink(item, tree, retained):
     """Remove only the part of a line marker that extends beyond the source stroke."""
     if item.kind != "line" or len(item.geometry.coords) != 2 or not item.geometry.length:
         return []
-    radius = _outline_width(item, old, opposite) / 2
+    radius = _stroke_width(item) / 2
     width = max(item.properties.get("stroke_width_mm") or 0, *(
         dict(style).get("stroke_width_mm") or 0
         for _, _, style in item.properties.get("stroke_spans_mm", ())
@@ -263,13 +257,19 @@ def _protect_adjacent_ink(item, old, opposite, tree, retained):
     cap = {0: "flat", 1: "round", 2: "square"}.get(item.properties.get("line_cap"), "flat")
     stroke = item.geometry.buffer(width / 2, cap_style=cap)
     marker = item.geometry.buffer(radius, cap_style=cap)
+    halo = item.geometry.buffer(radius + _HALO_MM, cap_style=cap)
     window = box(*item.geometry.buffer(radius + 1).bounds)
     clipped = []
     for index in tree.query(window):
         other, half_width = retained[index]
-        if marker.distance(other) >= half_width:
+        # Extend protection to the halo for neighbouring lines. At actual
+        # crossings keep the original colour clip and allow the white border.
+        envelope = marker if item.geometry.intersects(other) else halo
+        if envelope.distance(other) >= half_width:
             continue
-        overlap = marker.intersection(other.buffer(half_width, cap_style="flat"))
+        ink = other.buffer(half_width, cap_style="flat")
+        # Avoid coincident antialiased clip and halo edges on adjacent ink.
+        overlap = marker.intersection(ink) if envelope is marker else ink
         # True crossings and coincident ink still carry the change color.
         excess = overlap.difference(stroke)
         if not excess.is_empty:
@@ -319,7 +319,7 @@ def _append_overlay(pdf, page, page_model, index, marks, mark_regions, retained,
 
     retained_index = STRtree([line for line, _ in retained])
     prepared = []
-    for old, item, opposite, replay_old, sections in marks:
+    for old, item, replay_old, sections in marks:
         assets = old_assets if old else new_assets
         variants = {assets.clips.get((index, ref), ()) for ref in item.object_paths}
         if len(variants) == 1:
@@ -329,10 +329,19 @@ def _append_overlay(pdf, page, page_model, index, marks, mark_regions, retained,
             clip = []
         if sections is not None:
             clip.extend(_end_section_clip(item, sections))
-            opposite = None
-        prepared.append((old, item, opposite, replay_old, clip))
+        prepared.append((old, item, replay_old, clip))
 
-    for old, item, _, replay_old, clip in prepared:
+    # All white strokes go below both change colours, even across PDF layers.
+    # Share the source clips and adjacent-ink protection with the colour pass.
+    outlines = []
+    for old, item, _, clip in prepared:
+        protect = _protect_adjacent_ink(item, retained_index, retained)
+        prefix = ["q", *clip, *protect]
+        outlines.append((old, item, prefix))
+        white = _draw_mark_outline(item, (1, 1, 1), halo=True)
+        paint(old, [*prefix, *white, "Q"])
+
+    for old, item, replay_old, clip in prepared:
         if not old or not replay_old:
             continue
         if item.kind == "text":
@@ -351,14 +360,14 @@ def _append_overlay(pdf, page, page_model, index, marks, mark_regions, retained,
         if translucent:
             geometry = _tint_without_boundary_ink(geometry, retained_index, retained)
         paint(old, ["q", _command("rg", *color), *tint, *_region_path(geometry), "f*", "Q"])
-    for old, item, _, _, clip in prepared:
+    for old, item, _, clip in prepared:
         if item.kind == "area":
             color = old_color if old else new_color
             paint(old, ["q", *clip, _command("rg", *color), "/PCTint gs", *_vector(item),
                         "f*" if item.fill_rule == "evenodd" else "f", "Q"])
-    for old, item, opposite, _, clip in prepared:
-        protect = _protect_adjacent_ink(item, old, opposite, retained_index, retained)
-        paint(old, ["q", *clip, *protect, *_draw_mark_outline(item, old_color if old else new_color, old, opposite), "Q"])
+    for old, item, prefix in outlines:
+        color = old_color if old else new_color
+        paint(old, [*prefix, *_draw_mark_outline(item, color), "Q"])
     if not content:
         return
 
@@ -457,18 +466,18 @@ def export_pdf_result(
             if show_old:
                 replay = _replay_old(old, new)
                 if old.kind == "axis":
-                    old_marks.extend((True, member, None, member.kind == "text", None)
+                    old_marks.extend((True, member, member.kind == "text", None)
                                      for member in old.axis_members)
                 else:
-                    old_marks.append((True, old, new, replay, change.before_sections_mm))
+                    old_marks.append((True, old, replay, change.before_sections_mm))
                 old_requests.setdefault(index, set()).update(old.object_paths)
                 if replay and old.kind == "image":
                     image_requests.setdefault(index, set()).add(old.object_paths[0])
             if show_new:
                 if new.kind == "axis":
-                    new_marks.extend((False, member, None, False, None) for member in new.axis_members)
+                    new_marks.extend((False, member, False, None) for member in new.axis_members)
                 else:
-                    new_marks.append((False, new, old, False, change.after_sections_mm))
+                    new_marks.append((False, new, False, change.after_sections_mm))
                 new_requests.setdefault(index, set()).update(new.object_paths)
         warnings.extend(f"Seite {index + 1}, Alt: {value}" for value in report.before_warnings)
         warnings.extend(f"Seite {index + 1}, Neu: {value}" for value in report.after_warnings)

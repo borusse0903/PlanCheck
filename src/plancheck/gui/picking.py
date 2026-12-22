@@ -1092,7 +1092,7 @@ def pick_element(source, index, position, tolerance, *, session=None):
     return path, layer
 
 
-def highlight_object(page, object_path):
+def highlight_object(page, object_path, rgb=(230, 0, 0)):
     """Change paint on the live PDFium object, or return an image quad for the preview overlay."""
     form = None
     parent = Affine()
@@ -1123,5 +1123,5 @@ def highlight_object(page, object_path):
         ):
             color = _color(getter, obj)
             if color is not None:
-                setter(obj, 230, 0, 0, color[3])
+                setter(obj, *rgb, color[3])
     return None

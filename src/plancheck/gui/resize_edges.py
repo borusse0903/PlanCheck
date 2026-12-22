@@ -1,6 +1,8 @@
 """Invisible resize handles for the frameless main window."""
 
-from PySide6.QtCore import Qt
+from ctypes import Structure, c_int, c_uint, c_void_p
+
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import QWidget
 
 _EDGE_WIDTH = 5
@@ -52,3 +54,28 @@ def position_resize_edges(window, handles):
         handle.setGeometry(*bounds)
         handle.setVisible(visible)
         handle.raise_()
+
+
+class WindowPos(Structure):
+    _fields_ = [("hwnd", c_void_p), ("after", c_void_p),
+                ("x", c_int), ("y", c_int), ("cx", c_int), ("cy", c_int),
+                ("flags", c_uint)]
+
+
+def handle_windows_resize(window, message):
+    """Keep the previous client image from following the opposite edge."""
+    from ctypes.wintypes import MSG
+
+    msg = MSG.from_address(int(message))
+    if window._interactive_resize and msg.message in (0x0214, 0x0232):
+        # Finish pending paint before the next sizing step or release.
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.UpdateRequest)
+    if msg.message == 0x0214:  # WM_SIZING, WMSZ_LEFT through WMSZ_BOTTOMRIGHT
+        window._interactive_resize = 1 <= msg.wParam <= 8
+    elif msg.message == 0x0232:  # WM_EXITSIZEMOVE
+        window._interactive_resize = False
+    elif msg.message == 0x0046 and window._interactive_resize and msg.lParam:
+        # WM_WINDOWPOSCHANGING carries a writable WINDOWPOS.
+        pos = WindowPos.from_address(msg.lParam)
+        if not pos.flags & 0x0001:  # SWP_NOSIZE excludes pure moves
+            pos.flags |= 0x0100  # SWP_NOCOPYBITS

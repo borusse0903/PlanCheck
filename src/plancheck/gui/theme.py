@@ -62,7 +62,7 @@ QToolButton#closeWindow:hover {{ background:#d02020; }}
 QToolButton[role="outline"] {{ background:transparent; color:white; border:1px solid #eef2f5; }}
 QToolButton[role="outline"]:hover {{ background:#424b55; }}
 QToolButton[role="fileField"] {{ background:{LIGHT}; border:1px solid #b4becb; border-radius:11px; padding:0; }}
-QToolButton[role="fileField"]:hover, QToolButton[role="fileField"][dropTarget="true"] {{ background:#e7ecf2; }}
+QToolButton[role="fileField"][dropTarget="true"] {{ background:#e7ecf2; }}
 QToolButton[role="fileField"]:focus-visible {{ border-color:#517aa9; }}
 QLineEdit#filename {{ background:transparent; border:0; padding:0; font-size:20px; font-weight:650; }}
 /* The luminance picker paints its pointer margin using the child window color. */

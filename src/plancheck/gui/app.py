@@ -1,6 +1,7 @@
 """Anwendung und Steuerung der beiden PlanCheck-Ansichten."""
 
 from collections import OrderedDict
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -26,7 +27,7 @@ from . import picking
 from .jobs import Jobs
 from .picking import FrameSelection, pick_element, prepare_selection
 from .preview import Preview
-from .resize_edges import make_resize_edges, position_resize_edges
+from .resize_edges import handle_windows_resize, make_resize_edges, position_resize_edges
 from .settings import SettingsDialog, load_preferences, store_preferences
 from .widgets import Check, Dropdown, FileField, HoverButton, Sidebar, StartButton, Switch, TitleBar, divider, shadow, swatch, tag
 from .window_shadow import apply_window_shadow
@@ -65,9 +66,16 @@ class _StartMenu(QMenu):
 
 
 class Window(QMainWindow):
+    _interactive_resize = False
+
+    def nativeEvent(self, event_type, message):
+        if sys.platform == "win32" and event_type == b"windows_generic_MSG":
+            handle_windows_resize(self, message)
+        return super().nativeEvent(event_type, message)
+
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.14.1")
+        self.setWindowTitle("PlanCheck 0.15")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -89,7 +97,8 @@ class Window(QMainWindow):
         self.paths = [None, None]
         self.plans = [None, None]
         self.layer_visibility = [{}, {}]
-        self.layer_removed = [set(), set()]
+        # Each removed layer retains its own visibility from before removal.
+        self.layer_removed = [{}, {}]
         self.layer_excluded = set()
         self.highlighted_layers = set()
         self.element_selection = None
@@ -168,17 +177,20 @@ class Window(QMainWindow):
         for index, field in enumerate(self.fields):
             field.browse.connect(partial(self.choose_file, index))
 
-        field_inset = 20
-        for field in self.fields:
-            upload = QHBoxLayout()
-            upload.setContentsMargins(field_inset, 0, field_inset, 0)
-            upload.addWidget(field)
-            row.addLayout(upload, 1)
         swap = self.swap_button = theme.button("swap", role="plain", size=31, tip="Plan A und Plan B tauschen")
-        swap.setParent(top)
         swap.setObjectName("swapPlans")
         swap.setFixedSize(34, theme.PDF_FIELD_HEIGHT)
         swap.clicked.connect(self.swap)
+
+        # Match the preview columns while keeping the arrow in the same layout pass.
+        inset = 20
+        uploads = QHBoxLayout()
+        uploads.setContentsMargins(inset, 0, inset, 0)
+        uploads.setSpacing((2 * inset + row.spacing() - swap.width()) // 2)
+        uploads.addWidget(self.fields[0], 1)
+        uploads.addWidget(swap, 0, Qt.AlignmentFlag.AlignBottom)
+        uploads.addWidget(self.fields[1], 1)
+        row.addLayout(uploads, 1)
         action_area = QWidget()
         action_area.setFixedWidth(SIDEBAR_WIDTH)
         actions = QHBoxLayout(action_area)
@@ -191,7 +203,6 @@ class Window(QMainWindow):
         actions.addWidget(self.compare_button, 0, Qt.AlignmentFlag.AlignBottom)
         actions.addStretch(1)
         row.addWidget(action_area)
-        top.installEventFilter(self)
         column.addWidget(top)
         body = QHBoxLayout()
         body.setContentsMargins(8, 16, 8, 19)
@@ -203,6 +214,7 @@ class Window(QMainWindow):
         body.addWidget(preview_area, 1)
         self.previews = [shadow(Preview(self.jobs, title)) for title in TITLES]
         for index, preview in enumerate(self.previews):
+            preview.canvas.mark_color = self.prefs.mark_color
             preview.canvas.setObjectName(f"preview{'A' if index == 0 else 'B'}")
             preview.canvas.changed.connect(partial(self._sync_view, index))
             preview.canvas.changed.connect(self._clear_stale_element_selection)
@@ -231,17 +243,7 @@ class Window(QMainWindow):
                 self.frame_timer.start()
             elif event.type() in (QEvent.Type.Leave, QEvent.Type.Hide):
                 self.frame_timer.stop()
-        if watched is getattr(self, "filebar", None) and event.type() in (
-            QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show,
-        ):
-            QTimer.singleShot(0, self._position_swap_button)
         return super().eventFilter(watched, event)
-
-    def _position_swap_button(self):
-        left, right = (field.panel for field in self.fields)
-        end = left.mapTo(self.filebar, QPoint(left.width(), 0))
-        start = right.mapTo(self.filebar, QPoint())
-        self.swap_button.move((end.x() + start.x() - self.swap_button.width()) // 2, end.y())
 
     def _result_view(self):
         page = QWidget(objectName="resultView")
@@ -361,7 +363,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.14.1\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.15\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -513,7 +515,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.14.1", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.15", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -688,7 +690,7 @@ class Window(QMainWindow):
                       and not isinstance(self.previews[self.element_selection[0]].canvas.selected, FrameSelection))
             eye = theme.button(
                 "eye-mixed" if picked else icon, role="plain",
-                color=HIGHLIGHT_RED if selected or picked else theme.INK,
+                color=self.prefs.mark_color if picked else HIGHLIGHT_RED if selected else theme.INK,
                 tip=f"{name} in der Vorschau {'ausblenden' if visible else 'einblenden'}",
             )
             eye.setObjectName(f"layerEye_{number}")
@@ -723,7 +725,7 @@ class Window(QMainWindow):
             delete = theme.button(
                 "trash", role="mode", color=HIGHLIGHT_RED if selected else theme.INK,
                 tip=(f"{name} wieder in die Ergebnis-PDF aufnehmen" if removed else
-                     f"{name} aus der Ergebnis-PDF weglassen"),
+                     f"{name} ausblenden und aus der Ergebnis-PDF weglassen"),
             )
             delete.setObjectName(f"layerDelete_{number}")
             delete.setCheckable(True)
@@ -1061,7 +1063,7 @@ class Window(QMainWindow):
             values = [self.layer_visibility[i].get(layer.key, layer.visible) for i, layer in group]
             state = "eye" if all(values) else "eye-mixed" if any(values) else "eye-off"
             eye.setIcon(theme.icon("eye-mixed" if picked else state,
-                                   HIGHLIGHT_RED if selected or picked else theme.INK, 22))
+                                   self.prefs.mark_color if picked else HIGHLIGHT_RED if selected else theme.INK, 22))
             action = "ausblenden" if all(values) else "einblenden"
             eye.setToolTip(f"{group[0][1].name} in der Vorschau {action}")
             eye.setAccessibleName(eye.toolTip())
@@ -1203,9 +1205,17 @@ class Window(QMainWindow):
         }
 
     def _toggle_layer_removal(self, members, checked):
+        restore = []
         for index, layer in members:
             removed = self.layer_removed[index]
-            (removed.add if checked else removed.discard)(layer.key)
+            if checked:
+                removed.setdefault(layer.key, self.layer_visibility[index].get(layer.key, layer.visible))
+            elif removed.pop(layer.key, False):
+                restore.append((index, layer))
+        if checked:
+            self._set_layer_previews(members, False)
+        elif restore:
+            self._set_layer_previews(restore, True)
         self._update_layer_rows()
 
     def configure(self):
@@ -1214,11 +1224,19 @@ class Window(QMainWindow):
         dialog = SettingsDialog(self.prefs, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             preferences = dialog.preferences()
-            if preferences != self.prefs:
+            if replace(preferences, mark_color=self.prefs.mark_color) != self.prefs:
                 self.back()
             mode_changed = preferences.plan_mode != self.prefs.plan_mode
+            mark_changed = preferences.mark_color != self.prefs.mark_color
             self.prefs = preferences
             store_preferences(self.settings, self.prefs)
+            if mark_changed:
+                for preview in self.previews:
+                    canvas = preview.canvas
+                    canvas.mark_color = preferences.mark_color
+                    if canvas.selected is not None and not mode_changed:
+                        canvas.select_object(canvas.selected)
+                self._refresh_eyes()
             if mode_changed:
                 for index, plan in enumerate(self.plans):
                     if plan is not None:
@@ -1556,6 +1574,9 @@ class Window(QMainWindow):
                                                   min(282, int(self.width() * .13))))
             self._layout_result_footer()
         super().resizeEvent(event)
+        if self._interactive_resize and self.isVisible():
+            # Merge child invalidations into one frame after layout settles.
+            self.update()
 
     def closeEvent(self, event):
         self.frame_timer.stop()
@@ -1593,7 +1614,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.14.1")
+    app.setApplicationVersion("0.15")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

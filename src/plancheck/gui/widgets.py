@@ -1,7 +1,7 @@
 """Bausteine der PlanCheck-Fensteransichten."""
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
     QHBoxLayout, QLabel, QLineEdit, QListView,
@@ -27,9 +27,9 @@ def shadow(widget):
     return widget
 
 
-class StartButton(QToolButton):
-    def __init__(self):
-        super().__init__(objectName="footerLogo")
+class FadeButton(QToolButton):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
         self.opacity_effect = QGraphicsOpacityEffect(self)
         self.opacity_effect.setOpacity(1.0)
         self.setGraphicsEffect(self.opacity_effect)
@@ -52,23 +52,28 @@ class StartButton(QToolButton):
         self.fade.start()
 
 
+class StartButton(FadeButton):
+    def __init__(self):
+        super().__init__(objectName="footerLogo")
+
+
 class HoverButton(QToolButton):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.hover = QVariantAnimation(self)
         self.hover.setDuration(theme.HOVER_DURATION_MS)
         self.hover.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self.hover.setStartValue(0.)
-        self.hover.setEndValue(0.)
+        self.hover.setStartValue(1.)
+        self.hover.setEndValue(1.)
         self.hover.valueChanged.connect(self.update)
 
     def enterEvent(self, event):
         super().enterEvent(event)
-        self._hover_to(1.)
+        self._hover_to(theme.START_BUTTON_HOVER_OPACITY)
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
-        self._hover_to(0.)
+        self._hover_to(1.)
 
     def _hover_to(self, end):
         current = self.hover.currentValue()
@@ -80,18 +85,23 @@ class HoverButton(QToolButton):
     def paintEvent(self, event):
         option = QStyleOptionToolButton()
         self.initStyleOption(option)
-        amount = self.hover.currentValue() if self.isEnabled() else 0.
-        painter = QPainter(self)
-        style = self.style()
+        option.state &= ~QStyle.StateFlag.State_MouseOver
         control = QStyle.ComplexControl.CC_ToolButton
-        if amount < 1:
-            option.state &= ~QStyle.StateFlag.State_MouseOver
-            style.drawComplexControl(control, option, painter, self)
-        if amount > 0:
-            painter.setOpacity(amount)
-            option.state |= QStyle.StateFlag.State_MouseOver
-            style.drawComplexControl(control, option, painter, self)
-        painter.end()
+        opacity = self.hover.currentValue() if self.isEnabled() else 1.
+        with QPainter(self) as painter:
+            if opacity == 1.:
+                self.style().drawComplexControl(control, option, painter, self)
+                return
+            # Composite icon and background together. The widget's graphics
+            # effect slot is already occupied by the footer drop shadow.
+            ratio = self.devicePixelRatioF()
+            image = QPixmap(self.size() * ratio)
+            image.setDevicePixelRatio(ratio)
+            image.fill(Qt.GlobalColor.transparent)
+            with QPainter(image) as layer:
+                self.style().drawComplexControl(control, option, layer, self)
+            painter.setOpacity(opacity)
+            painter.drawPixmap(0, 0, image)
 
 
 class TitleBar(QFrame):
@@ -103,7 +113,7 @@ class TitleBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.14.1</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.15</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -181,7 +191,7 @@ class FileField(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
         column.addWidget(tag(title, "caption"))
-        panel = self.panel = HoverButton(objectName=identifier)
+        panel = self.panel = FadeButton(objectName=identifier)
         panel.setProperty("role", "fileField")
         panel.setAccessibleName(f"{title} öffnen")
         panel.setToolTip(panel.accessibleName())
@@ -356,7 +366,7 @@ class _DropdownJoin(QWidget):
         painter.end()
 
     def mousePressEvent(self, event):
-        self.field.hidePopup()
+        self.parentWidget().collapse()
         event.accept()
 
 
@@ -378,6 +388,49 @@ class _DisplayPopup(QWidget):
         layout.addWidget(self.choices)
         self.join = _DropdownJoin(field, self)
         layout.addWidget(self.join)
+        self.slide = QVariantAnimation(self)
+        self.slide.setDuration(250)
+        self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.slide.setDirection(QAbstractAnimation.Direction.Backward)
+        self.slide.valueChanged.connect(self._slide_down)
+        self.slide.finished.connect(field.hidePopup)
+
+    def collapse(self):
+        if self.slide.state() == QAbstractAnimation.State.Running:
+            return
+        self.anchor = self.pos()
+        self.extent = self.height() - self.join.overlap
+        self.slide.setStartValue(self.extent - 1)
+        self.slide.setEndValue(0)
+        self.slide.start()
+
+    def _slide_down(self, offset):
+        # Keep the lower clipping edge fixed at the top of the field.
+        self.setMask(QRegion(0, 0, self.width(), self.extent - offset))
+        self.move(self.anchor + QPoint(0, offset))
+
+    def hideEvent(self, event):
+        self.slide.stop()
+        self.clearMask()
+        super().hideEvent(event)
+
+    def _over_field(self, event):
+        field = self.parentWidget()
+        return (event.button() == Qt.MouseButton.LeftButton
+                and field.rect().contains(field.mapFromGlobal(event.globalPosition().toPoint())))
+
+    def mousePressEvent(self, event):
+        if self._over_field(event):
+            self.collapse()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._over_field(event):
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, event):
         radius = theme.DISPLAY_POPUP_RADIUS
@@ -401,6 +454,14 @@ class Dropdown(QComboBox):
             self.display_popup.installEventFilter(self)
             self.display_popup.choices.installEventFilter(self)
             self.display_popup.choices.clicked.connect(self._select_display_index)
+
+    def mousePressEvent(self, event):
+        if (self.display_popup is not None and self.display_popup.isVisible()
+                and event.button() == Qt.MouseButton.LeftButton):
+            self.display_popup.collapse()
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
     def showPopup(self):
         popup = self.display_popup

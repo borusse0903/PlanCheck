@@ -1,8 +1,8 @@
 1 ICON "plancheck.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,14,1,0
-PRODUCTVERSION 0,14,1,0
+FILEVERSION 0,15,0,0
+PRODUCTVERSION 0,15,0,0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -10,12 +10,12 @@ BEGIN
     BEGIN
         BLOCK "040704B0"
         BEGIN
-            VALUE "FileDescription", "PlanCheck 0.14.1"
-            VALUE "FileVersion", "0.14.1"
+            VALUE "FileDescription", "PlanCheck 0.15"
+            VALUE "FileVersion", "0.15"
             VALUE "InternalName", "PlanCheck"
             VALUE "OriginalFilename", "PlanCheck.exe"
             VALUE "ProductName", "PlanCheck"
-            VALUE "ProductVersion", "0.14.1"
+            VALUE "ProductVersion", "0.15"
         END
     END
     BLOCK "VarFileInfo"

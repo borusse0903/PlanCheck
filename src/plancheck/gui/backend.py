@@ -28,6 +28,7 @@ from .picking import (
     ObjectGroupSelection, highlight_object,
 )
 
+DEFAULT_MARK_COLOR = "#E60000"
 PREVIEW_PIXEL_BUDGET = 3_200_000
 
 
@@ -65,20 +66,21 @@ def page_sizes(path, scales=None):
         return tuple(PageSize(*document.get_page_size(index), scale) for index, scale in enumerate(scales))
 
 
-def render_overview(path, index, size, *, grayscale=False, selected=None, session=None):
+def render_overview(path, index, size, *, grayscale=False, selected=None, session=None, mark_color=DEFAULT_MARK_COLOR):
     return render_region(path, index, size, (0., 0., size.width, size.height),
-                         min(4., 960 / max(size.width, size.height)), grayscale=grayscale, selected=selected, session=session)
+                         min(4., 960 / max(size.width, size.height)), grayscale=grayscale, selected=selected,
+                         session=session, mark_color=mark_color)
 
 
-def render_region(path, index, size, region, scale, *, grayscale=False, selected=None, session=None):
+def render_region(path, index, size, region, scale, *, grayscale=False, selected=None, session=None, mark_color=DEFAULT_MARK_COLOR):
     x, y, width, height = region
     scale = min(scale, sqrt(PREVIEW_PIXEL_BUDGET / (width * height)), 16)
     crop = (x, size.height - y - height, size.width - x - width, y)
     crop = tuple(max(0.0, value) for value in crop)
-    return _render_regions(path, index, (crop,), scale, grayscale, selected, session)[0]
+    return _render_regions(path, index, (crop,), scale, grayscale, selected, session, mark_color)[0]
 
 
-def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=None, session=None):
+def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=None, session=None, mark_color=DEFAULT_MARK_COLOR):
     """Render pixel-aligned boxes from a shared full-page raster grid."""
     width, height = ceil(size.width * scale), ceil(size.height * scale)
     # PDFium rounds crop margins up. Subtract a fraction of a pixel to
@@ -90,14 +92,14 @@ def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=N
     left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
     right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
     if len(boxes) > 1 and (right-left)*(bottom-top) <= PREVIEW_PIXEL_BUDGET:
-        image, = _render_regions(path, index, (crop((left, top, right, bottom)),), scale, grayscale, selected, session)
+        image, = _render_regions(path, index, (crop((left, top, right, bottom)),), scale, grayscale, selected, session, mark_color)
         return tuple(image.copy(x0-left, y0-top, x1-x0, y1-y0) for x0,y0,x1,y1 in boxes)
-    return _render_regions(path, index, tuple(map(crop, boxes)), scale, grayscale, selected, session)
+    return _render_regions(path, index, tuple(map(crop, boxes)), scale, grayscale, selected, session, mark_color)
 
 
 
 @lru_cache(maxsize=3)
-def _highlighted_hatch(path, index, object_paths, modified, size):
+def _highlighted_hatch(path, index, object_paths, modified, size, rgb):
     with pikepdf.open(path) as source:
         tagged, patterns = tagged_tiling_patterns(source)
     if tagged is None:
@@ -124,7 +126,7 @@ def _highlighted_hatch(path, index, object_paths, modified, size):
     if not highlights:
         return None
     with pikepdf.open(path) as source:
-        highlighted, _ = tagged_tiling_patterns(source, highlights=highlights)
+        highlighted, _ = tagged_tiling_patterns(source, highlights=highlights, highlight_rgb=rgb)
     return highlighted
 
 
@@ -169,7 +171,7 @@ class TileSession:
         return self.page
 
 
-def _render_regions(path, index, crops, scale, grayscale, selected, session=None):
+def _render_regions(path, index, crops, scale, grayscale, selected, session=None, mark_color=DEFAULT_MARK_COLOR):
     if session is not None and selected is None:
         with _pdfium_lock:
             if session.retired:
@@ -182,37 +184,38 @@ def _render_regions(path, index, crops, scale, grayscale, selected, session=None
             finally:
                 if session.retired:
                     session._release()
+    rgb = QColor(mark_color).getRgb()[:3]
     source = path
     if isinstance(selected, NativeHatchSelection):
         info = Path(path).stat()
-        source = _highlighted_hatch(path, index, selected.object_paths, info.st_mtime_ns, info.st_size) or path
+        source = _highlighted_hatch(path, index, selected.object_paths, info.st_mtime_ns, info.st_size, rgb) or path
     with _pdfium_lock, pypdfium2.PdfDocument(source) as document:
         page = document[index]
         try:
-            line, quad = _prepare_preview_marks(page, selected)
-            return tuple(_render_bitmap(page, crop, scale, grayscale, line, quad, selected)
+            line, quad = _prepare_preview_marks(page, selected, rgb)
+            return tuple(_render_bitmap(page, crop, scale, grayscale, line, quad, selected, rgb=rgb)
                          for crop in crops)
         finally:
             page.close()
 
 
-def _prepare_preview_marks(page, selected):
+def _prepare_preview_marks(page, selected, rgb):
     line = selected if isinstance(selected, LineSelection) else None
     quad = None
     if isinstance(selected, DimensionAnnotationSelection):
         quad = selected.quad
     elif isinstance(selected, NativeDimensionInkSelection):
         for ref in selected.text_paths:
-            highlight_object(page, ref)
+            highlight_object(page, ref, rgb)
     elif isinstance(selected, ObjectGroupSelection):
         for ref in selected.object_paths:
-            highlight_object(page, ref)
+            highlight_object(page, ref, rgb)
     elif selected and line is None and not isinstance(selected, NativeHatchSelection):
-        quad = highlight_object(page, selected)
+        quad = highlight_object(page, selected, rgb)
     return line, quad
 
 
-def _draw_selected_lines(image, position, line):
+def _draw_selected_lines(image, position, line, rgb):
     x, y = position.to_page(0, 0)
     xx, xy = position.to_page(image.width(), 0)
     yx, yy = position.to_page(0, image.height())
@@ -228,7 +231,7 @@ def _draw_selected_lines(image, position, line):
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setWorldTransform(page_to_bitmap)
     for (width, cap, join), group in groupby(zip(line.segments, paints), key=lambda entry: entry[1]):
-        pen = QPen(QColor("#e60000"))
+        pen = QPen(QColor(*rgb))
         pen.setWidthF(width)
         pen.setCapStyle(caps[cap])
         pen.setJoinStyle(joins[join])
@@ -284,7 +287,7 @@ def _interruptible_bitmap(page, crop, scale, session):
         raise
 
 
-def _render_bitmap(page, crop, scale, grayscale, line, quad, selected, session=None):
+def _render_bitmap(page, crop, scale, grayscale, line, quad, selected, session=None, rgb=(230, 0, 0)):
     if session is not None and session.cancel is not None and not page.formenv:
         bitmap = _interruptible_bitmap(page, crop, scale, session)
     else:
@@ -307,13 +310,13 @@ def _render_bitmap(page, crop, scale, grayscale, line, quad, selected, session=N
             QImage.Format.Format_RGB888,
         ).copy()
         if line is not None:
-            _draw_selected_lines(image, bitmap.get_posconv(page), line)
+            _draw_selected_lines(image, bitmap.get_posconv(page), line, rgb)
         if quad:
             position = bitmap.get_posconv(page)
             polygon = QPolygonF([QPointF(*position.to_bitmap(*point)) for point in quad])
             painter = QPainter(image)
-            painter.setPen(QPen(QColor("#e60000"), 2))
-            painter.setBrush(QColor(230, 0, 0, 55))
+            painter.setPen(QPen(QColor(*rgb), 2))
+            painter.setBrush(QColor(*rgb, 55))
             painter.drawPolygon(polygon)
             painter.end()
         return image
@@ -328,6 +331,7 @@ class Preferences:
     plan_mode: str = "original"
     new_color: str = DEFAULT_NEW_COLOR
     old_color: str = DEFAULT_OLD_COLOR
+    mark_color: str = DEFAULT_MARK_COLOR
 
     def comparison(self):
         return ComparisonOptions(exclude=self.excluded,

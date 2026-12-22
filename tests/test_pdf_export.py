@@ -9,7 +9,7 @@ import pytest
 from plancheck import ComparisonOptions, PdfExportOptions, analyze_pdf, export_pdf_result
 from plancheck.normalize import KINDS, normalize_page
 
-RED = (211, 47, 47)
+RED = (230, 0, 0)
 GOLD = (255, 192, 0)
 WHITE = (255, 255, 255)
 
@@ -235,7 +235,7 @@ def test_changed_line_halo_preserves_adjacent_unchanged_ink(tmp_path):
     y = image.height - 1 - 70 * scale
     assert image.getpixel((51 * scale, y)) == (0, 0, 0)
     assert image.getpixel((50 * scale, y)) == RED
-    assert neighborhood(image, 49.5, 70, GOLD, scale=scale)
+    assert image.getpixel((49 * scale, y)) == WHITE
 
 
 @pytest.mark.parametrize(("end", "at_edge"), [(49.5, (0, 0, 0)), (60, RED)])
@@ -257,14 +257,19 @@ def test_line_marker_keeps_real_crossing_but_clips_overhanging_end(tmp_path, end
         assert image.pixelColor(96, 65).getRgb()[:3] == (0, 0, 0)
 
 
-def test_coincident_stroke_width_change_still_shows_both_colors(tmp_path):
+def test_coincident_strokes_keep_each_original_width(tmp_path):
     before = make_pdf(tmp_path / "before.pdf", b".6 w 50 20 m 50 120 l S")
     after = make_pdf(tmp_path / "after.pdf", b"1 w 50 20 m 50 120 l S")
     dest = tmp_path / "out.pdf"
     export_pdf_result(before, after, dest)
     image = render(dest, scale=16)
     assert neighborhood(image, 50, 70, RED, scale=16, width=1)
-    assert neighborhood(image, 49.2, 70, GOLD, scale=16, width=2)
+    assert not neighborhood(image, 49.2, 70, GOLD, scale=16, width=2)
+    assert sum(image.getpixel((x, 90 * 16)) == RED for x in range(770, 830)) == 16
+    export_pdf_result(before, after, dest, options=PdfExportOptions(show_new_marks=False))
+    image = render(dest, scale=16)
+    assert neighborhood(image, 50, 70, GOLD, scale=16, width=1)
+    assert not neighborhood(image, 49.5, 70, GOLD, scale=16, width=1)
 
 
 @pytest.mark.parametrize("shorten", [False, True])
@@ -627,7 +632,8 @@ def test_clipping_and_curve_commands_are_retained(tmp_path):
         assert "W" in {str(item.operator) for item in pikepdf.parse_content_stream(page)}
         overlay, = page.Resources.XObject.values()
         curves = [item for item in pikepdf.parse_content_stream(overlay) if str(item.operator) == "c"]
-        assert len(curves) == 2
+        assert len(curves) == 4  # Two white underlays, then both coloured curves.
+        assert [tuple(c.operands) for c in curves[:2]] == [tuple(c.operands) for c in curves[2:]]
 
 
 def test_removed_text_and_existing_image_stay_pdf_objects(tmp_path):
@@ -1046,7 +1052,7 @@ def test_experimental_dimension_comparison_marks_only_local_changes(tmp_path, ca
         export_pdf_result(old, new, output, included)
         rendered = render(output)
         assert neighborhood(rendered, 25, 60, (0, 0, 0))
-        color = (211, 47, 47) if case == "extend" else GOLD
+        color = RED if case == "extend" else GOLD
         assert neighborhood(rendered, 87 if case == "extend" else 75, 60, color)
 
 
@@ -1246,3 +1252,54 @@ def test_experimental_comparison_marks_only_gap_between_collinear_wall_pieces(tm
         assert neighborhood(image, x, 80, (0, 0, 0), scale=12, width=1)
         assert not neighborhood(image, x, 80, RED, scale=12, width=1)
         assert not neighborhood(image, x, 80, GOLD, scale=12, width=1)
+
+
+@pytest.mark.parametrize("mode", ["original", "black", "gray", "grayscale"])
+def test_white_borders_under_both_change_layers(tmp_path, mode):
+    from plancheck.pdf_layers import read_layers, write_layer_preview
+
+    background = b"0.1 0.2 0.3 rg 5 5 190 150 re f 1 w "
+    before = make_pdf(tmp_path / "before.pdf", background + b"70 10 m 70 145 l S")
+    after = make_pdf(tmp_path / "after.pdf", background + (
+        b"10 75 m 180 75 l S 110 20 m 110 135 l S 180 75 m 180 140 l S"
+    ))
+    dest = tmp_path / "result.pdf"
+    export_pdf_result(before, after, dest, options=PdfExportOptions(plan_mode=mode))
+    scale = 10
+
+    def pixel(image, x, y):
+        return image.getpixel((round(x * scale), image.height - 1 - round(y * scale)))
+
+    image = render(dest, scale)
+    base = pixel(image, 30, 30)
+    assert base != WHITE
+    assert pixel(image, 30, 75.7) == WHITE
+    assert pixel(image, 70.7, 30) == WHITE
+    assert pixel(image, 30, 76.3) == pixel(image, 71.3, 30) == base
+    assert pixel(image, 70, 30) == GOLD
+    assert pixel(image, 30, 75) == RED
+    # Neither a crossing nor an L joint may lose colour to a later white pass.
+    assert pixel(image, 70, 75.7) == GOLD
+    assert pixel(image, 110, 75.7) == pixel(image, 110.7, 75) == RED
+    assert pixel(image, 179.3, 75) == pixel(image, 180, 75.7) == RED
+    with pikepdf.open(dest) as pdf:
+        layers = {layer.name: layer.key for layer in read_layers(pdf)}
+    for name, point in [("- | Entfallen", (70.7, 30)), ("+ | Hinzugekommen", (30, 75.7))]:
+        filtered = tmp_path / "filtered.pdf"
+        write_layer_preview(dest, filtered, {layers[name]: False})
+        assert pixel(render(filtered, scale), *point) == base
+
+
+@pytest.mark.parametrize("mode", ["original", "black", "gray", "grayscale"])
+@pytest.mark.parametrize("width", [0, 0.15, 2.5])
+def test_export_preserves_original_vector_widths(tmp_path, mode, width):
+    old = make_pdf(tmp_path / "old.pdf", f"{width} w 10 30 m 180 30 l S".encode())
+    new = make_pdf(tmp_path / "new.pdf", f"{width} w 10 110 m 60 150 100 150 180 110 c S".encode())
+    output = tmp_path / "result.pdf"
+    export_pdf_result(old, new, output, options=PdfExportOptions(plan_mode=mode))
+    with pikepdf.open(output) as pdf:
+        overlay, = pdf.pages[0].Resources.XObject.values()
+        widths = [float(op.operands[0]) for op in pikepdf.parse_content_stream(overlay)
+                  if str(op.operator) == "w"]
+    mm = width * 25.4 / 72
+    assert widths == pytest.approx([mm + .36, mm + .36, mm, mm])

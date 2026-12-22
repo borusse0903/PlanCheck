@@ -9,11 +9,12 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from . import theme
-from .backend import PREVIEW_PIXEL_BUDGET, TileSession, render_overview, render_tiles
+from .backend import DEFAULT_MARK_COLOR, PREVIEW_PIXEL_BUDGET, TileSession, render_overview, render_tiles
 from .preview_tiles import TILE_BLEED, TILE_EDGE, TileCache, TileGrid, level_for_scale
 
 
 class Canvas(QWidget):
+    MAX_ZOOM = 25.0
     changed = Signal()
     page_changed = Signal()
     failed = Signal(str)
@@ -22,6 +23,7 @@ class Canvas(QWidget):
     def __init__(self, jobs):
         super().__init__()
         self.jobs = jobs
+        self.mark_color = DEFAULT_MARK_COLOR
         self.path = None
         self.grayscale = False
         self.selected = None
@@ -247,6 +249,8 @@ class Canvas(QWidget):
         state = self._render_state()
         page = self.sizes[self.index]
         options = dict(grayscale=self.grayscale, selected=self.selected)
+        if self.selected is not None:
+            options["mark_color"] = self.mark_color
         overview = (state,)
         needs_overview = overview not in self.tile_cache
         if needs_overview:
@@ -361,7 +365,7 @@ class Canvas(QWidget):
             self.setToolTip("")
         zooming_out = zoom < self.zoom
         self.motion = center - self.center if zoom == self.zoom and new_index == old else QPointF()
-        self.zoom = max(.35, min(16, zoom))
+        self.zoom = max(.35, min(self.MAX_ZOOM, zoom))
         self.center = QPointF(max(0, min(1, center.x())), max(0, min(1, center.y())))
         # A previous level can affect antialiased edge pixels even under
         # complete tiles. Only skip it if the overview alone covers the target.
@@ -377,7 +381,7 @@ class Canvas(QWidget):
 
     def step_zoom(self, direction, position=None):
         center = QPointF(self.center)
-        target = max(.35, min(16, self.zoom * 1.25 ** max(-32, min(32, direction))))
+        target = max(.35, min(self.MAX_ZOOM, self.zoom * 1.25 ** max(-32, min(32, direction))))
         rect = self._rect()
         if position is not None and rect.width() > 0:
             ratio = 1 - self.zoom / target

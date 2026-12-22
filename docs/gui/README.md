@@ -1,4 +1,4 @@
-# PlanCheck 0.14.1 – Desktop-Oberfläche
+# PlanCheck 0.15 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 
@@ -16,9 +16,10 @@ und Shiboken. Die bisherige PlanCheck-Kommandozeile bleibt separat nutzbar.
 | Bereich | Umsetzung und Abweichungen |
 | --- | --- |
 | Fensterrahmen | Die Titelleiste verwendet denselben dunklen Farbverlauf wie die Kopfzeilen von Plan A, Plan B und Layer. Sie enthält die rotweiße Wortmarke und die Fensterknöpfe. Unten links öffnet das bereitgestellte PlanCheck-Originalsymbol das Startmenü. |
+| Größenänderung | Beim Ziehen an allen vier Fensterrändern und vier Ecken unter Windows unterbindet PlanCheck das versetzte Kopieren des alten Fensterinhalts und bündelt die Aktualisierung des gesamten Fensters. Ausstehende Zeichenaufträge werden spätestens beim nächsten Ziehschritt oder Loslassen verarbeitet. |
 | Planauswahl | Dateifelder, Tausch und der rote Vergleichsknopf liegen oberhalb der beiden Planvorschauen. Die Einstellungen sind im Startmenü erreichbar. Die Layer-Leiste zeigt die in den PDFs benannten Ebenen (OCGs) nach Namen zusammengefasst. Auge, Kästchen und Papierkorb wirken auf diese Ebenen. |
 | Ergebnis | Zusammengeführter Plan links, Abweichungen mit Farbfeld und Sprungziel rechts, Sichtbarkeitsschalter unten. Die Ansicht zeigt „Hinzugekommen“ und „Entfallen“. Bei bestätigten Verschiebungen und Änderungen gibt es je einen Eintrag für die alte und die neue Darstellung. Unsichere Zuordnungen bleiben intern. |
-| Farben und Typografie | Die Bedienelemente verwenden die Rot-, Anthrazit- und Grauabstufungen der Vorlagen. Änderungsmarkierungen verwenden die Engine-Vorgaben `#D32F2F` und `#FFC000`. Die Oberfläche bevorzugt Segoe UI. Die Linux-Aufnahmen verwenden die vor Ort verfügbare Ersatzschrift. |
+| Farben und Typografie | Die Bedienelemente verwenden die Rot-, Anthrazit- und Grauabstufungen der Vorlagen. Änderungsmarkierungen verwenden die Engine-Vorgaben `#E60000` und `#FFC000`. Die Oberfläche bevorzugt Segoe UI. Die Linux-Aufnahmen verwenden die vor Ort verfügbare Ersatzschrift. |
 | Dialoge und Skalierung | Die Referenzen enthalten keinen geöffneten Dialog. Der Einstellungsdialog verwendet dieselbe Typografie und Farbpalette. Datei- und Farbauswahl verwenden Qt-Dialoge mit plattformabhängiger Darstellung. Bei geringer Fensterbreite werden Fußleistenbeschriftungen gekürzt oder ausgeblendet. Blattnavigation erscheint bei mehrseitigen PDFs. |
 
 Aufnahmen der laufenden Oberfläche mit unabhängig erzeugten Beispielplänen.
@@ -38,7 +39,7 @@ Planauswahl, um den Vergleich mit den neuen Einstellungen zu starten.
 
 Die Ordnersymbole öffnen die PDFs. Beide Dateifelder akzeptieren auch
 Dateien per Drag-and-drop in das Auswahlfenster. Das Mausrad zoomt um
-den Zeiger. Die Hand verschiebt die Ansicht per linker Maustaste. Mit
+den Zeiger bis maximal 2.500 %. Die Hand verschiebt die Ansicht per linker Maustaste. Mit
 der mittleren Maustaste funktioniert das Verschieben in beiden Modi.
 Das gestrichelte Rahmensymbol passt das Blatt ein. Im Modus
 `Nebeneinander` kann Zoom, Bildausschnitt und Blattwechsel synchronisiert
@@ -57,9 +58,9 @@ Zeichenobjekte in beiden Vorschauen rot. Ein zweiter Klick hebt die Markierung a
 Die Hervorhebung gilt nur für die Vorschau. PDF-Anmerkungen und direkt gemalte
 PDF-Verläufe können ihre Originalfarbe behalten.
 Im **Pfeilmodus** wählt ein Klick das vorderste getroffene Element in Plan A
-oder Plan B. Linien und Texte werden rot gezeichnet, Bilder erhalten eine
-rote Flächenmarkierung. Die Layerliste scrollt zur passenden Zeile und zeigt
-dort ein rotes Auge ohne Pupille. Bei erkannten Musterlinien markiert ein Klick auf einen einzelnen Strich
+oder Plan B. Unter **Einstellungen → Markierte Elemente** lässt sich die Farbe der Auswahl
+ändern. Sie gilt auch für die Flächenmarkierung von Bildern. Die Layerliste scrollt zur passenden Zeile und zeigt
+dort ein Auge ohne Pupille in der gewählten Farbe. Bei erkannten Musterlinien markiert ein Klick auf einen einzelnen Strich
 die gesamte Linie mit ihren sichtbaren Strichen und Punkten. Solche Linien
 bleiben im Elementtyp **Linien**. Ein Klick auf einen Bestandteil einer
 erkannten Maßkette färbt ihre Maßlinie, Endzeichen, Maßhilfslinien und
@@ -114,10 +115,15 @@ PDF-Farbräume und Anmerkungen ihre Originalfarbe behalten.
 
 Das **Kästchen** steuert den Vergleich für gleichnamige Ebenen beider Pläne.
 Eine vom Vergleich ausgeschlossene Ebene bleibt im neuen Plan der Ergebnis-PDF.
-Der **Papierkorb** schließt die zugehörigen Ebenen beider Pläne vom Vergleich und von der Ergebnis-PDF aus. Erneutes Klicken nimmt die Auswahl zurück. Der Papierkorb verändert keine Eingabedatei.
+Der **Papierkorb** schließt die zugehörigen Ebenen beider Pläne vom Vergleich und von der Ergebnis-PDF aus. Beim Aktivieren blendet er die Ebenen auch in der Vorschau aus. Erneutes Klicken nimmt den Ausschluss zurück und blendet die Ebene nur in den Plänen wieder ein, in denen sie zuvor sichtbar war. Der Papierkorb verändert keine Eingabedatei.
 Zusammengesetzte Ebenenregeln (OCMD) und Textblöcke, die eine ausgewählte
 Ebenengrenze überschreiten, können einen gefilterten Export verhindern.
 
+
+In allen vier Planfarbvarianten erhalten neue und entfernte Änderungsumrisse
+eine weiße Kontur von 0,18 mm je Seite. PlanCheck zeichnet zuerst die weißen
+Konturen und anschließend die farbigen Markierungen. So bleiben Kreuzungen
+und Ecken verbunden. Die Kontur gehört zur jeweiligen Änderungsebene.
 
 Die beiden Farbkästchen in der Ergebnisansicht steuern die Vorschau.
 `Ergebnis (PDF)` speichert die vollständige Vektor-PDF mit allen beim

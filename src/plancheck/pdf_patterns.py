@@ -65,7 +65,7 @@ def _cell_strokes(pattern):
     return tuple(finished) if finished and not paths else None
 
 
-def _red_stroke_pattern(pdf, pattern):
+def _marked_stroke_pattern(pdf, pattern, highlight_rgb):
     from .pdf_content import instruction
 
     commands = []
@@ -76,7 +76,7 @@ def _red_stroke_pattern(pdf, pattern):
         if uncolored and op in {"f", "F", "f*", "B", "B*", "b", "b*", "Do", "sh", "INLINE IMAGE"}:
             return None
         if op in {"S", "s", "B", "B*", "b", "b*"}:
-            commands.append(instruction("RG", Decimal("0.901961"), 0, 0))
+            commands.append(instruction("RG", *(round(Decimal(c) / 255, 6) for c in highlight_rgb)))
             strokes = True
         commands.append(item)
     if not strokes:
@@ -90,7 +90,7 @@ def _red_stroke_pattern(pdf, pattern):
     return clone
 
 
-def tagged_tiling_patterns(pdf, *, highlights=frozenset()):
+def tagged_tiling_patterns(pdf, *, highlights=frozenset(), highlight_rgb=(230, 0, 0)):
     """Return an in-memory PDF with paint provenance and its pattern signatures."""
     from .pdf_content import instruction
 
@@ -151,18 +151,18 @@ def tagged_tiling_patterns(pdf, *, highlights=frozenset()):
                                                   if stroke_cell else None), matrix[4:], preview_digests[pattern.objgen]
                     output.insert(path_start, instruction("BMC", pikepdf.Name("/" + tag)))
                     uncolored = pattern.get("/PaintType") == 2
-                    red = (_red_stroke_pattern(pdf, pattern)
+                    marked_pattern = (_marked_stroke_pattern(pdf, pattern, highlight_rgb)
                            if tag in highlights and (not uncolored or color_space is not None) else None)
-                    if red is not None:
+                    if marked_pattern is not None:
                         if direct:
-                            name = owner.add_resource(red, pikepdf.Name.Pattern, prefix="PCSelectedHatch")
+                            name = owner.add_resource(marked_pattern, pikepdf.Name.Pattern, prefix="PCSelectedHatch")
                         else:
                             form_resources = pikepdf.Dictionary(owner.get("/Resources", resources))
                             form_patterns = pikepdf.Dictionary(form_resources.get("/Pattern", patterns))
                             name = pikepdf.Name("/PCSelectedHatch")
                             while name in form_patterns:
                                 name = pikepdf.Name(str(name) + "_")
-                            form_patterns[name] = red
+                            form_patterns[name] = marked_pattern
                             form_resources.Pattern = form_patterns
                             owner.Resources = form_resources
                         paint = [instruction("scn", name)]

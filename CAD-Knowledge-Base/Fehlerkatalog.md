@@ -241,3 +241,29 @@ Eine linke Begrenzungsprüfung an jeder Byteposition kostet auch in
 Zahlenfolgen Zeit. Beim Vorziehen der Buchstabensuche dürfen Endungen
 längerer Tokens keine Treffer erzeugen. test_stroke_boundaries_ignore_operator_suffixes
 prüft solche Endungen neben freien Operatoren. Beleggrad T.
+
+### Weiße Kontur im Änderungs-PDF
+
+Bei einzeln hinterlegten Strichen übermalt die zweite weiße Kontur den
+ersten Farbstrich an Kreuzungen und Ecken. Alle weißen Striche müssen
+vor den farbigen Markierungen erscheinen und mit ihrer jeweiligen
+Änderungsebene verschwinden. Beleggrad T durch
+test_white_borders_under_both_change_layers in allen vier Planfarben.
+
+Dicht benachbarte unveränderte schwarze Linien können durch überlagerte
+Kantenglättung heller erscheinen. Die Aussparung umfasst dort die volle
+Breite der benachbarten Linie außerhalb des Quellstrichs. Gegenproben
+sind echte Kreuzungen und überstehende Enden. Beleggrad T durch
+test_changed_line_halo_preserves_adjacent_unchanged_ink und
+test_line_marker_keeps_real_crossing_but_clips_overhanging_end.
+
+### Strichstärken im Änderungs-PDF
+
+Die frühere Mindestbreite von 0,30 mm und der zusätzliche Rand von
+0,65 mm für entfernte Striche verfälschten die Darstellung. Soll ist die
+jeweilige Strichbreite aus Plan A oder B einschließlich der PDF-Haarlinie
+mit Breite null. Die weiße Kontur bleibt ein eigener Zeichenbefehl.
+Bei identischer Lage kann die neue Linie die alte vollständig verdecken.
+Beleggrad T durch test_export_preserves_original_vector_widths für alle
+vier Planfarben sowie test_coincident_strokes_keep_each_original_width
+mit ausgeblendeter neuer Markierung.

@@ -21,7 +21,7 @@ def main():
             message += f"\n\nDetails: {log}"
         except OSError:
             message += "\nBitte prüfe, ob das ZIP vollständig entpackt wurde."
-        ctypes.windll.user32.MessageBoxW(None, message, "PlanCheck 0.14.1", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, message, "PlanCheck 0.15", 0x10)
         return 1
 
 

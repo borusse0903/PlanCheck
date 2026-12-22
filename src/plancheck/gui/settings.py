@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from ..normalize import KINDS
 from ..pdf_export import DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR
 from . import theme
-from .backend import Preferences
+from .backend import DEFAULT_MARK_COLOR, Preferences
 from .widgets import Check, Dropdown
 
 TYPE_NAMES = {
@@ -23,9 +23,9 @@ PLAN_MODES = (("Schwarz", "black"), ("Grau", "gray"), ("Graustufen", "grayscale"
 STANDARD_COLOR_ROWS = (
     ("#32333D", "#484A53", "#5F6168", "#76777E", "#8D8E93", "#A4A4A9", "#D1D2D4", "#E8E8E9"),
     ("#003366", "#004D99", "#0066CC", "#0080FF", "#3399FF", "#66B3FF", "#99CCFF", "#CCE6FF"),
-    ("#660033", "#99004D", "#C00000", "#FF0000", "#FF5050", "#FF8DA1", "#FFC5D3", "#FFE9FF"),
+    ("#660033", "#99004D", "#C00000", "#E60000", "#FF5050", "#FF8DA1", "#FFC5D3", "#FFE9FF"),
     ("#385724", "#548235", "#70AD47", "#00B050", "#92D050", "#A9D18E", "#C5E0B4", "#E2F0D9"),
-    ("#993300", "#CC6600", "#FE5A1D", "#FE8116", "#FFA80F", "#FFCF07", "#FFF600", "#FFFF99"),
+    ("#993300", "#CC6600", "#FE5A1D", "#FE8116", "#FFA80F", "#FFC000", "#FFF600", "#FFFF99"),
     ("#7030A0", "#9900FF", "#9966FF", "#CC99FF", "#FF00FF", "#FF66FF", "#FF99FF", "#FFCCFF"),
     ("#336699", "#0099CC", "#33CCCC", "#66FFCC", "#33CC33", "#66FF66", "#99FF66", "#CCFF99"),
 )
@@ -58,11 +58,13 @@ def load_preferences(settings: QSettings):
     if not settings.value("filter/axisConfigured", False, type=bool):
         excluded |= {"axis"}
         hidden -= {"axis"}
+    mark = QColor(str(settings.value("colors/mark", DEFAULT_MARK_COLOR)))
     prefs = Preferences(
         excluded=excluded, hidden=hidden & excluded,
         plan_mode=str(settings.value("colors/mode", "original")),
         new_color=str(settings.value("colors/new", DEFAULT_NEW_COLOR)),
         old_color=old_color,
+        mark_color=mark.name().upper() if mark.isValid() else DEFAULT_MARK_COLOR,
     )
     try:
         prefs.export()
@@ -80,6 +82,7 @@ def store_preferences(settings: QSettings, prefs):
     settings.setValue("colors/mode", prefs.plan_mode)
     settings.setValue("colors/new", prefs.new_color)
     settings.setValue("colors/old", prefs.old_color)
+    settings.setValue("colors/mark", prefs.mark_color)
     settings.sync()
 
 
@@ -87,9 +90,9 @@ class SettingsDialog(QDialog):
     def __init__(self, prefs, parent):
         super().__init__(parent)
         self.setObjectName("settingsDialog")
-        self.setWindowTitle("PlanCheck 0.14.1 – Einstellungen")
+        self.setWindowTitle("PlanCheck 0.15 – Einstellungen")
         self.setMinimumWidth(470)
-        self.colors = {"new_color": prefs.new_color, "old_color": prefs.old_color}
+        self.colors = {"new_color": prefs.new_color, "old_color": prefs.old_color, "mark_color": prefs.mark_color}
         self.types = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 19, 22, 18)
@@ -105,7 +108,8 @@ class SettingsDialog(QDialog):
             self.mode.addItem(name, value)
         self.mode.setCurrentIndex(self.mode.findData(prefs.plan_mode))
         form.addRow("Planfarben", self.mode)
-        for key, label in (("new_color", "Neue Elemente"), ("old_color", "Entfernte Elemente")):
+        for key, label in (("new_color", "Neue Elemente"), ("old_color", "Entfernte Elemente"),
+                           ("mark_color", "Markierte Elemente")):
             pick = QPushButton(objectName=key)
             pick.clicked.connect(lambda checked=False, k=key, b=pick: self._choose(k, b))
             self._set_color(pick, self.colors[key])
@@ -162,7 +166,7 @@ class SettingsDialog(QDialog):
                 QColorDialog.setStandardColor(column * native_rows + row, QColor(value))
         dialog = QColorDialog(QColor(self.colors[key]), self)
         dialog.setObjectName("changeColorDialog")
-        dialog.setWindowTitle("Änderungsfarbe auswählen")
+        dialog.setWindowTitle("Markierungsfarbe auswählen" if key == "mark_color" else "Änderungsfarbe auswählen")
         dialog.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog)
         buttons = dialog.findChild(QDialogButtonBox)
         if buttons is not None:

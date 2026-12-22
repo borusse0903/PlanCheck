@@ -1302,7 +1302,7 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
     start = window.findChild(QToolButton, "footerLogo")
     menu = start.findChild(QMenu, "startMenu")
     window.layer_visibility[0]["test"] = False
-    window.layer_removed[1].add("test")
+    window.layer_removed[1]["test"] = True
     window.layer_excluded.add("test")
     window.highlighted_layers.add("test")
     click(start)
@@ -1719,6 +1719,26 @@ def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_pa
     select_layer(1)
     assert not window.highlighted_layers
     assert [canvas.path for canvas in canvases] == [before, after]
+    click(window.findChild(QToolButton, "layerDelete_0"))
+    assert not window.findChild(Check, "layerCompare_0").isChecked()
+    assert window.findChild(QToolButton, "layerEye_0").toolTip().endswith("einblenden")
+    wait(app, lambda: not window.pending_layers)
+    assert all(not inspect_plan(canvas.path).layers[0].visible for canvas in canvases)
+    assert pixel(canvases[0].path, 30, 120) == pixel(canvases[1].path, 50, 120) == (255, 255, 255)
+    click(window.findChild(QToolButton, "layerDelete_0"))
+    assert window.findChild(Check, "layerCompare_0").isChecked()
+    wait(app, lambda: [canvas.path for canvas in canvases] == [before, after])
+    assert window.findChild(QToolButton, "layerEye_0").toolTip().endswith("ausblenden")
+
+    # The same layer can have different visibility in the two plans.
+    window._set_layer_previews([(1, window.plans[1].layers[0])], False)
+    wait(app, lambda: not window.pending_layers)
+    click(window.findChild(QToolButton, "layerDelete_0"))
+    click(window.findChild(QToolButton, "layerDelete_0"))
+    wait(app, lambda: not window.pending_layers)
+    assert [inspect_plan(canvas.path).layers[0].visible for canvas in canvases] == [True, False]
+    click(window.findChild(QToolButton, "layerEye_0"))
+    wait(app, lambda: [canvas.path for canvas in canvases] == [before, after])
     click(window.findChild(QToolButton, "layerEye_0"))
     wait(app, lambda: all(canvas.path != source and canvas.image is not None
                           for canvas, source in zip(canvases, (before, after))))
@@ -1741,6 +1761,7 @@ def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_pa
     assert not window.findChild(Check, "layerCompare_0").isEnabled()
     click(window.findChild(QToolButton, "layerDelete_0"))
     assert window.findChild(Check, "layerCompare_0").isEnabled()
+    assert all(not inspect_plan(canvas.path).layers[0].visible for canvas in canvases)
     click(window.findChild(QToolButton, "layerDelete_0"))
     window.start_comparison()
     wait(app, lambda: window.result_file is not None)
@@ -2011,6 +2032,25 @@ def test_pointer_selects_only_clicked_element_and_indicates_layer(app, window, t
     assert eye.icon().pixmap(eye.iconSize()).toImage() == theme.icon(
         "eye-mixed", theme.LAYER_MASTER_RED, 22,
     ).pixmap(eye.iconSize()).toImage()
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPushButton
+
+    def change_mark():
+        dialog = app.activeModalWidget()
+        buttons = [dialog.findChild(QPushButton, key) for key in ("new_color", "old_color", "mark_color")]
+        assert buttons[2].text() == "#E60000"
+        assert len({b.size().width() for b in buttons}) == 1
+        assert [b.y() - a.y() - a.height() for a, b in zip(buttons, buttons[1:])] == [8, 8]
+        dialog.colors["mark_color"] = "#0066CC"
+        dialog.accept()
+
+    QTimer.singleShot(0, change_mark)
+    window.configure()
+    assert load_preferences(window.settings).mark_color == "#0066CC"
+    assert all(view.canvas.mark_color == "#0066CC" for view in window.previews)
+    wait(app, lambda: canvas.image is not None and color_at(40, 40) == (0, 102, 204))
+    assert color_at(40, 60) == (0, 0, 0)
 
     click_at(110, 108)
     wait(app, lambda: canvas.selected == (2,) and canvas.image is not None and color_at(40, 40) == (0, 0, 0))
@@ -2312,3 +2352,152 @@ def test_confirmed_hit_during_preparation(app, window, tmp_path):
         assert window._repeat_count == 1
     finally:
         window.selection_preparing.pop(key)
+
+
+def test_footer_tools_fade_like_start_button(app, window):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QEnterEvent
+
+    app.processEvents()
+    start = window.findChild(QToolButton, "footerLogo")
+    for name in ("mode_pointer", "mode_hand", "fitPlans"):
+        tool = window.findChild(QToolButton, name)
+        checked = tool.isChecked()
+        app.sendEvent(tool, QEvent(QEvent.Type.Leave))
+        tool.hover.setCurrentTime(tool.hover.duration())
+        original = tool.grab().toImage()
+        center = QPointF(tool.rect().center())
+        app.sendEvent(tool, QEnterEvent(center, tool.mapTo(window, center), tool.mapToGlobal(center)))
+        app.processEvents()
+        assert tool.hover.duration() == start.fade.duration()
+        assert tool.hover.easingCurve() == start.fade.easingCurve()
+        tool.hover.setCurrentTime(tool.hover.duration())
+        assert tool.hover.currentValue() == pytest.approx(0.6)
+        assert tool.grab().toImage() != original
+        app.sendEvent(tool, QEvent(QEvent.Type.Leave))
+        app.processEvents()
+        tool.hover.setCurrentTime(tool.hover.duration())
+        assert tool.hover.currentValue() == 1.
+        assert tool.grab().toImage() == original
+        assert tool.isChecked() == checked
+
+
+def test_display_second_click_slides_down(app, window):
+    field = window.display
+    popup = field.display_popup
+    for target in (popup, field, popup.join):
+        click(field)
+        wait(app, popup.isVisible)
+        top = popup.y()
+        pos = (popup.mapFromGlobal(field.mapToGlobal(field.rect().center()))
+               if target is popup else target.rect().center())
+        QTest.mouseClick(target, Qt.MouseButton.LeftButton, pos=pos)
+        popup.slide.setCurrentTime(125)
+        assert popup.isVisible() and popup.y() > top
+        assert popup.y() + popup.mask().boundingRect().height() == field.mapToGlobal(QPoint()).y()
+        wait(app, lambda: not popup.isVisible())
+        assert field.currentIndex() == 0 and popup.mask().isEmpty()
+
+
+def test_pdf_fields_fade_as_a_unit_like_start(app, window):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QEnterEvent
+
+    app.processEvents()
+    start = window.findChild(QToolButton, "footerLogo")
+    window.fields[1].set_path(PAIR / "aenderungen-neu.pdf")
+    for field in window.fields:
+        panel = field.panel
+        center = QPointF(panel.rect().center())
+        app.sendEvent(panel, QEnterEvent(center, panel.mapTo(window, center), panel.mapToGlobal(center)))
+        assert panel.fade.duration() == start.fade.duration()
+        assert panel.fade.easingCurve() == start.fade.easingCurve()
+        panel.fade.setCurrentTime(panel.fade.duration())
+        assert panel.graphicsEffect().opacity() == pytest.approx(0.6)
+        assert panel.isAncestorOf(field.text)
+        app.sendEvent(panel, QEvent(QEvent.Type.Leave))
+        panel.fade.setCurrentTime(panel.fade.duration())
+        assert panel.graphicsEffect().opacity() == 1.
+
+
+def test_swap_tracks_fields_without_waiting_for_events(app, window):
+    app.processEvents()
+    left, right = window.fields
+    swap = window.swap_button
+    for width in (1701, 880, 1440, 1441, 1100, 1900, 900):
+        window.resize(width, 640)
+        # Inspect the same layout pass, before queued callbacks can run.
+        left_edge = left.panel.mapTo(window.filebar, QPoint(left.panel.width(), 0))
+        right_edge = right.panel.mapTo(window.filebar, QPoint())
+        assert swap.y() == left_edge.y() == right_edge.y()
+        assert swap.x() - left_edge.x() == right_edge.x() - swap.x() - swap.width() > 0
+
+
+def test_default_element_colors_match_palette(tmp_path):
+    from plancheck.gui.settings import STANDARD_COLOR_ROWS
+
+    settings = QSettings(str(tmp_path / "colors.ini"), QSettings.Format.IniFormat)
+    prefs = load_preferences(settings)
+    assert prefs.new_color == prefs.mark_color == STANDARD_COLOR_ROWS[2][3] == "#E60000"
+    assert prefs.old_color == STANDARD_COLOR_ROWS[4][5] == "#FFC000"
+    settings.setValue("colors/new", "#1055DD")
+    assert load_preferences(settings).new_color == "#1055DD"
+
+
+def test_zoom_limit_for_plans_and_result(window):
+    for preview in (*window.previews, window.result):
+        canvas = preview.canvas
+        canvas.set_view(16, QPointF(.5, .5))
+        canvas.step_zoom(1)
+        assert canvas.zoom == 20
+        canvas.step_zoom(1)
+        assert preview.zoom.text() == "2500 %"
+        canvas.step_zoom(1, QPointF(20, 20))
+        assert canvas.zoom == 25 and canvas.center == QPointF(.5, .5)
+        canvas.set_view(30, canvas.center)
+        assert canvas.zoom == 25
+        canvas.step_zoom(-1)
+        assert canvas.zoom == 20
+        canvas.fit()
+        assert canvas.zoom == 1
+
+
+def test_resize_from_left_keeps_shell_flush(app, window):
+    app.processEvents()
+    layout = window.shell.layout()
+    for page in (0, 1):
+        window.stack.setCurrentIndex(page)
+        for width in (1600, 950, 1241, 1079, 1440):
+            window.setGeometry(1800 - width, 40, width, 720)
+            assert window.shell.geometry() == window.rect()
+            for i in range(layout.count()):
+                item = layout.itemAt(i).widget()
+                assert item.x() == 0 and item.width() == window.width()
+
+
+def test_windows_resize_copy_flags(window, monkeypatch):
+    from ctypes import addressof
+    from ctypes.wintypes import MSG
+    from plancheck.gui.resize_edges import WindowPos, handle_windows_resize
+
+    data = WindowPos()
+    msg = MSG()
+
+    def send(code, edge=0):
+        msg.message, msg.wParam, msg.lParam = code, edge, addressof(data)
+        handle_windows_resize(window, addressof(msg))
+
+    paints = []
+    monkeypatch.setattr(window, "update", lambda: paints.append(window.size()))
+    for edge in range(1, 9):
+        send(0x0214, edge)
+        window.resize(window.width() + int(edge not in (3, 6)),
+                      window.height() + int(edge not in (1, 2)))
+        assert len(paints) == edge and paints[-1] == window.size()
+        for flags in (0x04, 0x05, 0x06):
+            data.flags = flags
+            send(0x0046)
+            expected = flags if flags == 5 else flags | 0x100
+            assert data.flags == expected
+        send(0x0232)
+        assert not window._interactive_resize

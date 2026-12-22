@@ -278,7 +278,7 @@ enthält die Anzahl der markierten und der unsicheren Änderungen sowie Warnunge
 
 | Einstellung | Wirkung |
 | --- | --- |
-| `--new-color "#D32F2F"` | Eigene Farbe für hinzugefügte Elemente und neue Darstellungen |
+| `--new-color "#E60000"` | Eigene Farbe für hinzugefügte Elemente und neue Darstellungen |
 | `--old-color "#FFC000"` | Eigene Farbe für entfernte Elemente und alte Darstellungen |
 | `--plan-colors original\|black\|grayscale` | Originalfarben, Schwarz oder Graustufen für den Basisplan |
 | `--exclude line\|curve\|area\|text\|image` | Typ vom Vergleich ausschließen. In der Ausgabe folgt er weiterhin den Planfarben. |
@@ -295,8 +295,9 @@ verwendete Form XObjects werden die Ressourcen im jeweiligen Kontext
 bearbeitet. Die Änderungsmarkierungen liegen in einer separaten Vektorform
 über dem Basisplan. Hinzugefügte und entfernte Pfade erhalten die jeweilige
 Änderungsfarbe. Bei Verschiebungen, Geometrie- und Eigenschaftsänderungen sind
-beide Stände markiert. Ein breiterer alter Rand hält bei deckungsgleichen
-Markierungen beide Farben erkennbar. Flächen bekommen einen farbigen Umriss und
+beide Stände markiert. Linien und Kurven behalten die Strichstärke ihres
+jeweiligen Plans. Bei deckungsgleichen Linien kann der neue Strich den alten
+verdecken. Zum Prüfen des alten Stands die neuen Markierungen ausblenden. Flächen bekommen einen farbigen Umriss und
 eine durchscheinende Füllung. Text und Bilder werden durch farbige Rahmen
 markiert. Unsichere Zuordnungen bleiben ohne Markierung und werden vom CLI
 gemeldet.
@@ -359,7 +360,7 @@ und rendert die Ergebnis-PDFs erneut. Echte CAD-Paare können lokal in die
 Der [technische Qualitätsbericht](docs/qualitaetsbericht.md) enthält die
 Trefferauswertung, Performancewerte, Grenzen und Reproduktionsbefehle.
 
-## Desktop-Oberfläche PlanCheck 0.14.1
+## Desktop-Oberfläche PlanCheck 0.15
 
 ```powershell
 py -3.12 -m pip install -e ".[gui,test]"
@@ -372,4 +373,4 @@ den Abgleich mit den Vorlagen sowie die geprüften Plattformen.
 ## Portabler Windows-Build
 
 Der [Windows-Build-Leitfaden](docs/windows-build.md) beschreibt die
-verpackte Version PlanCheck 0.14.1, den reproduzierbaren Build und den Probelauf.
+verpackte Version PlanCheck 0.15, den reproduzierbaren Build und den Probelauf.
