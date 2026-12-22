@@ -1331,10 +1331,10 @@ def test_plan_colors_popup_opens_below_field(app, window):
         view = popup.choices
         field_bottom = mode.mapToGlobal(QPoint(0, mode.height())).y()
         popup.slide.setCurrentTime(125)
-        halfway = popup.y()
-        assert halfway + popup.mask().boundingRect().top() == field_bottom - popup.join.overlap
+        halfway = popup.choices.y()
+        assert popup.y() + popup.mask().boundingRect().top() == field_bottom - popup.join.overlap
         wait(app, lambda: view.isVisible() and popup.mask().isEmpty())
-        assert popup.y() > halfway
+        assert popup.choices.y() > halfway
         assert popup.y() + popup.join.overlap == field_bottom
         assert all(view.viewport().rect().contains(view.visualRect(mode.model().index(i, 0)))
                    for i in range(mode.count()))
@@ -1750,6 +1750,10 @@ def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_pa
     assert not window.findChild(Check, "layerCompare_0").isChecked()
     locked_eye = window.findChild(QToolButton, "layerEye_0")
     assert not locked_eye.isEnabled()
+    from PySide6.QtGui import QIcon
+    from plancheck.gui import theme
+    disabled = locked_eye.icon().pixmap(22, 22, QIcon.Mode.Disabled).toImage()
+    assert disabled == theme.icon("eye-off", theme.DISABLED_CONTROL, 22).pixmap(22, 22).toImage()
     locked_eye.click()
     for expected in (False, True):
         click(window.layer_master_eye)
@@ -2428,20 +2432,20 @@ def test_display_second_click_slides_down(app, window):
         click(field)
         wait(app, popup.isVisible)
         popup.slide.setCurrentTime(125)
-        halfway = popup.y()
+        halfway = popup.choices.y()
         field_top = field.mapToGlobal(QPoint()).y()
-        assert halfway + popup.mask().boundingRect().height() == field_top + popup.join.overlap
+        assert popup.y() + popup.mask().boundingRect().bottom() + 1 == field_top + popup.join.overlap
         wait(app, lambda: popup.mask().isEmpty())
-        top = popup.y()
+        top = popup.choices.y()
         assert top < halfway
         pos = (popup.mapFromGlobal(field.mapToGlobal(field.rect().center()))
                if target is popup else target.rect().center())
         QTest.mouseClick(target, Qt.MouseButton.LeftButton, pos=pos)
         popup.slide.setCurrentTime(125)
-        assert popup.isVisible() and popup.y() > top
+        assert popup.isVisible() and popup.choices.y() > top
         for time in (100, 50, 10, 1):
             popup.slide.setCurrentTime(time)
-            assert popup.y() + popup.mask().boundingRect().height() == field_top + popup.join.overlap
+            assert popup.y() + popup.mask().boundingRect().bottom() + 1 == field_top + popup.join.overlap
             assert popup.join.mapToGlobal(QPoint()).y() == field_top - popup.join.shadow_depth
             assert popup.mask().contains(popup.join.geometry().bottomLeft())
             assert popup.mask().contains(popup.join.geometry().bottomRight())
@@ -2659,3 +2663,103 @@ def test_layer_contour_visible_ink_only(app, tmp_path, mode):
             assert tile.pixelColor(40, 0).name() == "#ffffff"
         else:
             assert image.pixelColor(240, 400) == image.pixelColor(240, 404) == base
+
+
+def test_plan_colors_join_stays_above_rows_on_repeated_clicks(app, window):
+    dialog = SettingsDialog(window.prefs, window)
+    dialog.show()
+    field = dialog.mode
+    popup = field.display_popup
+    try:
+        for t in (15, 75, 120, 250, 40, 250):
+            click(field)
+            popup.slide.setCurrentTime(t)
+            assert popup.join.y() == 0
+            assert popup.join.geometry().bottom() < popup.list_clip.y()
+            click(field)
+            popup.slide.setCurrentTime(t // 2)
+            assert popup.join.y() == 0
+            assert popup.join.geometry().bottom() < popup.list_clip.y()
+            wait(app, lambda: not popup.isVisible())
+        click(field)
+        wait(app, lambda: popup.isVisible() and popup.mask().isEmpty())
+        assert popup.choices.y() == 0
+        assert popup.list_clip.rect().contains(popup.choices.geometry())
+        assert field.currentText() == "Originalfarben"
+    finally:
+        field.hidePopup()
+        dialog.close()
+
+
+def test_display_frame_after_repeated_opening(app, window):
+    field = window.display
+    field.setCurrentIndex(field.findText("Nur Plan B"))
+    popup = field.display_popup
+    view = popup.choices
+    reference = None
+    for t in (250, 35, 115, 200, 15, 250):
+        click(field)
+        popup.slide.setCurrentTime(t)
+        if t == 250:
+            app.processEvents()
+            assert popup.mask().isEmpty()
+            assert view.pos() == QPoint()
+            assert popup.list_clip.geometry().bottom() + 1 == popup.join.y()
+            for row in range(field.count()):
+                assert view.viewport().rect().contains(view.visualRect(field.model().index(row, 0)))
+            image = popup.grab().toImage()
+            if reference is not None:
+                assert image == reference
+            reference = image
+        click(field)
+        popup.slide.setCurrentTime(t // 2)
+        assert popup.join.geometry().top() > popup.list_clip.geometry().bottom()
+        wait(app, lambda: not popup.isVisible())
+        assert field.currentText() == "Nur Plan B"
+
+
+def test_start_menu_reopens_neutral_after_settings(app, window):
+    from PySide6.QtCore import QEvent, QTimer
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QMenu
+
+    button = window.findChild(QToolButton, "footerLogo")
+    menu = button.findChild(QMenu, "startMenu")
+    settings = menu.actions()[1]
+    QTest.mouseMove(button, button.rect().center())
+    click(button)
+    wait(app, lambda: menu.isVisible() and menu.mask().isEmpty())
+    neutral = menu.grab().toImage()
+    position = menu.actionGeometry(settings).center()
+    dialogs = []
+
+    def dismiss():
+        dialog = app.activeModalWidget()
+        dialogs.append(dialog)
+        dialog.reject()
+
+    QTest.mouseMove(menu, position)
+    assert menu.activeAction() == settings
+    QTimer.singleShot(30, dismiss)
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=position)
+    assert isinstance(dialogs[0], SettingsDialog)
+    assert not menu.isVisible()
+    QTest.mouseMove(button, button.rect().center())
+    click(button)
+    # Simulate Qt restoring the previous action after popup() returns.
+    QTimer.singleShot(0, lambda: menu.setActiveAction(settings))
+    # While sliding, the masked part of the popup overlaps the button.
+    pos = menu.mapFromGlobal(button.mapToGlobal(button.rect().center()))
+    assert not menu.mask().contains(pos)
+    assert menu.actionAt(pos) is not None
+    app.sendEvent(menu, QMouseEvent(
+        QEvent.Type.MouseMove, QPointF(pos), QPointF(menu.mapToGlobal(pos)),
+        Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+    ))
+    assert menu.activeAction() is None
+    wait(app, lambda: menu.mask().isEmpty())
+    assert menu.activeAction() is None
+    assert menu.grab().toImage() == neutral
+    QTest.keyClick(menu, Qt.Key.Key_Down)
+    assert menu.activeAction() == menu.actions()[0]
+    QTest.keyClick(menu, Qt.Key.Key_Escape)

@@ -45,6 +45,38 @@ CHANGE_LABELS = {
 class _StartMenu(QMenu):
     start_button_pressed = Signal()
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._awaiting_input = True
+        self.aboutToShow.connect(self._reset_selection)
+        self.hovered.connect(self._check_selection)
+
+    def _reset_selection(self):
+        self._awaiting_input = True
+        self.setActiveAction(None)
+        self.update()
+
+    def _check_selection(self, action):
+        # Qt can activate an item after popup() while the window slides.
+        if self._awaiting_input:
+            self.setActiveAction(None)
+
+    def _visible_item(self, event):
+        pos = self.mapFromGlobal(event.globalPosition().toPoint())
+        mask = self.mask()
+        return (mask.isEmpty() or mask.contains(pos)) and self.actionAt(pos) is not None
+
+    def mouseMoveEvent(self, event):
+        if self._visible_item(event):
+            self._awaiting_input = False
+        elif self._awaiting_input:
+            return
+        super().mouseMoveEvent(event)
+
+    def keyPressEvent(self, event):
+        self._awaiting_input = False
+        super().keyPressEvent(event)
+
     def _over_start_button(self, event):
         button = self.parentWidget()
         return (event.button() == Qt.MouseButton.LeftButton
@@ -56,6 +88,8 @@ class _StartMenu(QMenu):
             self.start_button_pressed.emit()
             event.accept()
             return
+        if self._visible_item(event):
+            self._awaiting_input = False
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -85,7 +119,7 @@ class Window(QMainWindow):
         app = QApplication.instance()
         if app.findChild(_TooltipFilter) is None:
             app.installEventFilter(_TooltipFilter(app))
-        self.setWindowTitle("PlanCheck 0.16")
+        self.setWindowTitle("PlanCheck 0.17")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -320,7 +354,6 @@ class Window(QMainWindow):
             reveal.setStartValue(offset)
             reveal.setEndValue(0)
             menu.setMask(QRegion(0, 0, menu.sizeHint().width(), 1))
-            menu.setActiveAction(None)
             menu.popup(anchor)
             move_menu(offset)
             reveal.start()
@@ -374,7 +407,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.16\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.17\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -526,7 +559,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.16", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.17", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -730,7 +763,7 @@ class Window(QMainWindow):
             removed = any(layer.key in self.layer_removed[index] for index, layer in members)
             eye.setEnabled(not removed)
             if removed:
-                eye.setIcon(theme.icon("eye-off", theme.INK, 22))
+                eye.setIcon(theme.icon("eye-off", theme.DISABLED_CONTROL, 22))
                 eye.setAccessibleName(f"{name} durch Papierkorb ausgeblendet")
             include = Check(
                 objectName=f"layerCompare_{number}",
@@ -1651,7 +1684,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.16")
+    app.setApplicationVersion("0.17")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

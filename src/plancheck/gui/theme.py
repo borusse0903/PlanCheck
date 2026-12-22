@@ -9,6 +9,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QFrame, QToolButton
 
 INK = "#11171d"
+DISABLED_CONTROL = "#aeb9c4"
 WHITE = "#ffffff"
 DIALOG_BACKGROUND = "#f0f3f6"
 RED = "#f20000"
@@ -20,7 +21,7 @@ FOOTER_HEIGHT = 81
 FOOTER_DIVIDER_HEIGHT = 1
 START_BUTTON_SIZE = 64
 START_BUTTON_HOVER_OPACITY = 0.6
-HOVER_DURATION_MS = 500
+HOVER_DURATION_MS = 300
 FOOTER_TOOL_SIZE = 48
 LAYER_MASTER_RED = "#e60000"
 LAYER_RULE_RED = "#e90000"
@@ -265,7 +266,10 @@ def icon(name, color=INK, size=23):
         else:
             line((5, 9), (12, 16), (19, 9))
     painter.end()
-    return QIcon(pixmap)
+    result = QIcon(pixmap)
+    if color == DISABLED_CONTROL:
+        result.addPixmap(pixmap, QIcon.Mode.Disabled)
+    return result
 
 
 def button(symbol, label="", *, role="", color=INK, size=22, tip="", button_type=QToolButton):

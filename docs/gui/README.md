@@ -1,4 +1,4 @@
-# PlanCheck 0.16 – Desktop-Oberfläche
+# PlanCheck 0.17 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 
@@ -17,7 +17,7 @@ und Shiboken. Die bisherige PlanCheck-Kommandozeile bleibt separat nutzbar.
 | --- | --- |
 | Fensterrahmen | Die Titelleiste verwendet denselben dunklen Farbverlauf wie die Kopfzeilen von Plan A, Plan B und Layer. Sie enthält die rotweiße Wortmarke und die Fensterknöpfe. Unten links öffnet das bereitgestellte PlanCheck-Originalsymbol das Startmenü. |
 | Größenänderung | Beim Ziehen an allen vier Fensterrändern und vier Ecken unter Windows unterbindet PlanCheck das versetzte Kopieren des alten Fensterinhalts und bündelt die Aktualisierung des gesamten Fensters. Ausstehende Zeichenaufträge werden spätestens beim nächsten Ziehschritt oder Loslassen verarbeitet. |
-| Hover | PlanCheck zeigt beim Überfahren von Bedienelementen keine Tooltips an. Bei den Uploadfeldern dunkelt nur der Hintergrund über 500 ms mit einem kühlen Grauton bei 15 % Deckkraft ab. Text und Symbole behalten ihre Deckkraft. |
+| Hover | PlanCheck zeigt beim Überfahren von Bedienelementen keine Tooltips an. Die Hoveranimationen von Startbutton, drei Werkzeugen und beiden Uploadfeldern dauern jeweils 300 ms. Bei den Uploadfeldern dunkelt nur der Hintergrund mit einem kühlen Grauton bei 15 % Deckkraft ab. Text und Symbole behalten ihre Deckkraft. |
 | Zoom | Start bei 100 %. Die Schritte betragen von 30 bis 100 % zehn, bis 500 % je 25, bis 1000 % je 50 und bis 2500 % je 100 Prozentpunkte. |
 | Planauswahl | Dateifelder, Tausch und der rote Vergleichsknopf liegen oberhalb der beiden Planvorschauen. Die Einstellungen sind im Startmenü erreichbar. Die Layer-Leiste zeigt die in den PDFs benannten Ebenen (OCGs) nach Namen zusammengefasst. Auge, Kästchen und Papierkorb wirken auf diese Ebenen. |
 | Ergebnis | Zusammengeführter Plan links, Abweichungen mit Farbfeld und Sprungziel rechts, Sichtbarkeitsschalter unten. Die Ansicht zeigt „Hinzugekommen“ und „Entfallen“. Bei bestätigten Verschiebungen und Änderungen gibt es je einen Eintrag für die alte und die neue Darstellung. Unsichere Zuordnungen bleiben intern. |

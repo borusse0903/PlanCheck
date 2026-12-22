@@ -113,7 +113,7 @@ class TitleBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.16</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.17</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -409,23 +409,17 @@ class _DisplayPopup(QWidget):
         super().__init__(field, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(1, 1, 1, 0)
-        layout.setSpacing(0)
-        self.choices = QListView(self, objectName="displayChoices")
+        self.offset = 0
+        self.list_clip = QWidget(self)
+        self.choices = QListView(self.list_clip, objectName="displayChoices")
         self.choices.setModel(field.model())
         self.choices.setMouseTracking(True)
         self.choices.entered.connect(self.choices.setCurrentIndex)
         self.choices.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.choices.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.choices.viewport().setAutoFillBackground(False)
-        layout.addWidget(self.choices)
         self.upward = upward
         self.join = _DropdownJoin(field, self)
-        if upward:
-            layout.setContentsMargins(1, 1, 1, self.join.height())
-        else:
-            layout.setContentsMargins(1, self.join.height(), 1, 1)
         self.slide = QVariantAnimation(self)
         self.slide.setDuration(250)
         self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -434,7 +428,14 @@ class _DisplayPopup(QWidget):
 
     def reveal(self, anchor):
         self.slide.stop()
-        self.anchor = anchor
+        # Keep the seam outside the scrolling list, even on interrupted slides.
+        self.move(anchor)
+        join_y = self.height() - self.join.height() if self.upward else 0
+        self.join.setGeometry(1, join_y, self.width() - 2, self.join.height())
+        self.join.update()
+        self.list_clip.setGeometry(1, 1 if self.upward else self.join.height(),
+                                   self.width() - 2, self.choices.height())
+        self.choices.resize(self.list_clip.size())
         self.extent = self.height() - self.join.overlap
         self.slide.setDirection(QAbstractAnimation.Direction.Forward)
         self.slide.setStartValue(self.extent - 1)
@@ -454,15 +455,13 @@ class _DisplayPopup(QWidget):
             self.parentWidget().hidePopup()
 
     def _slide(self, offset):
-        # Keep the join over both rounded field corners until the popup hides.
-        visible = self.height() - offset
-        join_y = visible - self.join.height() if self.upward else offset
-        self.join.setGeometry(1, join_y, self.width() - 2, self.join.height())
-        self.move(self.anchor + QPoint(0, offset if self.upward else -offset))
+        self.offset = offset if self.upward else -offset
+        self.choices.move(0, self.offset)
         if offset:
-            self.setMask(QRegion(0, 0 if self.upward else offset, self.width(), visible))
+            self.setMask(QRegion(0, max(0, self.offset), self.width(), self.height() - offset))
         else:
             self.clearMask()
+        self.update()
 
     def hideEvent(self, event):
         self.slide.stop()
@@ -489,7 +488,7 @@ class _DisplayPopup(QWidget):
 
     def paintEvent(self, event):
         radius = theme.DISPLAY_POPUP_RADIUS
-        bounds = QRectF(self.rect()).adjusted(.5, .5 if self.upward else -radius,
+        bounds = QRectF(self.rect()).translated(0, self.offset).adjusted(.5, .5 if self.upward else -radius,
                                               -.5, radius if self.upward else -.5)
         outline = QPainterPath()
         outline.addRoundedRect(bounds, radius, radius)
@@ -523,8 +522,7 @@ class Dropdown(QComboBox):
         view = popup.choices
         view.ensurePolished()
         view.setFixedHeight(sum(view.sizeHintForRow(row) for row in range(self.count())))
-        popup.setFixedWidth(self.width())
-        popup.adjustSize()
+        popup.setFixedSize(self.width(), view.height() + popup.join.height() + 1)
         anchor = self.mapToGlobal(QPoint())
         screen = self.screen().availableGeometry()
         left = max(screen.left(), min(anchor.x(), screen.right() + 1 - popup.width()))
@@ -584,7 +582,7 @@ class Check(QCheckBox):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         enabled = self.isEnabled()
         accent = self.property("accent")
-        foreground = accent or ("#26323e" if enabled else "#aeb9c4")
+        foreground = accent or ("#26323e" if enabled else theme.DISABLED_CONTROL)
         p.setPen(QPen(QColor(foreground), 2))
         p.setBrush(QColor(foreground if self.isChecked() and enabled else "#fafbfc"))
         p.drawRoundedRect(QRectF(3, 3, 17, 17), 2.5, 2.5)

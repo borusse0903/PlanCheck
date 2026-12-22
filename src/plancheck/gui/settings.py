@@ -90,7 +90,7 @@ class SettingsDialog(QDialog):
     def __init__(self, prefs, parent):
         super().__init__(parent)
         self.setObjectName("settingsDialog")
-        self.setWindowTitle("PlanCheck 0.16 – Einstellungen")
+        self.setWindowTitle("PlanCheck 0.17 – Einstellungen")
         self.setMinimumWidth(470)
         self.colors = {"new_color": prefs.new_color, "old_color": prefs.old_color, "mark_color": prefs.mark_color}
         self.types = {}
