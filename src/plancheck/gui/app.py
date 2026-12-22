@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from shapely import from_wkt
-from PySide6.QtCore import QAbstractAnimation, QCollator, QEasingCurve, QEvent, QLocale, QPoint, QSettings, QSize, Qt, QTimer, Signal, QVariantAnimation
+from PySide6.QtCore import QAbstractAnimation, QCollator, QEasingCurve, QEvent, QObject, QLocale, QPoint, QSettings, QSize, Qt, QTimer, Signal, QVariantAnimation
 from PySide6.QtGui import QKeySequence, QRegion, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFileDialog,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .backend import LayerSelection, build_result, page_sizes, render_overview, save_result
+from .backend import LayerMark, LayerSelection, build_result, page_sizes, render_overview, save_result
 from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..extract import UNRESOLVED_LAYER_VISIBILITY
 from .frame_base import generation
@@ -65,6 +65,13 @@ class _StartMenu(QMenu):
         super().mouseReleaseEvent(event)
 
 
+class _TooltipFilter(QObject):
+    """Suppress hover popups while retaining descriptions for accessibility."""
+
+    def eventFilter(self, watched, event):
+        return event.type() == QEvent.Type.ToolTip
+
+
 class Window(QMainWindow):
     _interactive_resize = False
 
@@ -75,7 +82,10 @@ class Window(QMainWindow):
 
     def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("PlanCheck 0.15")
+        app = QApplication.instance()
+        if app.findChild(_TooltipFilter) is None:
+            app.installEventFilter(_TooltipFilter(app))
+        self.setWindowTitle("PlanCheck 0.16")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -310,6 +320,7 @@ class Window(QMainWindow):
             reveal.setStartValue(offset)
             reveal.setEndValue(0)
             menu.setMask(QRegion(0, 0, menu.sizeHint().width(), 1))
+            menu.setActiveAction(None)
             menu.popup(anchor)
             move_menu(offset)
             reveal.start()
@@ -363,7 +374,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.15\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.16\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -515,7 +526,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.15", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.16", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -605,7 +616,14 @@ class Window(QMainWindow):
                     canvas.set_document(path, info.sizes, grayscale=self.prefs.plan_mode != "original")
                 else:
                     self.plan_preload_timer.start()
-                if self.prefs.plan_mode != "original" or any(
+                # A shared row may already be locked in the other plan.
+                locked = self._removed_layer_filters()
+                for layer in info.layers:
+                    if layer.filter_key in locked:
+                        self.layer_removed[index][layer.key] = layer.visible
+                        if layer.visible:
+                            self.layer_visibility[index][layer.key] = False
+                if self.layer_visibility[index] or self.prefs.plan_mode != "original" or any(
                     layer.filter_key in self.highlighted_layers for layer in info.layers
                 ):
                     self._refresh_layer_preview(index)
@@ -710,6 +728,10 @@ class Window(QMainWindow):
             row.addWidget(label, 1)
 
             removed = any(layer.key in self.layer_removed[index] for index, layer in members)
+            eye.setEnabled(not removed)
+            if removed:
+                eye.setIcon(theme.icon("eye-off", theme.INK, 22))
+                eye.setAccessibleName(f"{name} durch Papierkorb ausgeblendet")
             include = Check(
                 objectName=f"layerCompare_{number}",
                 checked=key not in self.layer_excluded and not removed,
@@ -782,6 +804,7 @@ class Window(QMainWindow):
         live = {preview.canvas.path for preview in self.previews}
         for path in self.retired - live:
             try:
+                path.with_suffix(".white.pdf").unlink(missing_ok=True)
                 path.unlink(missing_ok=True)
             except OSError:
                 continue
@@ -1022,7 +1045,7 @@ class Window(QMainWindow):
         return [
             self.layer_visibility[index].get(layer.key, layer.visible)
             for index, plan in enumerate(self.plans) if plan is not None
-            for layer in plan.layers
+            for layer in plan.layers if layer.key not in self.layer_removed[index]
         ]
 
     def _update_layer_master_eye(self):
@@ -1048,7 +1071,10 @@ class Window(QMainWindow):
         for index, plan in enumerate(self.plans):
             if plan is None:
                 continue
-            overrides = {layer.key: visible for layer in plan.layers if layer.visible != visible}
+            overrides = {
+                layer.key: show for layer in plan.layers
+                if (show := visible and layer.key not in self.layer_removed[index]) != layer.visible
+            }
             if overrides != self.layer_visibility[index]:
                 self.layer_visibility[index] = overrides
                 changed.append(index)
@@ -1060,6 +1086,8 @@ class Window(QMainWindow):
         self._update_layer_master_eye()
         for key in self.layer_eyes if keys is None else keys:
             group, eye, picked, selected = self.layer_eyes[key]
+            if not eye.isEnabled():
+                continue
             values = [self.layer_visibility[i].get(layer.key, layer.visible) for i, layer in group]
             state = "eye" if all(values) else "eye-mixed" if any(values) else "eye-off"
             eye.setIcon(theme.icon("eye-mixed" if picked else state,
@@ -1074,6 +1102,8 @@ class Window(QMainWindow):
     def _set_layer_previews(self, members, visible):
         changed = set()
         for index, layer in members:
+            if visible and layer.key in self.layer_removed[index]:
+                continue
             state = self.layer_visibility[index]
             if state.get(layer.key, layer.visible) == visible:
                 continue
@@ -1139,10 +1169,15 @@ class Window(QMainWindow):
             except OSError:
                 return None
 
+        def layer_mark(path):
+            return LayerMark(path.with_suffix(".white.pdf")) if highlighted else None
+
         def build_preview():
             if stamp is not None and generation(source) != stamp:
                 raise RuntimeError("Die Quelldatei wurde geändert. Bitte neu öffnen.")
             reuse = cached is not None and cached[3] is not None and cached[3] == file_stamp(cached[0])
+            if reuse and highlighted:
+                reuse = layer_mark(cached[0]).white_preview.is_file()
             fallbacks = 0
             if reuse:
                 path, previous_page, image, _ = cached
@@ -1158,7 +1193,8 @@ class Window(QMainWindow):
                 path = destination
             if abort.is_set():
                 raise InterruptedError()
-            image = render_overview(path, page_index, info.sizes[page_index], grayscale=grayscale)
+            image = render_overview(path, page_index, info.sizes[page_index], grayscale=grayscale,
+                                    selected=layer_mark(path))
             return path, image, reuse, fallbacks
 
         def ready(result, error):
@@ -1188,7 +1224,8 @@ class Window(QMainWindow):
             self.layer_cache.move_to_end(cache_key)
             while len(self.layer_cache) > 4:
                 self.retired.add(self.layer_cache.popitem(last=False)[1][0])
-            canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale, overview=(page_index, image))
+            canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale, overview=(page_index, image),
+                                layer_mark=layer_mark(path))
             if on_ready is not None:
                 on_ready()
 
@@ -1614,7 +1651,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.15")
+    app.setApplicationVersion("0.16")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

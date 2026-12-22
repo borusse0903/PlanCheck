@@ -1,5 +1,6 @@
 """Blattvorschau mit sichtbereichsbezogenem PDFium-Rendering."""
 
+from bisect import bisect_right
 from functools import partial
 from math import sqrt
 from threading import Event
@@ -14,7 +15,11 @@ from .preview_tiles import TILE_BLEED, TILE_EDGE, TileCache, TileGrid, level_for
 
 
 class Canvas(QWidget):
-    MAX_ZOOM = 25.0
+    ZOOM_LEVELS = tuple(percent / 100 for percent in (
+        *range(30, 100, 10), *range(100, 500, 25),
+        *range(500, 1000, 50), *range(1000, 2501, 100),
+    ))
+    MAX_ZOOM = ZOOM_LEVELS[-1]
     changed = Signal()
     page_changed = Signal()
     failed = Signal(str)
@@ -24,11 +29,13 @@ class Canvas(QWidget):
         super().__init__()
         self.jobs = jobs
         self.mark_color = DEFAULT_MARK_COLOR
+        self.layer_mark = None
         self.path = None
         self.grayscale = False
         self.selected = None
         self.sizes = ()
         self.index = 0
+        self._wheel_delta = 0
         self.zoom = 1.0
         self.center = QPointF(.5, .5)
         self.motion = QPointF()
@@ -53,16 +60,18 @@ class Canvas(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName("Planvorschau")
 
-    def set_document(self, path, sizes=(), preserve=False, *, grayscale=False, overview=None):
+    def set_document(self, path, sizes=(), preserve=False, *, grayscale=False, overview=None, layer_mark=None):
         self.release_page()
         self.motion = QPointF()
         self.path = path
+        self.layer_mark = layer_mark
         self.selected = None
         self.setToolTip("")
         self.grayscale = grayscale
         self.sizes = sizes
         self.index = min(self.index, len(sizes) - 1) if sizes and preserve else 0
         if not preserve:
+            self._wheel_delta = 0
             self.zoom, self.center = 1.0, QPointF(.5, .5)
         self.document_revision += 1
         self.tile_cache.clear()
@@ -248,7 +257,7 @@ class Canvas(QWidget):
             return
         state = self._render_state()
         page = self.sizes[self.index]
-        options = dict(grayscale=self.grayscale, selected=self.selected)
+        options = dict(grayscale=self.grayscale, selected=self.selected or self.layer_mark)
         if self.selected is not None:
             options["mark_color"] = self.mark_color
         overview = (state,)
@@ -365,7 +374,7 @@ class Canvas(QWidget):
             self.setToolTip("")
         zooming_out = zoom < self.zoom
         self.motion = center - self.center if zoom == self.zoom and new_index == old else QPointF()
-        self.zoom = max(.35, min(self.MAX_ZOOM, zoom))
+        self.zoom = self.ZOOM_LEVELS[max(0, bisect_right(self.ZOOM_LEVELS, zoom) - 1)]
         self.center = QPointF(max(0, min(1, center.x())), max(0, min(1, center.y())))
         # A previous level can affect antialiased edge pixels even under
         # complete tiles. Only skip it if the overview alone covers the target.
@@ -380,8 +389,20 @@ class Canvas(QWidget):
             self.changed.emit()
 
     def step_zoom(self, direction, position=None):
+        if direction * self._wheel_delta < 0:
+            self._wheel_delta = 0
+        self._wheel_delta += round(direction * 120)
+        steps = int(self._wheel_delta / 120)
+        self._wheel_delta -= steps * 120
+        if not steps:
+            if not self.timer.isActive():
+                self.timer.start(16)
+            return
         center = QPointF(self.center)
-        target = max(.35, min(self.MAX_ZOOM, self.zoom * 1.25 ** max(-32, min(32, direction))))
+        index = self.ZOOM_LEVELS.index(self.zoom) + steps
+        target = self.ZOOM_LEVELS[max(0, min(len(self.ZOOM_LEVELS) - 1, index))]
+        if target == self.zoom:
+            return
         rect = self._rect()
         if position is not None and rect.width() > 0:
             ratio = 1 - self.zoom / target
@@ -390,6 +411,7 @@ class Canvas(QWidget):
         self.set_view(target, center)
 
     def fit(self):
+        self._wheel_delta = 0
         self.set_view(1, QPointF(.5, .5))
 
     def focus_rect(self, page, bounds):

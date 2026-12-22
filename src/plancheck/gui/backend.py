@@ -1,6 +1,7 @@
 """Adapter für PDFium und die PlanCheck-Engine. Aufrufe laufen im Worker."""
 
 from collections import Counter
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import groupby, repeat
@@ -10,6 +11,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+from PIL import Image, ImageChops
 import pikepdf
 import pypdfium2
 from PySide6.QtCore import QPointF, Qt
@@ -18,8 +20,9 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygon
 from ..compare import ComparisonOptions
 from ..extract import _marked_names, _pdfium_lock
 from ..pdf_export import (
-    DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR, PdfExportOptions, export_pdf_result, protect_pdf_inputs,
+    _HALO_MM, DEFAULT_NEW_COLOR, DEFAULT_OLD_COLOR, PdfExportOptions, export_pdf_result, protect_pdf_inputs,
 )
+from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..pdf_patterns import tagged_tiling_patterns
 from ..pdf_layers import UNASSIGNED_LAYER, LayerId, PdfLayer, read_layers, write_without_layers
 
@@ -30,6 +33,11 @@ from .picking import (
 
 DEFAULT_MARK_COLOR = "#E60000"
 PREVIEW_PIXEL_BUDGET = 3_200_000
+
+
+@dataclass(frozen=True)
+class LayerMark:
+    white_preview: Path
 
 
 @dataclass(frozen=True)
@@ -77,7 +85,7 @@ def render_region(path, index, size, region, scale, *, grayscale=False, selected
     scale = min(scale, sqrt(PREVIEW_PIXEL_BUDGET / (width * height)), 16)
     crop = (x, size.height - y - height, size.width - x - width, y)
     crop = tuple(max(0.0, value) for value in crop)
-    return _render_regions(path, index, (crop,), scale, grayscale, selected, session, mark_color)[0]
+    return _render_regions(path, index, (crop,), scale, grayscale, selected, session, mark_color, size.user_unit)[0]
 
 
 def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=None, session=None, mark_color=DEFAULT_MARK_COLOR):
@@ -92,9 +100,9 @@ def render_tiles(path, index, size, boxes, scale, *, grayscale=False, selected=N
     left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
     right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
     if len(boxes) > 1 and (right-left)*(bottom-top) <= PREVIEW_PIXEL_BUDGET:
-        image, = _render_regions(path, index, (crop((left, top, right, bottom)),), scale, grayscale, selected, session, mark_color)
+        image, = _render_regions(path, index, (crop((left, top, right, bottom)),), scale, grayscale, selected, session, mark_color, size.user_unit)
         return tuple(image.copy(x0-left, y0-top, x1-x0, y1-y0) for x0,y0,x1,y1 in boxes)
-    return _render_regions(path, index, tuple(map(crop, boxes)), scale, grayscale, selected, session, mark_color)
+    return _render_regions(path, index, tuple(map(crop, boxes)), scale, grayscale, selected, session, mark_color, size.user_unit)
 
 
 
@@ -171,7 +179,7 @@ class TileSession:
         return self.page
 
 
-def _render_regions(path, index, crops, scale, grayscale, selected, session=None, mark_color=DEFAULT_MARK_COLOR):
+def _render_regions(path, index, crops, scale, grayscale, selected, session, mark_color, user_unit):
     if session is not None and selected is None:
         with _pdfium_lock:
             if session.retired:
@@ -185,18 +193,96 @@ def _render_regions(path, index, crops, scale, grayscale, selected, session=None
                 if session.retired:
                     session._release()
     rgb = QColor(mark_color).getRgb()[:3]
-    source = path
+    halo = _HALO_MM * 72 / (25.4 * user_unit)
+    native = selected is not None and (not isinstance(selected, (LineSelection, DimensionAnnotationSelection))
+                                       or isinstance(selected, NativeDimensionInkSelection))
+    # Two contrasting paints isolate the selected ink even when the drawing
+    # already contains the chosen colour. Never infer selection from page RGB.
+    colors = ((0, 0, 0), (255, 255, 255)) if native else (rgb,)
+    sources = [path] * len(colors)
+    layer = isinstance(selected, LayerMark)
+    if layer:
+        sources = [path, selected.white_preview]
+        rgb = QColor(HIGHLIGHT_RED).getRgb()[:3]
     if isinstance(selected, NativeHatchSelection):
         info = Path(path).stat()
-        source = _highlighted_hatch(path, index, selected.object_paths, info.st_mtime_ns, info.st_size, rgb) or path
-    with _pdfium_lock, pypdfium2.PdfDocument(source) as document:
-        page = document[index]
+        sources = [_highlighted_hatch(path, index, selected.object_paths, info.st_mtime_ns,
+                                      info.st_size, color) or path for color in colors]
+    with _pdfium_lock, ExitStack() as stack:
+        pages = []
+        for source, color in zip(sources, colors):
+            document = stack.enter_context(pypdfium2.PdfDocument(source))
+            page = document[index]
+            stack.callback(page.close)
+            pages.append(page)
+            line, quad = (None, None) if layer else _prepare_preview_marks(page, selected, color)
+            if quad:
+                break
+        if len(pages) == 2:
+            return tuple(_native_mark(pages, crop, scale, halo, rgb, line, layer) for crop in crops)
+        return tuple(_render_bitmap(page, crop, scale, grayscale, line, quad, selected, rgb=rgb, halo=halo)
+                     for crop in crops)
+
+
+def _expand_ink(mask, radius):
+    """Separable maximum with zero padding, without an expensive rank filter."""
+    w, h = mask.size
+    for axis, extent in ((0, w), (1, h)):
+        covered = 0
+        while covered < min(radius, extent - 1):
+            step = min(covered + 1, radius - covered)
+            dx, dy = (0, step) if axis else (step, 0)
+            sides = ImageChops.lighter(mask.crop((-dx, -dy, w-dx, h-dy)),
+                                       mask.crop((dx, dy, w+dx, h+dy)))
+            mask = ImageChops.lighter(mask, sides)
+            covered += step
+    return mask
+
+
+def _native_mark(pages, crop, scale, halo, rgb, line, layer):
+    # Include neighbouring pixels so a halo survives tile boundaries.
+    radius = halo * scale
+    margins = [ceil(value * scale) for value in crop]
+    padding = [min(value, ceil(radius)) for value in margins]
+    expanded = tuple(max(0, value - pad - .25) / scale for value, pad in zip(margins, padding))
+    layers = []
+    for page, color in zip(pages, ((0, 0, 0), (255, 255, 255))):
+        bitmap = page.render(scale=scale, crop=expanded)
         try:
-            line, quad = _prepare_preview_marks(page, selected, rgb)
-            return tuple(_render_bitmap(page, crop, scale, grayscale, line, quad, selected, rgb=rgb)
-                         for crop in crops)
+            pixels = bitmap.to_pil().convert("RGB")
+            if line is not None:
+                image = QImage(pixels.tobytes(), pixels.width, pixels.height, pixels.width * 3,
+                               QImage.Format.Format_RGB888).copy()
+                _draw_selected_lines(image, bitmap.get_posconv(page), line, color, 0)
+                pixels = Image.frombytes("RGB", pixels.size, bytes(image.bits()), "raw", "RGB", image.bytesPerLine())
+            layers.append(pixels)
         finally:
-            page.close()
+            bitmap.close()
+    black, white = layers
+    if layer:
+        # Highlight red has zero green. White minus red recovers coverage.
+        mask = ImageChops.subtract(white.getchannel("G"), black.getchannel("G"))
+    else:
+        mask = ImageChops.subtract(white, black).convert("L")
+    bounds = mask.getbbox()
+    if bounds:
+        pad = ceil(radius)
+        x, y, right, bottom = bounds
+        box = (max(0, x-pad), max(0, y-pad), min(mask.width, right+pad), min(mask.height, bottom+pad))
+        ink = mask.crop(box)
+        # Interpolate fractional pixel widths at small zoom levels.
+        inner = _expand_ink(ink, pad - 1)
+        outer = Image.blend(inner, _expand_ink(inner, 1), radius - (pad - 1))
+        marked = Image.composite(Image.new("RGB", ink.size, rgb), Image.new("RGB", ink.size, "white"), ink)
+        original = black.crop(box)
+        if not layer:
+            original = ImageChops.add(original, Image.composite(
+                Image.new("RGB", ink.size, rgb), Image.new("RGB", ink.size, "black"), ink))
+        black.paste(Image.composite(marked, original, outer), box)
+    left, bottom, right, top = padding
+    pixels = black.crop((left, top, black.width-right, black.height-bottom))
+    return QImage(pixels.tobytes(), pixels.width, pixels.height, pixels.width * 3,
+                  QImage.Format.Format_RGB888).copy()
 
 
 def _prepare_preview_marks(page, selected, rgb):
@@ -215,7 +301,7 @@ def _prepare_preview_marks(page, selected, rgb):
     return line, quad
 
 
-def _draw_selected_lines(image, position, line, rgb):
+def _draw_selected_lines(image, position, line, rgb, halo):
     x, y = position.to_page(0, 0)
     xx, xy = position.to_page(image.width(), 0)
     yx, yy = position.to_page(0, image.height())
@@ -226,27 +312,31 @@ def _draw_selected_lines(image, position, line, rgb):
     page_to_bitmap, _ = bitmap_to_page.inverted()
     caps = (Qt.PenCapStyle.FlatCap, Qt.PenCapStyle.RoundCap, Qt.PenCapStyle.SquareCap)
     joins = (Qt.PenJoinStyle.SvgMiterJoin, Qt.PenJoinStyle.RoundJoin, Qt.PenJoinStyle.BevelJoin)
-    paints = line.stroke_paints or repeat((0., 1, 0))
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setWorldTransform(page_to_bitmap)
-    for (width, cap, join), group in groupby(zip(line.segments, paints), key=lambda entry: entry[1]):
-        pen = QPen(QColor(*rgb))
-        pen.setWidthF(width)
-        pen.setCapStyle(caps[cap])
-        pen.setJoinStyle(joins[join])
-        painter.setPen(pen)
-        path = QPainterPath()
-        previous = None
-        for (start, end), _ in group:
-            if start == end:
-                painter.drawPoint(QPointF(*start))
-                continue
-            if start != previous:
-                path.moveTo(QPointF(*start))
-            path.lineTo(QPointF(*end))
-            previous = end
-        painter.drawPath(path)
+    passes = [(0, QColor(*rgb))]
+    if halo:
+        passes.insert(0, (2 * halo, Qt.GlobalColor.white))
+    for extra, color in passes:
+        paints = line.stroke_paints or repeat((0., 1, 0))
+        for (width, cap, join), group in groupby(zip(line.segments, paints), key=lambda entry: entry[1]):
+            pen = QPen(color)
+            pen.setWidthF(width + extra)
+            pen.setCapStyle(caps[cap])
+            pen.setJoinStyle(joins[join])
+            painter.setPen(pen)
+            path = QPainterPath()
+            previous = None
+            for (start, end), _ in group:
+                if start == end:
+                    painter.drawPoint(QPointF(*start))
+                    continue
+                if start != previous:
+                    path.moveTo(QPointF(*start))
+                path.lineTo(QPointF(*end))
+                previous = end
+            painter.drawPath(path)
     painter.end()
 
 
@@ -287,7 +377,7 @@ def _interruptible_bitmap(page, crop, scale, session):
         raise
 
 
-def _render_bitmap(page, crop, scale, grayscale, line, quad, selected, session=None, rgb=(230, 0, 0)):
+def _render_bitmap(page, crop, scale, grayscale, line, quad, selected, session=None, rgb=(230, 0, 0), halo=0):
     if session is not None and session.cancel is not None and not page.formenv:
         bitmap = _interruptible_bitmap(page, crop, scale, session)
     else:
@@ -310,11 +400,13 @@ def _render_bitmap(page, crop, scale, grayscale, line, quad, selected, session=N
             QImage.Format.Format_RGB888,
         ).copy()
         if line is not None:
-            _draw_selected_lines(image, bitmap.get_posconv(page), line, rgb)
+            _draw_selected_lines(image, bitmap.get_posconv(page), line, rgb, halo)
         if quad:
             position = bitmap.get_posconv(page)
             polygon = QPolygonF([QPointF(*position.to_bitmap(*point)) for point in quad])
             painter = QPainter(image)
+            painter.setPen(QPen(Qt.GlobalColor.white, 2 + 2 * halo * scale))
+            painter.drawPolygon(polygon)
             painter.setPen(QPen(QColor(*rgb), 2))
             painter.setBrush(QColor(*rgb, 55))
             painter.drawPolygon(polygon)

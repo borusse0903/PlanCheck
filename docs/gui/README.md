@@ -1,4 +1,4 @@
-# PlanCheck 0.15 – Desktop-Oberfläche
+# PlanCheck 0.16 – Desktop-Oberfläche
 
 ## Start unter Windows x64
 
@@ -17,6 +17,8 @@ und Shiboken. Die bisherige PlanCheck-Kommandozeile bleibt separat nutzbar.
 | --- | --- |
 | Fensterrahmen | Die Titelleiste verwendet denselben dunklen Farbverlauf wie die Kopfzeilen von Plan A, Plan B und Layer. Sie enthält die rotweiße Wortmarke und die Fensterknöpfe. Unten links öffnet das bereitgestellte PlanCheck-Originalsymbol das Startmenü. |
 | Größenänderung | Beim Ziehen an allen vier Fensterrändern und vier Ecken unter Windows unterbindet PlanCheck das versetzte Kopieren des alten Fensterinhalts und bündelt die Aktualisierung des gesamten Fensters. Ausstehende Zeichenaufträge werden spätestens beim nächsten Ziehschritt oder Loslassen verarbeitet. |
+| Hover | PlanCheck zeigt beim Überfahren von Bedienelementen keine Tooltips an. Bei den Uploadfeldern dunkelt nur der Hintergrund über 500 ms mit einem kühlen Grauton bei 15 % Deckkraft ab. Text und Symbole behalten ihre Deckkraft. |
+| Zoom | Start bei 100 %. Die Schritte betragen von 30 bis 100 % zehn, bis 500 % je 25, bis 1000 % je 50 und bis 2500 % je 100 Prozentpunkte. |
 | Planauswahl | Dateifelder, Tausch und der rote Vergleichsknopf liegen oberhalb der beiden Planvorschauen. Die Einstellungen sind im Startmenü erreichbar. Die Layer-Leiste zeigt die in den PDFs benannten Ebenen (OCGs) nach Namen zusammengefasst. Auge, Kästchen und Papierkorb wirken auf diese Ebenen. |
 | Ergebnis | Zusammengeführter Plan links, Abweichungen mit Farbfeld und Sprungziel rechts, Sichtbarkeitsschalter unten. Die Ansicht zeigt „Hinzugekommen“ und „Entfallen“. Bei bestätigten Verschiebungen und Änderungen gibt es je einen Eintrag für die alte und die neue Darstellung. Unsichere Zuordnungen bleiben intern. |
 | Farben und Typografie | Die Bedienelemente verwenden die Rot-, Anthrazit- und Grauabstufungen der Vorlagen. Änderungsmarkierungen verwenden die Engine-Vorgaben `#E60000` und `#FFC000`. Die Oberfläche bevorzugt Segoe UI. Die Linux-Aufnahmen verwenden die vor Ort verfügbare Ersatzschrift. |
@@ -115,7 +117,7 @@ PDF-Farbräume und Anmerkungen ihre Originalfarbe behalten.
 
 Das **Kästchen** steuert den Vergleich für gleichnamige Ebenen beider Pläne.
 Eine vom Vergleich ausgeschlossene Ebene bleibt im neuen Plan der Ergebnis-PDF.
-Der **Papierkorb** schließt die zugehörigen Ebenen beider Pläne vom Vergleich und von der Ergebnis-PDF aus. Beim Aktivieren blendet er die Ebenen auch in der Vorschau aus. Erneutes Klicken nimmt den Ausschluss zurück und blendet die Ebene nur in den Plänen wieder ein, in denen sie zuvor sichtbar war. Der Papierkorb verändert keine Eingabedatei.
+Der **Papierkorb** schließt die zugehörigen Ebenen beider Pläne vom Vergleich und von der Ergebnis-PDF aus. Beim Aktivieren blendet er die Ebenen in der Vorschau aus und sperrt das ausgegraute Auge. Das Sammelauge berücksichtigt ausschließlich ungesperrte Ebenen. Erneutes Klicken nimmt den Ausschluss zurück und blendet die Ebene nur in den Plänen wieder ein, in denen sie zuvor sichtbar war. Der Papierkorb verändert keine Eingabedatei.
 Zusammengesetzte Ebenenregeln (OCMD) und Textblöcke, die eine ausgewählte
 Ebenengrenze überschreiten, können einen gefilterten Export verhindern.
 
@@ -163,3 +165,5 @@ Blatt ein und Strg+, öffnet die Einstellungen.
 ### Gestaffeltes Öffnen
 
 Bei Originalfarben ohne Hervorhebung lässt sich ein Blatt bereits bewegen und vergrößern, während PlanCheck die Ebenenzuordnung prüft. Sobald die Prüfung abgeschlossen ist, erscheinen die Bedienelemente für die Ebenen. Die erste Änderung kann bei komplexen Zeichnungen länger dauern, weil die Vorschau den Planrahmen auch beim Ausblenden schützen muss. Ein Dokumentwechsel verwirft veraltete Vorschauaufträge.
+
+Einzeln oder als Gruppe ausgewählte Elemente erhalten in beiden Planvorschauen eine weiße Kontur von 0,18 mm je Seite unter der Markierungsfarbe. Die Kontur skaliert mit dem Zoom. Auch ganze markierte Layer erhalten diese Kontur unter der roten Hervorhebung. Sie erscheint ausschließlich in der Vorschau.

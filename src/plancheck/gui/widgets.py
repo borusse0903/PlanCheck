@@ -113,7 +113,7 @@ class TitleBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 0, 6, 0)
         row.setSpacing(12)
-        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.15</span>')
+        name = QLabel('<span style="color:white">Plan</span><span style="color:#ff0909">Check</span> <span style="color:white">0.16</span>')
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name.setObjectName("wordmark")
         row.addWidget(name)
@@ -182,6 +182,40 @@ class FilenameField(QLineEdit):
             self._refresh_text()
 
 
+class UploadButton(QToolButton):
+    """Shade the panel before Qt paints its text and icons."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.shade = QVariantAnimation(self)
+        self.shade.setDuration(theme.HOVER_DURATION_MS)
+        self.shade.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self.shade.setStartValue(0)
+        self.shade.setEndValue(round(255 * 0.15))
+        self.shade.valueChanged.connect(lambda _: self.update())
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.shade.setDirection(QAbstractAnimation.Direction.Forward)
+        self.shade.start()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.shade.setDirection(QAbstractAnimation.Direction.Backward)
+        self.shade.start()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        alpha = self.shade.currentValue()
+        if alpha and not self.property("dropTarget"):
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 30, 65, alpha))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 10, 10)
+            painter.end()
+
+
 class FileField(QWidget):
     browse = Signal()
 
@@ -191,7 +225,7 @@ class FileField(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
         column.addWidget(tag(title, "caption"))
-        panel = self.panel = FadeButton(objectName=identifier)
+        panel = self.panel = UploadButton(objectName=identifier)
         panel.setProperty("role", "fileField")
         panel.setAccessibleName(f"{title} öffnen")
         panel.setToolTip(panel.accessibleName())
@@ -371,7 +405,7 @@ class _DropdownJoin(QWidget):
 
 
 class _DisplayPopup(QWidget):
-    def __init__(self, field):
+    def __init__(self, field, upward):
         super().__init__(field, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -386,28 +420,49 @@ class _DisplayPopup(QWidget):
         self.choices.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.choices.viewport().setAutoFillBackground(False)
         layout.addWidget(self.choices)
+        self.upward = upward
         self.join = _DropdownJoin(field, self)
-        layout.addWidget(self.join)
+        if upward:
+            layout.setContentsMargins(1, 1, 1, self.join.height())
+        else:
+            layout.setContentsMargins(1, self.join.height(), 1, 1)
         self.slide = QVariantAnimation(self)
         self.slide.setDuration(250)
         self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.slide.setDirection(QAbstractAnimation.Direction.Backward)
-        self.slide.valueChanged.connect(self._slide_down)
-        self.slide.finished.connect(field.hidePopup)
+        self.slide.valueChanged.connect(self._slide)
+        self.slide.finished.connect(self._finished)
 
-    def collapse(self):
-        if self.slide.state() == QAbstractAnimation.State.Running:
-            return
-        self.anchor = self.pos()
+    def reveal(self, anchor):
+        self.slide.stop()
+        self.anchor = anchor
         self.extent = self.height() - self.join.overlap
+        self.slide.setDirection(QAbstractAnimation.Direction.Forward)
         self.slide.setStartValue(self.extent - 1)
         self.slide.setEndValue(0)
+        self._slide(self.extent - 1)
+        self.show()
         self.slide.start()
 
-    def _slide_down(self, offset):
-        # Keep the lower clipping edge fixed at the top of the field.
-        self.setMask(QRegion(0, 0, self.width(), self.extent - offset))
-        self.move(self.anchor + QPoint(0, offset))
+    def collapse(self):
+        if self.slide.direction() == QAbstractAnimation.Direction.Backward:
+            return
+        self.slide.setDirection(QAbstractAnimation.Direction.Backward)
+        self.slide.start()
+
+    def _finished(self):
+        if self.slide.direction() == QAbstractAnimation.Direction.Backward:
+            self.parentWidget().hidePopup()
+
+    def _slide(self, offset):
+        # Keep the join over both rounded field corners until the popup hides.
+        visible = self.height() - offset
+        join_y = visible - self.join.height() if self.upward else offset
+        self.join.setGeometry(1, join_y, self.width() - 2, self.join.height())
+        self.move(self.anchor + QPoint(0, offset if self.upward else -offset))
+        if offset:
+            self.setMask(QRegion(0, 0 if self.upward else offset, self.width(), visible))
+        else:
+            self.clearMask()
 
     def hideEvent(self, event):
         self.slide.stop()
@@ -434,7 +489,8 @@ class _DisplayPopup(QWidget):
 
     def paintEvent(self, event):
         radius = theme.DISPLAY_POPUP_RADIUS
-        bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, radius)
+        bounds = QRectF(self.rect()).adjusted(.5, .5 if self.upward else -radius,
+                                              -.5, radius if self.upward else -.5)
         outline = QPainterPath()
         outline.addRoundedRect(bounds, radius, radius)
         painter = QPainter(self)
@@ -448,15 +504,14 @@ class _DisplayPopup(QWidget):
 class Dropdown(QComboBox):
     def __init__(self, *, open_upward=False, **kwargs):
         super().__init__(**kwargs)
-        self.display_popup = _DisplayPopup(self) if open_upward else None
+        self.display_popup = _DisplayPopup(self, open_upward)
         self.setItemDelegate(QStyledItemDelegate(self))
-        if self.display_popup is not None:
-            self.display_popup.installEventFilter(self)
-            self.display_popup.choices.installEventFilter(self)
-            self.display_popup.choices.clicked.connect(self._select_display_index)
+        self.display_popup.installEventFilter(self)
+        self.display_popup.choices.installEventFilter(self)
+        self.display_popup.choices.clicked.connect(self._select_display_index)
 
     def mousePressEvent(self, event):
-        if (self.display_popup is not None and self.display_popup.isVisible()
+        if (self.display_popup.isVisible()
                 and event.button() == Qt.MouseButton.LeftButton):
             self.display_popup.collapse()
             event.accept()
@@ -465,9 +520,6 @@ class Dropdown(QComboBox):
 
     def showPopup(self):
         popup = self.display_popup
-        if popup is None:
-            super().showPopup()
-            return
         view = popup.choices
         view.ensurePolished()
         view.setFixedHeight(sum(view.sizeHintForRow(row) for row in range(self.count())))
@@ -476,12 +528,14 @@ class Dropdown(QComboBox):
         anchor = self.mapToGlobal(QPoint())
         screen = self.screen().availableGeometry()
         left = max(screen.left(), min(anchor.x(), screen.right() + 1 - popup.width()))
-        top = max(anchor.y() + popup.join.overlap - popup.height(), screen.top())
+        if popup.upward:
+            top = max(anchor.y() + popup.join.overlap - popup.height(), screen.top())
+        else:
+            top = anchor.y() + self.height() - popup.join.overlap
         popup.join.field_image = self.grab()
         view.setCurrentIndex(self.model().index(self.currentIndex(), self.modelColumn()))
-        popup.move(left, top)
         popup.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
-        popup.show()
+        popup.reveal(QPoint(left, top))
         view.setFocus(Qt.FocusReason.PopupFocusReason)
 
     def hidePopup(self):

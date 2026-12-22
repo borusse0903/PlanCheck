@@ -114,7 +114,7 @@ def _has_unassigned_content(pdf):
 
 
 def write_layer_preview(source, destination, visibility, highlighted=frozenset(), plan_mode="original",
-                        *, protect_frame=True, prepared=None):
+                        *, protect_frame=True, prepared=None, white_preview=None):
     """Set optional-content visibility and highlight on a preview copy."""
     with (pikepdf.open(source) if prepared is None else nullcontext(prepared)) as pdf:
         if protect_frame:
@@ -148,8 +148,12 @@ def write_layer_preview(source, destination, visibility, highlighted=frozenset()
         if highlighted:
             from .pdf_layer_highlight import LayerHighlighter
 
-            LayerHighlighter(pdf, highlighted).run()
+            painter = LayerHighlighter(pdf, highlighted)
+            painter.run()
         pdf.save(destination)
+        if highlighted and white_preview is not None:
+            painter.switch_to_white()
+            pdf.save(white_preview)
     return destination
 
 

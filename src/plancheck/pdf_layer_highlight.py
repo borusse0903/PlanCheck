@@ -19,6 +19,7 @@ class LayerHighlighter:
         self.pdf = pdf
         self.selected = selected
         self.forms = {}
+        self.white_streams = []
         self.active = set()
 
     def _matches(self, node):
@@ -31,11 +32,24 @@ class LayerHighlighter:
             return any(self._matches(item) for item in node)
         return False
 
+    def _stream(self, commands):
+        stream = self.pdf.make_stream(pikepdf.unparse_content_stream(commands))
+        # Match only commands inserted by this highlighter, never source colours.
+        white = [instruction("g", 1) if item is _RED[0] else
+                 instruction("G", 1) if item is _RED[1] else item for item in commands]
+        if any(a is not b for a, b in zip(commands, white)):
+            self.white_streams.append((stream, pikepdf.unparse_content_stream(white)))
+        return stream
+
+    def switch_to_white(self):
+        for stream, data in self.white_streams:
+            stream.write(data)
+
     def run(self):
         for page in self.pdf.pages:
             if "/Contents" in page.obj:
                 commands, resources = self._rewrite(page, page.resources, False, False, _DEFAULT)
-                page.Contents = self.pdf.make_stream(pikepdf.unparse_content_stream(commands))
+                page.Contents = self._stream(commands)
                 page.Resources = resources
 
     def _form(self, node, resources, assigned, selected, colours):
@@ -48,7 +62,7 @@ class LayerHighlighter:
         self.active.add(node.objgen)
         try:
             commands, updated = self._rewrite(node, resources if own is None else own, assigned, selected, colours)
-            clone = self.pdf.make_stream(pikepdf.unparse_content_stream(commands))
+            clone = self._stream(commands)
             for name, value in node.items():
                 if name not in ("/Length", "/Filter", "/DecodeParms", "/Resources"):
                     clone[name] = value

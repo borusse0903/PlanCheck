@@ -1247,7 +1247,7 @@ def test_file_dialog_comparison_preview_and_vector_save(app, window, monkeypatch
     for mode, visibility in ((1, (True, False)), (2, (False, True)), (0, (True, True))):
         click(display)
         popup = display.display_popup.choices
-        wait(app, popup.isVisible)
+        wait(app, lambda: popup.isVisible() and popup.window().mask().isEmpty())
         app.processEvents()
         geometry = popup.window().geometry()
         assert geometry.bottom() + 1 == display.mapToGlobal(QPoint()).y() + display.display_popup.join.overlap
@@ -1327,13 +1327,30 @@ def test_plan_colors_popup_opens_below_field(app, window):
         assert mode.currentData() == "original"
         mode.setCurrentIndex(mode.findData("gray"))
         mode.showPopup()
-        view = mode.view()
-        wait(app, view.isVisible)
-        popup_top = view.window().mapToGlobal(QPoint()).y()
+        popup = mode.display_popup
+        view = popup.choices
         field_bottom = mode.mapToGlobal(QPoint(0, mode.height())).y()
-        assert abs(popup_top - field_bottom) <= 2
+        popup.slide.setCurrentTime(125)
+        halfway = popup.y()
+        assert halfway + popup.mask().boundingRect().top() == field_bottom - popup.join.overlap
+        wait(app, lambda: view.isVisible() and popup.mask().isEmpty())
+        assert popup.y() > halfway
+        assert popup.y() + popup.join.overlap == field_bottom
         assert all(view.viewport().rect().contains(view.visualRect(mode.model().index(i, 0)))
                    for i in range(mode.count()))
+        QTest.mouseClick(popup, Qt.MouseButton.LeftButton,
+                         pos=popup.mapFromGlobal(mode.mapToGlobal(mode.rect().center())))
+        for t in (125, 50, 1):
+            popup.slide.setCurrentTime(t)
+            assert popup.y() + popup.mask().boundingRect().top() == field_bottom - popup.join.overlap
+            assert popup.join.mapToGlobal(QPoint()).y() == field_bottom - popup.join.overlap
+        wait(app, lambda: not popup.isVisible())
+        assert mode.currentData() == "gray"
+        click(mode)
+        wait(app, lambda: view.isVisible() and popup.mask().isEmpty())
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                         pos=view.visualRect(mode.model().index(2, 0)).center())
+        assert mode.currentData() == "grayscale" and not popup.isVisible()
     finally:
         mode.hidePopup()
         dialog.close()
@@ -1622,6 +1639,16 @@ def test_start_menu_opens_above_full_height_button(app, window, monkeypatch):
     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(actions[2]).center())
     assert calls == ["Über PlanCheck"]
     assert not menu.isVisible()
+    # Simulate Qt retaining the last action after a modal dialog closes.
+    menu.setActiveAction(actions[2])
+    click(button)
+    assert menu.activeAction() is None
+    wait(app, lambda: menu.isVisible() and menu.mask().isEmpty())
+    assert menu.activeAction() is None
+    QTest.mouseMove(menu, menu.actionGeometry(actions[1]).center())
+    assert menu.activeAction() == actions[1]
+    QTest.keyClick(menu, Qt.Key.Key_Escape)
+    assert not menu.isVisible()
 
 
 def test_footer_tools_stay_together_and_divider_gains_space(app, window):
@@ -1721,19 +1748,30 @@ def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_pa
     assert [canvas.path for canvas in canvases] == [before, after]
     click(window.findChild(QToolButton, "layerDelete_0"))
     assert not window.findChild(Check, "layerCompare_0").isChecked()
-    assert window.findChild(QToolButton, "layerEye_0").toolTip().endswith("einblenden")
+    locked_eye = window.findChild(QToolButton, "layerEye_0")
+    assert not locked_eye.isEnabled()
+    locked_eye.click()
+    for expected in (False, True):
+        click(window.layer_master_eye)
+        assert window._layer_eye_values() == [expected, expected]
+        assert not locked_eye.isEnabled()
+        assert all(window.layer_visibility[i][plan.layers[0].key] is False
+                   for i, plan in enumerate(window.plans))
     wait(app, lambda: not window.pending_layers)
     assert all(not inspect_plan(canvas.path).layers[0].visible for canvas in canvases)
     assert pixel(canvases[0].path, 30, 120) == pixel(canvases[1].path, 50, 120) == (255, 255, 255)
     click(window.findChild(QToolButton, "layerDelete_0"))
     assert window.findChild(Check, "layerCompare_0").isChecked()
     wait(app, lambda: [canvas.path for canvas in canvases] == [before, after])
+    assert window.findChild(QToolButton, "layerEye_0").isEnabled()
     assert window.findChild(QToolButton, "layerEye_0").toolTip().endswith("ausblenden")
 
     # The same layer can have different visibility in the two plans.
     window._set_layer_previews([(1, window.plans[1].layers[0])], False)
     wait(app, lambda: not window.pending_layers)
     click(window.findChild(QToolButton, "layerDelete_0"))
+    click(window.layer_master_eye)
+    click(window.layer_master_eye)
     click(window.findChild(QToolButton, "layerDelete_0"))
     wait(app, lambda: not window.pending_layers)
     assert [inspect_plan(canvas.path).layers[0].visible for canvas in canvases] == [True, False]
@@ -1771,6 +1809,7 @@ def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_pa
 
     window.back()
     click(window.findChild(QToolButton, "layerDelete_1"))
+    assert not window.layer_master_eye.isEnabled()
     window.start_comparison()
     wait(app, lambda: window.result_file is not None)
     assert not inspect_plan(window.result_file).layers
@@ -2388,18 +2427,29 @@ def test_display_second_click_slides_down(app, window):
     for target in (popup, field, popup.join):
         click(field)
         wait(app, popup.isVisible)
+        popup.slide.setCurrentTime(125)
+        halfway = popup.y()
+        field_top = field.mapToGlobal(QPoint()).y()
+        assert halfway + popup.mask().boundingRect().height() == field_top + popup.join.overlap
+        wait(app, lambda: popup.mask().isEmpty())
         top = popup.y()
+        assert top < halfway
         pos = (popup.mapFromGlobal(field.mapToGlobal(field.rect().center()))
                if target is popup else target.rect().center())
         QTest.mouseClick(target, Qt.MouseButton.LeftButton, pos=pos)
         popup.slide.setCurrentTime(125)
         assert popup.isVisible() and popup.y() > top
-        assert popup.y() + popup.mask().boundingRect().height() == field.mapToGlobal(QPoint()).y()
+        for time in (100, 50, 10, 1):
+            popup.slide.setCurrentTime(time)
+            assert popup.y() + popup.mask().boundingRect().height() == field_top + popup.join.overlap
+            assert popup.join.mapToGlobal(QPoint()).y() == field_top - popup.join.shadow_depth
+            assert popup.mask().contains(popup.join.geometry().bottomLeft())
+            assert popup.mask().contains(popup.join.geometry().bottomRight())
         wait(app, lambda: not popup.isVisible())
         assert field.currentIndex() == 0 and popup.mask().isEmpty()
 
 
-def test_pdf_fields_fade_as_a_unit_like_start(app, window):
+def test_pdf_fields_darken_background_on_hover(app, window):
     from PySide6.QtCore import QEvent
     from PySide6.QtGui import QEnterEvent
 
@@ -2408,16 +2458,22 @@ def test_pdf_fields_fade_as_a_unit_like_start(app, window):
     window.fields[1].set_path(PAIR / "aenderungen-neu.pdf")
     for field in window.fields:
         panel = field.panel
+        before = panel.grab().toImage()
         center = QPointF(panel.rect().center())
         app.sendEvent(panel, QEnterEvent(center, panel.mapTo(window, center), panel.mapToGlobal(center)))
-        assert panel.fade.duration() == start.fade.duration()
-        assert panel.fade.easingCurve() == start.fade.easingCurve()
-        panel.fade.setCurrentTime(panel.fade.duration())
-        assert panel.graphicsEffect().opacity() == pytest.approx(0.6)
+        assert panel.shade.duration() == start.fade.duration()
+        assert panel.shade.easingCurve() == start.fade.easingCurve()
+        panel.shade.setCurrentTime(panel.shade.duration())
+        after = panel.grab().toImage()
+        point = QPoint(before.width() // 2, 5)
+        assert after.pixelColor(point).red() == pytest.approx(before.pixelColor(point).red() * 0.85, abs=1)
+        color = after.pixelColor(point)
+        assert color.red() < color.green() < color.blue()
+        assert panel.graphicsEffect() is None
         assert panel.isAncestorOf(field.text)
         app.sendEvent(panel, QEvent(QEvent.Type.Leave))
-        panel.fade.setCurrentTime(panel.fade.duration())
-        assert panel.graphicsEffect().opacity() == 1.
+        panel.shade.setCurrentTime(0)
+        assert panel.grab().toImage() == before
 
 
 def test_swap_tracks_fields_without_waiting_for_events(app, window):
@@ -2447,17 +2503,20 @@ def test_default_element_colors_match_palette(tmp_path):
 def test_zoom_limit_for_plans_and_result(window):
     for preview in (*window.previews, window.result):
         canvas = preview.canvas
-        canvas.set_view(16, QPointF(.5, .5))
-        canvas.step_zoom(1)
-        assert canvas.zoom == 20
-        canvas.step_zoom(1)
-        assert preview.zoom.text() == "2500 %"
-        canvas.step_zoom(1, QPointF(20, 20))
-        assert canvas.zoom == 25 and canvas.center == QPointF(.5, .5)
+        levels = [30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 225, 250,
+                  275, 300, 325, 350, 375, 400, 425, 450, 475, 500, 550, 600, 650,
+                  700, 750, 800, 850, 900, 950, 1000, *range(1100, 2501, 100)]
+        assert canvas.zoom == 1
+        for direction, path in ((1, levels[8:]), (-1, levels[-2::-1]), (1, levels[1:8])):
+            for value in path:
+                canvas.step_zoom(direction)
+                assert canvas.zoom == value / 100
+                assert preview.zoom.text() == f"{value} %"
+            if canvas.zoom in (.3, 25):
+                canvas.step_zoom(direction, QPointF(20, 20))
+                assert canvas.zoom == path[-1] / 100
         canvas.set_view(30, canvas.center)
         assert canvas.zoom == 25
-        canvas.step_zoom(-1)
-        assert canvas.zoom == 20
         canvas.fit()
         assert canvas.zoom == 1
 
@@ -2501,3 +2560,102 @@ def test_windows_resize_copy_flags(window, monkeypatch):
             assert data.flags == expected
         send(0x0232)
         assert not window._interactive_resize
+
+
+def test_hover_tooltips_suppressed_globally(app, window):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QHelpEvent
+    from PySide6.QtWidgets import QDialog, QToolTip
+
+    dialog = QDialog(window)
+    button = QToolButton(dialog)
+    button.setToolTip("Hinweis")
+    button.setAccessibleName("Bedienfeld")
+    dialog.show()
+    try:
+        for target in (window.swap_button, button):
+            assert target.toolTip()
+            point = target.rect().center()
+            app.sendEvent(target, QHelpEvent(QEvent.Type.ToolTip, point, target.mapToGlobal(point)))
+            assert not QToolTip.isVisible()
+        assert button.accessibleName() == "Bedienfeld"
+    finally:
+        dialog.close()
+
+
+def test_zoom_wheel_accumulates_partial_steps(window):
+    from PySide6.QtGui import QWheelEvent
+
+    canvas = window.result.canvas
+    canvas.sizes = [PageSize(100, 100, 1)]
+    for delta, expected in [(60, 1), (60, 1.25), (240, 1.75), (-480, .9), (120, 1)]:
+        event = QWheelEvent(QPointF(), QPointF(), QPoint(), QPoint(0, delta),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                            Qt.ScrollPhase.ScrollUpdate, False)
+        canvas.wheelEvent(event)
+        assert canvas.zoom == expected
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("unit", [1, 2])
+def test_selection_white_contour_and_crossing(app, tmp_path, native, unit):
+    import pikepdf
+    from plancheck.gui.backend import render_tiles
+    from plancheck.gui.picking import LineSelection, ObjectGroupSelection
+
+    path = tmp_path / "crossing.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        page.obj.UserUnit = unit
+        page.Contents = pdf.make_stream(
+            b"0 g 0 0 100 100 re f 1 w 10 50 m 90 50 l S 2 w 50 10 m 50 90 l S "
+            b"0 1 0 RG 1 w 10 70 m 90 70 l S")
+        pdf.save(path)
+    selection = ObjectGroupSelection(((1,), (2,))) if native else LineSelection(
+        (((10, 50), (90, 50)), ((50, 10), (50, 90))), stroke_paints=((1, 0, 0), (2, 0, 0)))
+    size = PageSize(100, 100, unit)
+    opts = dict(selected=selection, mark_color="#00ff00")
+    image = render_region(path, 0, size, (0, 0, 100, 100), 8, **opts)
+    assert all(image.pixelColor(x, 400).name() == "#00ff00" for x in range(370, 430))
+    assert image.pixelColor(240, 403).name() == "#00ff00"
+    assert image.pixelColor(240, 404).name() == "#ffffff"
+    assert image.pixelColor(240, 404 + 4 // unit).red() < 40
+    assert image.pixelColor(240, 245).name() == "#000000"
+    tile, = render_tiles(path, 0, size, [(200, 404, 300, 450)], 8, **opts)
+    assert tile.pixelColor(40, 0).name() == "#ffffff"
+
+
+@pytest.mark.parametrize("mode", ["original", "black", "gray", "grayscale"])
+def test_layer_contour_visible_ink_only(app, tmp_path, mode):
+    import pikepdf
+    from plancheck.gui.backend import LayerMark, inspect_plan, render_tiles
+    from plancheck.gui.frame_base import FrameBases
+
+    source = tmp_path / "layers.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 100))
+        group = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name=pikepdf.String("Grid")))
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=[group], D=pikepdf.Dictionary(Order=[group]))
+        page.Resources = pikepdf.Dictionary(Properties=pikepdf.Dictionary(Grid=group))
+        page.Contents = pdf.make_stream(
+            b"0 g 0 0 100 100 re f /OC /Grid BDC 1 w 10 50 m 90 50 l S "
+            b"2 w 50 10 m 50 90 l S EMC 0.901961 0 0 RG 1 w 10 70 m 90 70 l S")
+        pdf.save(source)
+    info = inspect_plan(source)
+    key = next(layer.key for layer in info.layers if layer.name == "Grid")
+    for visible in (True, False):
+        dest = tmp_path / f"preview-{visible}.pdf"
+        FrameBases().write(source, dest, {key: visible}, {key}, mode, False)
+        mark = LayerMark(dest.with_suffix(".white.pdf"))
+        image = render_region(dest, 0, info.sizes[0], (0, 0, 100, 100), 8, selected=mark)
+        base = image.pixelColor(240, 420)
+        assert image.pixelColor(240, 245) == base
+        if visible:
+            assert all(image.pixelColor(x, 400).name() == "#e60000" for x in range(370, 430))
+            assert image.pixelColor(240, 403).name() == "#e60000"
+            assert image.pixelColor(240, 404).name() == "#ffffff"
+            assert image.pixelColor(240, 409) == base
+            tile, = render_tiles(dest, 0, info.sizes[0], [(200, 404, 300, 450)], 8, selected=mark)
+            assert tile.pixelColor(40, 0).name() == "#ffffff"
+        else:
+            assert image.pixelColor(240, 400) == image.pixelColor(240, 404) == base

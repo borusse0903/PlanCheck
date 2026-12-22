@@ -58,9 +58,10 @@ class FrameBases:
         self.entries.move_to_end(key)
 
     def write(self, source, destination, visibility, highlighted, mode, protect):
+        white = Path(destination).with_suffix(".white.pdf") if highlighted else None
         if not protect:
             return write_layer_preview(source, destination, visibility, highlighted, mode,
-                                       protect_frame=False)
+                                       protect_frame=False, white_preview=white)
         key = generation(source)
         try:
             self.prepare(source, key)
@@ -76,11 +77,11 @@ class FrameBases:
                 return write_layer_preview(source, destination,
                                            {mapping[k]: v for k, v in visibility.items()},
                                            frozenset(mapping[k] for k in highlighted), mode,
-                                           protect_frame=False, prepared=pdf)
+                                           protect_frame=False, prepared=pdf, white_preview=white)
         except (ValueError, KeyError, TypeError, pikepdf.PdfError) as error:
             self.entries.pop(key, None)
             self.fallbacks += 1
             logging.warning("Rahmenbasis nicht verwendbar (%s), Originalpfad", type(error).__name__)
             if generation(source) != key:
                 raise RuntimeError("PDF wurde geändert. Bitte neu öffnen.") from error
-            return write_layer_preview(source, destination, visibility, highlighted, mode)
+            return write_layer_preview(source, destination, visibility, highlighted, mode, white_preview=white)
