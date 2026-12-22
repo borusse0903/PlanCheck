@@ -1767,8 +1767,9 @@ def test_layer_controls_change_preview_comparison_and_export(app, window, tmp_pa
     click(window.findChild(QToolButton, "layerDelete_0"))
     assert window.findChild(Check, "layerCompare_0").isChecked()
     wait(app, lambda: [canvas.path for canvas in canvases] == [before, after])
-    assert window.findChild(QToolButton, "layerEye_0").isEnabled()
-    assert window.findChild(QToolButton, "layerEye_0").toolTip().endswith("ausblenden")
+    assert window.findChild(QToolButton, "layerEye_0") is locked_eye
+    assert locked_eye.isEnabled()
+    assert locked_eye.toolTip().endswith("ausblenden")
 
     # The same layer can have different visibility in the two plans.
     window._set_layer_previews([(1, window.plans[1].layers[0])], False)

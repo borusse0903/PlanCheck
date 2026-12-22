@@ -707,6 +707,7 @@ class Window(QMainWindow):
     def _update_layer_rows(self):
         self._update_layer_master_eye()
         self.layer_eyes = {}
+        self.layer_controls = {}
         self.layers.clear()
         if not any(self.plans):
             row = self.layers.add()
@@ -793,6 +794,7 @@ class Window(QMainWindow):
                 lambda checked, items=members: self._toggle_layer_removal(items, checked)
             )
             row.addWidget(delete)
+            self.layer_controls[key] = (include, delete)
 
         if picked_row is not None:
             QTimer.singleShot(0, partial(self._scroll_to_layer, picked_row, self.element_selection))
@@ -1286,7 +1288,28 @@ class Window(QMainWindow):
             self._set_layer_previews(members, False)
         elif restore:
             self._set_layer_previews(restore, True)
-        self._update_layer_rows()
+        # Visibility and membership changed, but row order and labels did
+        # not. Preserve widgets, keyboard focus and the current scroll offset.
+        keys = {layer.filter_key for _, layer in members}
+        for key in keys:
+            group, eye, _, selected = self.layer_eyes[key]
+            include, delete = self.layer_controls[key]
+            locked = any(layer.key in self.layer_removed[i] for i, layer in group)
+            name = group[0][1].name
+            eye.setEnabled(not locked)
+            if locked:
+                eye.setIcon(theme.icon("eye-off", theme.DISABLED_CONTROL, 22))
+                eye.setAccessibleName(f"{name} durch Papierkorb ausgeblendet")
+            include.setEnabled(not locked)
+            include.setChecked(not locked and key not in self.layer_excluded)
+            delete.setChecked(locked)
+            color = HIGHLIGHT_RED if selected else theme.WHITE if locked else theme.INK
+            delete.setIcon(theme.icon("trash", color))
+            action = ("wieder in die Ergebnis-PDF aufnehmen" if locked else
+                      "ausblenden und aus der Ergebnis-PDF weglassen")
+            delete.setToolTip(f"{name} {action}")
+            delete.setAccessibleName(delete.toolTip())
+        self._refresh_eyes(keys)
 
     def configure(self):
         if self.comparing or self.saving:
