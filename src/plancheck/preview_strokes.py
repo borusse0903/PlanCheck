@@ -1,4 +1,4 @@
-"""Verify direct stroke offsets against both qpdf and PDFium before editing a preview."""
+"""Verify plain stroke offsets with PDFium, using qpdf for complex syntax."""
 from io import BytesIO
 import re
 from uuid import uuid4
@@ -33,6 +33,23 @@ def _verified_offsets(pdf, index, frame, data):
     page = pdf.pages[index]
     positions = _positions(page, data)
     prefix = "PC" + uuid4().hex
+    original = page.Contents
+    buf = BytesIO()
+    try:
+        page.Contents = pdf.make_stream(_tagged(data, positions, prefix))
+        # Only the in-memory address probe is discarded immediately.
+        pdf.save(buf, compress_streams=False)
+    finally:
+        page.Contents = original
+    with _pdfium_lock, pdfium.PdfDocument(buf.getvalue()) as doc:
+        probe = doc[index]
+        try:
+            return _offsets(probe, doc, frame, prefix, positions)
+        finally:
+            probe.close()
+
+
+def _tagged(data, positions, prefix):
     tagged = BytesIO()
     last = 0
     for pos in positions:
@@ -40,30 +57,21 @@ def _verified_offsets(pdf, index, frame, data):
         tagged.write(b"/" + prefix.encode() + str(pos).encode() + b" BMC " + data[pos:pos+1] + b" EMC ")
         last = pos + 1
     tagged.write(data[last:])
-    original = page.Contents
-    buf = BytesIO()
-    try:
-        page.Contents = pdf.make_stream(tagged.getvalue())
-        # Only the in-memory address probe is discarded immediately.
-        pdf.save(buf, compress_streams=False)
-    finally:
-        page.Contents = original
+    return tagged.getvalue()
+
+
+def _offsets(probe, doc, frame, prefix, positions):
     offsets = set()
-    with _pdfium_lock, pdfium.PdfDocument(buf.getvalue()) as doc:
-        probe = doc[index]
-        try:
-            for item in frame:
-                handle = raw.FPDFPage_GetObject(probe, item.object_path[0])
-                if not handle or raw.FPDFPageObj_GetType(handle) != raw.FPDF_PAGEOBJ_PATH:
-                    raise ValueError("Pfadadresse")
-                obj = pdfium.PdfObject(handle, page=probe, pdf=doc)
-                if any(abs(a-b) > .01 for a, b in zip(obj.get_bounds(), item.bounds)):
-                    raise ValueError("Abweichende Pfadgrenzen")
-                offset, = [int(name[len(prefix):]) for name in _marked_names(obj)
-                           if name and name.startswith(prefix)]
-                offsets.add(offset)
-        finally:
-            probe.close()
+    for item in frame:
+        handle = raw.FPDFPage_GetObject(probe, item.object_path[0])
+        if not handle or raw.FPDFPageObj_GetType(handle) != raw.FPDF_PAGEOBJ_PATH:
+            raise ValueError("Pfadadresse")
+        obj = pdfium.PdfObject(handle, page=probe, pdf=doc)
+        if any(abs(a-b) > .01 for a, b in zip(obj.get_bounds(), item.bounds)):
+            raise ValueError("Abweichende Pfadgrenzen")
+        offset, = [int(name[len(prefix):]) for name in _marked_names(obj)
+                   if name and name.startswith(prefix)]
+        offsets.add(offset)
     if len(offsets) != len(frame) or not offsets.issubset(positions):
         raise ValueError("Keine eindeutige Strichzuordnung")
     return offsets
@@ -94,3 +102,88 @@ def rewrite_preview(pdf, frames):
     for index, stream in streams.items():
         pdf.pages[index].Contents = stream
     return True
+
+
+# Restrict the single-pass probe to unambiguous command pairs. The
+# preceding path operator consumes its operands. Names cannot match
+# because the left boundary must be whitespace. Ignore literal strings
+# and comments, reject nested strings and binary/compound constructs.
+_SPECIAL = re.compile(rb"[()%<>\[\]{}]|BI")
+_STRING = re.compile(rb"\((?:[^()\\]++|\\[\s\S])*+\)")
+_COMMENT = re.compile(rb"%[^\r\n]*")
+_SPACE = rb"[\x00\t\n\f\r ]"
+_PAIR = re.compile(_SPACE + rb"(?:[mlchvy]|re)" + _SPACE + rb"++([Ss])(?=" + _SPACE + rb"|$)")
+
+
+def _simple_offsets(data):
+    start = 0
+    positions = []
+    while True:
+        special = _SPECIAL.search(data, start)
+        stop = special.start() if special else len(data)
+        # Match against the entire buffer, so a slice boundary cannot
+        # masquerade as an end-of-file delimiter.
+        for match in _PAIR.finditer(data, start, stop):
+            if match.end() < stop or not special:
+                positions.append(match.start(1))
+        if not special:
+            return positions
+        skip = {b"(": _STRING, b"%": _COMMENT}.get(special.group())
+        literal = skip and skip.match(data, stop)
+        if not literal:
+            return None
+        start = literal.end()
+
+
+def detach_tagged(pdf):
+    """Resolve borders and source offsets in one PDFium traversal.
+
+    Only plain, single-stream pages qualify. Never install probe content in
+    the output. Unsupported syntax or missing marks use the original path.
+    """
+    from math import isfinite
+    from .extract import _layout_layers
+    from .plan_frame import probe_frame
+
+    if len(pdf.pages) != 1:
+        return False
+    page = pdf.pages[0]
+    original = page.obj.get("/Contents")
+    if not isinstance(original, pikepdf.Stream):
+        return False
+    try:
+        unit = float(page.obj.get("/UserUnit", 1))
+        if not isfinite(unit) or unit <= 0:
+            return False
+        data = bytearray(original.read_bytes())
+        positions = _simple_offsets(data)
+        if positions is None:
+            positions = _positions(page, data)
+        if not positions:
+            return False
+        prefix = "PC" + uuid4().hex
+        buf = BytesIO()
+        try:
+            page.Contents = pdf.make_stream(_tagged(data, positions, prefix))
+            pdf.save(buf, compress_streams=False)
+        finally:
+            page.Contents = original
+        layers, _ = _layout_layers(pdf)
+        if layers is not None:
+            layers = dict.fromkeys(layers, True)
+        with _pdfium_lock, pdfium.PdfDocument(buf.getvalue()) as doc:
+            probe = doc[0]
+            try:
+                frame = probe_frame(probe, unit, layers)
+                if not frame:
+                    return True
+                offsets = _offsets(probe, doc, frame, prefix, positions)
+            finally:
+                probe.close()
+        for pos in offsets:
+            data[pos] = ord("n")
+        commands = pikepdf.unparse_content_stream(frame_stream(frame, "original"))
+        page.Contents = pdf.make_stream(b"q\n" + data + b"\nQ\n" + commands)
+        return True
+    except (ValueError, pikepdf.PdfError, pdfium.PdfiumError):
+        return False

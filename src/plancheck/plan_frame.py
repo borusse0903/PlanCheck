@@ -64,6 +64,13 @@ def _sides(element, bounds, epsilon):
 def detect_frame(page):
     """Return the complete stroke objects of the sheet border and its fold marks."""
     epsilon = .15 * 72 / (25.4 * page.user_unit)
+    frame = _inner_frame(page, epsilon)
+    if not frame:
+        return ()
+    return _complete_frame(page, frame, epsilon)
+
+
+def _edge_groups(page, epsilon):
     buckets = defaultdict(list)
     source = {}
     for element in page.elements:
@@ -85,6 +92,12 @@ def detect_frame(page):
                 groups.append([part[0], part[1], part[2], [part[3]]])
         span = page.bounds[axis + 2] - page.bounds[axis]
         edges[axis, side].extend(group for group in groups if group[1] - group[0] >= .76 * span)
+
+    return edges, source
+
+
+def _inner_frame(page, epsilon):
+    edges, source = _edge_groups(page, epsilon)
 
     def joins(first, second):
         return abs(first[0] - second[2]) <= epsilon and abs(second[0] - first[2]) <= epsilon
@@ -112,6 +125,10 @@ def detect_frame(page):
         frame = first
     else:
         return ()
+    return frame
+
+
+def _complete_frame(page, frame, epsilon):
     outer, folds = _border_band(page, frame, epsilon)
     elements = {item.object_path: item for item in (*frame, *outer, *folds, *_fold_marks(page, frame, epsilon))}
     return tuple(elements.values())
@@ -261,6 +278,10 @@ def detach_frames(pdf, source, *, preview=False):
     from .pdf_assets import grouped_paints
     from .pdf_content import instruction
 
+    if preview:
+        from .preview_strokes import detach_tagged
+        if detach_tagged(pdf):
+            return
     model = preview_frames(source) if preview else source_frames(source)
     frames = {i: page.elements for i, page in enumerate(model.pages) if page.elements}
     if not frames:
@@ -295,7 +316,7 @@ def _source_frames(path, modified, size, changed, device, inode):
     return replace(document, pages=tuple(replace(page, elements=detect_frame(page)) for page in document.pages))
 
 
-def frame_candidates(page, bounds, unit, layers, root_index=None):
+def frame_candidates(page, bounds, unit, layers, root_index=None, *, geometry_only=False):
     from ctypes import c_float, c_int
     import pypdfium2 as pdfium
     from pypdfium2 import raw
@@ -331,6 +352,15 @@ def frame_candidates(page, bounds, unit, layers, root_index=None):
         if fill.value or not stroke.value:
             continue
         obj = pdfium.PdfObject(handle, page=page, pdf=page.pdf)
+        if geometry_only:
+            from .extract import _segments
+            from .model import Style
+            matrix = parent.compose(Affine(*obj.get_matrix().get()))
+            yield PathElement(object_path=(address,), transform=matrix,
+                              bounds=(left.value, bottom.value, right.value, top.value),
+                              segments=tuple(_segments(obj, matrix)), stroked=True,
+                              style=Style(dash_array=(), stroke_rgba=(0, 0, 0, 255)))
+            continue
         if _clip_paths(obj, parent):
             continue
         # Hidden marks can have a different effective layer with all
@@ -373,3 +403,48 @@ def preview_frames(source):
         return Document(tuple(pages))
     except (ValueError, pdfium.PdfiumError, pikepdf.PdfError):
         return source_frames(source)
+
+
+def probe_frame(page, unit, layers):
+    """Use a geometric superset to defer expensive clip, layer and style reads."""
+    import pypdfium2 as pdfium
+    from pypdfium2 import raw
+    from .extract import _clip_paths, _extract_element, _layer_info
+    from .model import Affine, Page
+
+    bounds = page.get_bbox()
+    epsilon = .15 * 72 / (25.4 * unit)
+    items = tuple(frame_candidates(page, bounds, unit, layers, geometry_only=True))
+    model = Page(1, bounds, page.get_rotation(), unit, items, ())
+    edges, _ = _edge_groups(model, epsilon)
+    # Removing dashed, clipped or transparent paths can only shorten or
+    # split a connected run, never bring a shorter run above the threshold.
+    possible = {ref for groups in edges.values() for group in groups for ref in group[3]}
+    verified = {}
+    parent = Affine()
+
+    def verify(path):
+        handle = raw.FPDFPage_GetObject(page, path[0])
+        obj = pdfium.PdfObject(handle, page=page, pdf=page.pdf)
+        if not _clip_paths(obj, parent):
+            _, layer = _layer_info(obj, layers, set())
+            item = _extract_element(obj, path, parent, False, [], (), None, layer)
+            if _solid_stroke(item):
+                verified[path] = item
+
+    for path in sorted(possible):
+        verify(path)
+    frame = _inner_frame(replace(model, elements=tuple(verified.values())), epsilon)
+    if not frame:
+        return ()
+    (left, right), (bottom, top) = _limits(frame)
+    # Neither outer edges nor folds can lie strictly inside the frame.
+    for item in items:
+        if item.object_path not in possible and any(
+            x <= left + epsilon or x >= right - epsilon
+            or y <= bottom + epsilon or y >= top - epsilon
+            for segment in item.segments for x, y in segment.points
+        ):
+            verify(item.object_path)
+    actual = tuple(verified[k] for k in sorted(verified))
+    return _complete_frame(replace(model, elements=actual), frame, epsilon)

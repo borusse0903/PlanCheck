@@ -267,3 +267,8 @@ Bei identischer Lage kann die neue Linie die alte vollständig verdecken.
 Beleggrad T durch test_export_preserves_original_vector_widths für alle
 vier Planfarben sowie test_coincident_strokes_keep_each_original_width
 mit ausgeblendeter neuer Markierung.
+
+### P.4.6 – Erste Vorschau und unzugeordnete Inhalte
+
+* Rahmenbasis mit aktivem Rahmenschutz und einem einzelnen Seitenstrom erzeugen. Bisher las die Vorschau dieselbe Seite zweimal in PDFium ein und bestimmte den Stil jedes Randkandidaten. Soll ist eine eindeutige Strichadresse bei identischer Geometrie. Synthetische Gegenproben mit beschädigter Zuordnung, Clip, Strichelung, zweitem Rahmen, Zeichenketten und Inlinebildern in tests/test_layer_bases.py.
+* Nach Ausblenden der nicht zugeordneten Inhalte eine andere echte Ebene schalten. Bisher lief die Entfernung erneut. Erwartet wird dieselbe Ausgabe bei genau einer gespeicherten gefilterten Basis pro Dateigeneration im gemeinsamen Budget. Dateiaustausch und erneutes Aktivieren sind Gegenproben.
