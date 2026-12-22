@@ -328,3 +328,7 @@ Beschleunigung der vollständigen Verarbeitung zu.
 ## P.4.4.1 · Externe Architekturprüfung
 
 [Bericht, Messreihe und Entscheidung](P4441.md). PDFium beibehalten. Kosten wartender Aufträge und fehlende scharfe Fläche messen. Keine Übernahme fremder Komponenten.
+
+## P.4.5 · Lastmessung 0.17
+
+[Bewertung und Folgekriterien](P45.md). Erste geschützte Basis, unzugeordnete Inhalte und exakte Wiederholung getrennt abnehmen. Worker-Wartezeit und Qt-Pausen getrennt ausweisen. Keine Produktänderung.
