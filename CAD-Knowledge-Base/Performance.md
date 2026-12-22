@@ -311,3 +311,16 @@ in Blöcken gegen PDFium. Er erfasst weder Namen der Ebenen noch Clips,
 Forminhalte oder Glyphen. Vergleich auf derselben Plattform mit selbst
 kompilierter path_batch.c über vier Durchläufe und SHA-256. Keine
 Laufzeitabhängigkeit und keine Freigabe für Binärverteilung.
+
+### Abnahme P.4.4
+
+Die Wiederholungen unter Linux zeigen eine kleine Verkürzung der
+Gesamtvorbereitung auf großen Seiten. Sofortige Auswahlen konnten länger
+dauern. Auch die maximale Speichernutzung bleibt nahezu gleich. Ein
+schneller zweiter Klick auf dieselbe Gruppe beschreibt weder einen
+unbekannten Treffer noch die Dauer der ersten Ebenenschaltung.
+Die Auswahl- und Darstellungsproben zeigten keine neue fachliche Abweichung.
+Keine Produktfreigabe. Die Zeitziele erfordern weitere Arbeit an der
+Seitenaufbereitung und an nicht unterbrechbaren Einzeloperationen.
+Der isolierte Durchsatz des nativen Versuchs lässt keinen Schluss auf die
+Beschleunigung der vollständigen Verarbeitung zu.
