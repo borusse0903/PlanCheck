@@ -284,3 +284,9 @@ mit ausgeblendeter neuer Markierung.
 Ein gefülltes Rechteck in einer OCG mit OFF-Vorgabe laden, Objekt deaktivieren und aktivieren. Für einen echten Sichtbarkeitswechsel müsste die Füllung erscheinen. PDFium 159.0.8149 lässt das Rechteck unsichtbar. Bei ON-Vorgabe erscheint es wieder. Reproduzierbar mit tools/performance/p462/activity.py. Eine Änderung der Objektaktivität ist kein vollständiger OCG-Wechsel.
 
 Gegenprobe mit einer vor dem Abschalten erzeugten Display List. Die Liste zeichnet weiterhin den alten Zustand. Der erneute Seitenaufruf nach dem Umschalten ändert das Bild, die Rückkehr zum Ausgangszustand liefert den vorherigen Hash. Im isolierten OCG-Versuch auf allen geprüften Dokumenten mit aktiven Gruppen reproduziert. Listen an die Sichtbarkeitsrevision binden.
+
+## P.4.7 · Sichtbarkeit im Labor
+
+* Synthetisches gefülltes Rechteck unter OCMD mit zwei OCGs und AllOn. Beide deaktivieren. Soll leer, im getesteten MuPDF-Adapter weiter sichtbar. Gegenprobe mit AnyOn und beiden deaktiviert sowie PDFium und Poppler. Laborbefund, keine generelle Aussage über sämtliche Versionen.
+* Rechteck auf anfangs ausgeschalteter gleichnamiger zweiter Ebene. Ersten Zustand aus dem Dokument lesen, sonst unterbleibt das Einschalten. Regression mit CropBox-Versatz, vier Rotationen und zwei UserUnit-Werten. Nach Korrektur des Laboradapters alle erwarteten Kanten im synthetischen Testgitter getroffen.
+* Dünne Striche beim Einpassen auf verschiedenen Renderern vergleichen. Eine künstliche Mindestbreite kann die Sichtbarkeit verbessern und zugleich die Breite verfälschen. Keine dauerhafte Anwendung ohne Prüfung der metrischen Wirkung. Der isolierte Kontrastversuch ändert die produktive Darstellung nicht.

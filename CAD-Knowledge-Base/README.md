@@ -38,3 +38,5 @@ Erstausgabe der Rekonstruktion. Bestehende Berichte bleiben unverändert. Die ö
 [PDF Rendering & Performance Engineering](Performance.md) · Messverfahren, Ursachen und Abnahmeziele.
 
 [Performance P.4.6.2 · Layerwechsel und Seitensitzungen](P462.md)
+
+[Performance P.4.7 · Entscheidung zum PDF-Renderer](P47.md)

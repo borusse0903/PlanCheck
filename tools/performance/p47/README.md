@@ -11,3 +11,9 @@
 * 10 kommerzielle Distribution und Lizenzklarheit
 
 Unabhängig von Punkten sperren Inhaltsverlust, unzulässige CAD-Änderung, instabiler Betrieb, ungeklärte wesentliche Lizenzkonflikte oder fehlender erforderlicher Windows-Nachweis die Produktionsmigration. Trennung von Forschungspriorität und Produktentscheidung.
+
+## Auswertung
+
+summary.py in einer privaten Messkopie ausführen. Die Eingaben gui, runs und cold sind JSONL-Dateien mit getrennten Abschlussmarkern. prep enthält die Laufzeiten der beiden Schutzfassungen. Nur vollständige Läufe mit .ok werden ausgewertet. Blatt 0 aggregiert die Messungen über alle anwendbaren Blätter. Zeiten in Sekunden, Größen der Basen in Bytes, ru_maxrss unter Linux in KiB. CPU-Zeit des separaten Renderers wird für die gemessenen Operationen ergänzt, nicht für den vollständigen Prozessstart. Treffer sind kumulativ. Gerätelatenz und physische Ausgabe sind nicht enthalten.
+
+Die privaten Experimente, Eingaben und Rohwerte liegen außerhalb des öffentlichen Repositorys. Der Stand enthält keinen produktiven Adapter und benötigt keine neue Laufzeitabhängigkeit.
