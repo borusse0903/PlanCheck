@@ -292,6 +292,7 @@ class _LayerPruner:
         )
 
     def run(self, *, preview=False):
+        sparse_only = preview and self.drop_unassigned and not self.removed
         for page in self.pdf.pages:
             resources = page.resources
             if "/Contents" in page.obj:
@@ -300,6 +301,7 @@ class _LayerPruner:
                     from .preview_filter import sparse_preview
                     result = sparse_preview(self, page, resources)
                 if result is None:
+                    sparse_only = False
                     stream, resources = self.rewrite(page, resources)
                     data = pikepdf.unparse_content_stream(stream)
                 else:
@@ -312,7 +314,10 @@ class _LayerPruner:
                     if not self.selected(annot.get("/OC"))
                     and (not self.drop_unassigned or "/OC" in annot)
                 )
-        self.pdf.remove_unreferenced_resources()
+        # Sweeping every operator again defeats the sparse pass. Keep unused
+        # resource references only in the bounded private preview, never export.
+        if not sparse_only:
+            self.pdf.remove_unreferenced_resources()
         if not self.removed:
             return
         properties = self.pdf.Root.OCProperties
