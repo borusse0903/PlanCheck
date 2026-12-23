@@ -41,8 +41,12 @@ def _straight_segments(element):
 
 
 def _sides(element, bounds, epsilon):
+    return _segment_sides(_straight_segments(element), bounds, epsilon)
+
+
+def _segment_sides(segments, bounds, epsilon):
     sides = []
-    for a, b in _straight_segments(element):
+    for a, b in segments:
         dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
         if max(dx, dy) <= epsilon:
             continue
@@ -80,6 +84,10 @@ def _edge_groups(page, epsilon):
         for axis, side, fixed, lo, hi in sides:
             buckets[axis, side, round(fixed / epsilon)].append((lo, hi, fixed, element.object_path))
 
+    return _joined_edges(page.bounds, buckets, epsilon), source
+
+
+def _joined_edges(bounds, buckets, epsilon):
     edges = defaultdict(list)
     for (axis, side, _), parts in buckets.items():
         groups = []
@@ -90,10 +98,10 @@ def _edge_groups(page, epsilon):
                 group[3].append(part[3])
             else:
                 groups.append([part[0], part[1], part[2], [part[3]]])
-        span = page.bounds[axis + 2] - page.bounds[axis]
+        span = bounds[axis + 2] - bounds[axis]
         edges[axis, side].extend(group for group in groups if group[1] - group[0] >= .76 * span)
 
-    return edges, source
+    return edges
 
 
 def _inner_frame(page, epsilon):
@@ -351,16 +359,10 @@ def frame_candidates(page, bounds, unit, layers, root_index=None, *, geometry_on
             raise ValueError("Unbekannter Zeichenmodus")
         if fill.value or not stroke.value:
             continue
-        obj = pdfium.PdfObject(handle, page=page, pdf=page.pdf)
         if geometry_only:
-            from .extract import _segments
-            from .model import Style
-            matrix = parent.compose(Affine(*obj.get_matrix().get()))
-            yield PathElement(object_path=(address,), transform=matrix,
-                              bounds=(left.value, bottom.value, right.value, top.value),
-                              segments=tuple(_segments(obj, matrix)), stroked=True,
-                              style=Style(dash_array=(), stroke_rgba=(0, 0, 0, 255)))
+            yield address, handle
             continue
+        obj = pdfium.PdfObject(handle, page=page, pdf=page.pdf)
         if _clip_paths(obj, parent):
             continue
         # Hidden marks can have a different effective layer with all
@@ -405,6 +407,36 @@ def preview_frames(source):
         return source_frames(source)
 
 
+def _straight_probe(handle, raw, matrix, x, y):
+    """Match _straight_segments without allocating a Python model per stroke."""
+    count = raw.FPDFPath_CountSegments(handle)
+    if count < 0 or not raw.FPDFPageObj_GetMatrix(handle, matrix):
+        raise ValueError("Ungültiger Rahmenpfad")
+    a,b,c,d,e,f = matrix.a,matrix.b,matrix.c,matrix.d,matrix.e,matrix.f
+    start = cursor = None
+    lines = []
+    for index in range(count):
+        seg = raw.FPDFPath_GetPathSegment(handle, index)
+        kind = raw.FPDFPathSegment_GetType(seg)
+        if kind == raw.FPDF_SEGMENT_BEZIERTO:
+            return ()
+        if not raw.FPDFPathSegment_GetPoint(seg, x, y):
+            raise ValueError("Pfadkoordinaten fehlen")
+        u,v = x.value,y.value
+        point = a*u+c*v+e,b*u+d*v+f
+        if kind == raw.FPDF_SEGMENT_MOVETO:
+            start = cursor = point
+        elif kind == raw.FPDF_SEGMENT_LINETO and cursor is not None:
+            lines.append((cursor, point))
+            cursor = point
+            if raw.FPDFPathSegment_GetClose(seg):
+                lines.append((point, start))
+                cursor = start
+        else:
+            raise ValueError("Unerwartetes Pfadsegment")
+    return lines
+
+
 def probe_frame(page, unit, layers):
     """Use a geometric superset to defer expensive clip, layer and style reads."""
     import pypdfium2 as pdfium
@@ -414,9 +446,22 @@ def probe_frame(page, unit, layers):
 
     bounds = page.get_bbox()
     epsilon = .15 * 72 / (25.4 * unit)
-    items = tuple(frame_candidates(page, bounds, unit, layers, geometry_only=True))
-    model = Page(1, bounds, page.get_rotation(), unit, items, ())
-    edges, _ = _edge_groups(model, epsilon)
+    from ctypes import c_float
+    model = Page(1, bounds, page.get_rotation(), unit, (), ())
+    buckets = defaultdict(list)
+    boxes = []
+    matrix, x, y = raw.FS_MATRIX(), c_float(), c_float()
+    for address, handle in frame_candidates(page, bounds, unit, layers, geometry_only=True):
+        lines = _straight_probe(handle, raw, matrix, x, y)
+        if not lines:
+            continue
+        # Save only endpoint extrema. No borrowed handles survive this iteration.
+        xx = [p[0] for line in lines for p in line]
+        yy = [p[1] for line in lines for p in line]
+        boxes.append((address, min(xx), min(yy), max(xx), max(yy)))
+        for axis, side, fixed, lo, hi in _segment_sides(lines, bounds, epsilon):
+            buckets[axis, side, round(fixed / epsilon)].append((lo, hi, fixed, (address,)))
+    edges = _joined_edges(bounds, buckets, epsilon)
     # Removing dashed, clipped or transparent paths can only shorten or
     # split a connected run, never bring a shorter run above the threshold.
     possible = {ref for groups in edges.values() for group in groups for ref in group[3]}
@@ -439,12 +484,10 @@ def probe_frame(page, unit, layers):
         return ()
     (left, right), (bottom, top) = _limits(frame)
     # Neither outer edges nor folds can lie strictly inside the frame.
-    for item in items:
-        if item.object_path not in possible and any(
-            x <= left + epsilon or x >= right - epsilon
-            or y <= bottom + epsilon or y >= top - epsilon
-            for segment in item.segments for x, y in segment.points
-        ):
-            verify(item.object_path)
+    for address, x0, y0, x1, y1 in boxes:
+        if ((address,) not in possible and
+                (x0 <= left + epsilon or x1 >= right - epsilon
+                 or y0 <= bottom + epsilon or y1 >= top - epsilon)):
+            verify((address,))
     actual = tuple(verified[k] for k in sorted(verified))
     return _complete_frame(replace(model, elements=actual), frame, epsilon)

@@ -138,19 +138,31 @@ def _simple_offsets(data):
 def detach_tagged(pdf):
     """Resolve borders and source offsets in one PDFium traversal.
 
-    Only plain, single-stream pages qualify. Never install probe content in
+    Coalesce split page streams with qpdf. Never install probe content in
     the output. Unsupported syntax or missing marks use the original path.
     """
-    from math import isfinite
-    from .extract import _layout_layers
-    from .plan_frame import probe_frame
-
     if len(pdf.pages) != 1:
         return False
     page = pdf.pages[0]
     original = page.obj.get("/Contents")
-    if not isinstance(original, pikepdf.Stream):
+    if isinstance(original, pikepdf.Array):
+        try:
+            page.contents_coalesce()
+            if isinstance(page.Contents, pikepdf.Stream):
+                if _detach_stream(pdf, page, page.Contents):
+                    return True
+        except pikepdf.PdfError:
+            pass
+        page.Contents = original
         return False
+    return isinstance(original, pikepdf.Stream) and _detach_stream(pdf, page, original)
+
+
+def _detach_stream(pdf, page, original):
+    from math import isfinite
+    from .extract import _layout_layers
+    from .plan_frame import probe_frame
+
     try:
         unit = float(page.obj.get("/UserUnit", 1))
         if not isfinite(unit) or unit <= 0:

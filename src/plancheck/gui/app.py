@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .backend import LayerMark, LayerSelection, build_result, page_sizes, render_overview, save_result
+from .backend import LayerMark, LayerSelection, TileSession, build_result, page_sizes, render_overview, save_result
 from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..extract import UNRESOLVED_LAYER_VISIBILITY
 from .frame_base import generation
@@ -1193,6 +1193,10 @@ class Window(QMainWindow):
         destination = Path(self.workspace.name) / f"layer-preview-{self.layer_preview_sequence}.pdf"
 
         page_index = canvas.index
+        # A detached session may be transferred once, never shared between
+        # the pending preview and the currently displayed document.
+        geometry = canvas._tile_view(canvas._rect())
+        pending_page = TileSession() if not highlighted and geometry else None
         protect_frame = bool(visibility or highlighted) or any(not layer.visible for layer in info.layers)
 
         cache_key = (stamp, source, frozenset(visibility.items()), highlighted, mode, protect_frame)
@@ -1228,12 +1232,27 @@ class Window(QMainWindow):
                 path = destination
             if abort.is_set():
                 raise InterruptedError()
-            image = render_overview(path, page_index, info.sizes[page_index], grayscale=grayscale,
-                                    selected=layer_mark(path))
+            if pending_page is None:
+                image = render_overview(path, page_index, info.sizes[page_index], grayscale=grayscale,
+                                        selected=layer_mark(path))
+            else:
+                pending_page.cancel = abort
+                try:
+                    image = render_overview(path, page_index, info.sizes[page_index],
+                                            grayscale=grayscale, session=pending_page)
+                    if canvas._overview_covers(image, geometry[0]) or abort.is_set():
+                        pending_page.close()
+                except Exception:
+                    pending_page.close()
+                    raise
+                finally:
+                    pending_page.cancel = None
             return path, image, reuse, fallbacks
 
         def ready(result, error):
-            if revision != self.layer_preview_revision[index]:
+            if revision != self.layer_preview_revision[index] or self.closing:
+                if pending_page is not None and pending_page.document is not None:
+                    self.jobs.start(pending_page.close, lambda *_: None, priority=1)
                 self.retired.add(destination)
                 return
             self.pending_layers.discard(index)
@@ -1261,6 +1280,9 @@ class Window(QMainWindow):
                 self.retired.add(self.layer_cache.popitem(last=False)[1][0])
             canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale, overview=(page_index, image),
                                 layer_mark=layer_mark(path))
+            if pending_page is not None and pending_page.document is not None:
+                canvas.session = pending_page
+                canvas.page_idle.start()
             if on_ready is not None:
                 on_ready()
 

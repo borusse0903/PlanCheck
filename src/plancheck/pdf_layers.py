@@ -291,12 +291,20 @@ class _LayerPruner:
             if not self.selected(item)
         )
 
-    def run(self):
+    def run(self, *, preview=False):
         for page in self.pdf.pages:
             resources = page.resources
             if "/Contents" in page.obj:
-                stream, resources = self.rewrite(page, resources)
-                page.Contents = self.pdf.make_stream(pikepdf.unparse_content_stream(stream))
+                result = None
+                if preview and self.drop_unassigned and not self.removed:
+                    from .preview_filter import sparse_preview
+                    result = sparse_preview(self, page, resources)
+                if result is None:
+                    stream, resources = self.rewrite(page, resources)
+                    data = pikepdf.unparse_content_stream(stream)
+                else:
+                    data, resources = result
+                page.Contents = self.pdf.make_stream(data)
             page.Resources = resources
             if "/Annots" in page.obj:
                 page.Annots = pikepdf.Array(

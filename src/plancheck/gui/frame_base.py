@@ -70,7 +70,7 @@ class FrameBases:
             return self.pruned[key]
         buf = BytesIO()
         with pikepdf.open(BytesIO(data)) as pdf:
-            _LayerPruner(pdf, {UNASSIGNED_LAYER}).run()
+            _LayerPruner(pdf, {UNASSIGNED_LAYER}).run(preview=True)
             pdf.save(buf)
         result = buf.getvalue()
         if self._size() + len(result) <= self.budget:
