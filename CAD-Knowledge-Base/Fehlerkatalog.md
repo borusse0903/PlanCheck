@@ -278,3 +278,9 @@ mit ausgeblendeter neuer Markierung.
 
 * Große, klar getrennte OCG-Abschnitte durch eine freie Zeichnung ergänzen und freie Inhalte abschalten. Bisher waren sämtliche Zeichenbefehle Gegenstand der Filterung. Gegenprobe mit einem gemeinsam genutzten Form-XObject, Pfadgrenzen, Clip, Rotation und geteiltem Inhaltsstrom in tests/test_preview_filter.py. Verschachtelte Markierungen, Inlinebilder und durchgehende Text- oder Pfadobjekte müssen den vollständigen Filter verwenden.
 * Bei vergrößerter Ansicht eine Ebene wechseln und sofort erneut bedienen. Die scharfe neue Revision darf nie durch eine ältere Sitzung überschrieben werden. Neu wird eine fertig geladene unmarkierte Seite nur für ausstehende Kacheln übernommen. Sitzungswechsel, Dokumentwechsel und Abbruch im Prüflauf beobachten. Bei ausbleibender Kachel folgt die übliche Freigabe über den Inaktivitätstimer.
+
+## P.4.6.2 · Objektaktivität und optionale Inhalte
+
+Ein gefülltes Rechteck in einer OCG mit OFF-Vorgabe laden, Objekt deaktivieren und aktivieren. Für einen echten Sichtbarkeitswechsel müsste die Füllung erscheinen. PDFium 159.0.8149 lässt das Rechteck unsichtbar. Bei ON-Vorgabe erscheint es wieder. Reproduzierbar mit tools/performance/p462/activity.py. Eine Änderung der Objektaktivität ist kein vollständiger OCG-Wechsel.
+
+Gegenprobe mit einer vor dem Abschalten erzeugten Display List. Die Liste zeichnet weiterhin den alten Zustand. Der erneute Seitenaufruf nach dem Umschalten ändert das Bild, die Rückkehr zum Ausgangszustand liefert den vorherigen Hash. Im isolierten OCG-Versuch auf allen geprüften Dokumenten mit aktiven Gruppen reproduziert. Listen an die Sichtbarkeitsrevision binden.
