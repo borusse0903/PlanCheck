@@ -306,7 +306,11 @@ class _LayerPruner:
                     data = pikepdf.unparse_content_stream(stream)
                 else:
                     data, resources = result
-                page.Contents = self.pdf.make_stream(data)
+                if preview:
+                    from .preview_strokes import preview_stream
+                    page.Contents = preview_stream(self.pdf, data)
+                else:
+                    page.Contents = self.pdf.make_stream(data)
             page.Resources = resources
             if "/Annots" in page.obj:
                 page.Annots = pikepdf.Array(

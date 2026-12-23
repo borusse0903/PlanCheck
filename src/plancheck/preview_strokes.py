@@ -1,6 +1,7 @@
 """Verify plain stroke offsets with PDFium, using qpdf for complex syntax."""
 from io import BytesIO
 import re
+import zlib
 from uuid import uuid4
 
 import pikepdf
@@ -50,11 +51,12 @@ def _verified_offsets(pdf, index, frame, data):
 
 
 def _tagged(data, positions, prefix):
+    marker = b"/" + prefix.encode()
     tagged = BytesIO()
     last = 0
     for pos in positions:
         tagged.write(data[last:pos])
-        tagged.write(b"/" + prefix.encode() + str(pos).encode() + b" BMC " + data[pos:pos+1] + b" EMC ")
+        tagged.write(marker + str(pos).encode() + b" BMC " + data[pos:pos+1] + b" EMC ")
         last = pos + 1
     tagged.write(data[last:])
     return tagged.getvalue()
@@ -195,7 +197,14 @@ def _detach_stream(pdf, page, original):
         for pos in offsets:
             data[pos] = ord("n")
         commands = pikepdf.unparse_content_stream(frame_stream(frame, "original"))
-        page.Contents = pdf.make_stream(b"q\n" + data + b"\nQ\n" + commands)
+        page.Contents = preview_stream(pdf, b"q\n" + data + b"\nQ\n" + commands)
         return True
     except (ValueError, pikepdf.PdfError, pdfium.PdfiumError):
         return False
+
+
+def preview_stream(pdf, data):
+    """Compress large private streams once, before qpdf serializes the base."""
+    if len(data) < 256 * 1024:
+        return pdf.make_stream(data)
+    return pdf.make_stream(zlib.compress(data, level=1), Filter=pikepdf.Name.FlateDecode)
