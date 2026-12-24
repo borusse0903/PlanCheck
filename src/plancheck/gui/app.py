@@ -903,7 +903,7 @@ class Window(QMainWindow):
         # Keep each checkpoint interruptible without scheduling a Qt job
         # per chunk. Bound the batch so another page also gets a turn.
         from time import monotonic
-        deadline = monotonic() + 0.4
+        deadline = monotonic() + 0.12
         while True:
             result = self._selection_work(operation, *key)
             if (result not in ("more", "normalizing") or interrupt.is_set()
@@ -1204,6 +1204,7 @@ class Window(QMainWindow):
             self._refresh_layer_preview(index)
 
     def _refresh_layer_preview(self, index, *, on_ready=None):
+        superseding = index in self.pending_layers
         self.initial_layer_previews[index] = False
         self.layer_preview_revision[index] += 1
         revision = self.layer_preview_revision[index]
@@ -1272,7 +1273,7 @@ class Window(QMainWindow):
                     return path, image, True, 0
             else:
                 # Coalesce rapid checkbox input before any PDF rewriting starts.
-                if abort.wait(.055):
+                if abort.wait(.055 if superseding else .012):
                     raise InterruptedError()
                 fallbacks = self.documents.worker.call(
                     "preview", source, str(destination), list(visibility.items()),
@@ -1288,7 +1289,7 @@ class Window(QMainWindow):
                 try:
                     image = render_overview(path, page_index, info.sizes[page_index],
                                             grayscale=grayscale, session=pending_page)
-                    if canvas._overview_covers(image, geometry[0]) or abort.is_set():
+                    if abort.is_set():
                         pending_page.close()
                 except Exception:
                     pending_page.close()
@@ -1324,12 +1325,19 @@ class Window(QMainWindow):
                 self.retired.add(cached[0])
             self.layer_cache[cache_key] = (path, page_index, image, file_stamp(path))
             self.layer_cache.move_to_end(cache_key)
-            while len(self.layer_cache) > 4:
+            while len(self.layer_cache) > 4 or (
+                    len(self.layer_cache) > 1 and
+                    sum(entry[2].sizeInBytes() for entry in self.layer_cache.values()) > 12 * 1024**2):
                 self.retired.add(self.layer_cache.popitem(last=False)[1][0])
             canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale, overview=(page_index, image))
             if pending_page is not None and pending_page.document is not None:
-                canvas.session = pending_page
-                canvas.page_idle.start()
+                if canvas._overview_covers(image, geometry[0]):
+                    # Publish the completed bitmap before releasing the
+                    # native page. It owns no pixels in the detached image.
+                    self.jobs.start(pending_page.close, lambda *_: None, priority=-1)
+                else:
+                    canvas.session = pending_page
+                    canvas.page_idle.start()
             if on_ready is not None:
                 on_ready()
 
