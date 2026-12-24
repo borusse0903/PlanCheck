@@ -1289,7 +1289,7 @@ class Window(QMainWindow):
                 try:
                     image = render_overview(path, page_index, info.sizes[page_index],
                                             grayscale=grayscale, session=pending_page)
-                    if abort.is_set():
+                    if canvas._overview_covers(image, geometry[0]) or abort.is_set():
                         pending_page.close()
                 except Exception:
                     pending_page.close()
@@ -1331,13 +1331,8 @@ class Window(QMainWindow):
                 self.retired.add(self.layer_cache.popitem(last=False)[1][0])
             canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale, overview=(page_index, image))
             if pending_page is not None and pending_page.document is not None:
-                if canvas._overview_covers(image, geometry[0]):
-                    # Publish the completed bitmap before releasing the
-                    # native page. It owns no pixels in the detached image.
-                    self.jobs.start(pending_page.close, lambda *_: None, priority=-1)
-                else:
-                    canvas.session = pending_page
-                    canvas.page_idle.start()
+                canvas.session = pending_page
+                canvas.page_idle.start()
             if on_ready is not None:
                 on_ready()
 
