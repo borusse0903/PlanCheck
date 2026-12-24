@@ -2764,3 +2764,15 @@ def test_start_menu_reopens_neutral_after_settings(app, window):
     QTest.keyClick(menu, Qt.Key.Key_Down)
     assert menu.activeAction() == menu.actions()[0]
     QTest.keyClick(menu, Qt.Key.Key_Escape)
+
+
+def test_layer_icons_share_only_drawing_data(app):
+    from plancheck.gui import theme
+    from PySide6.QtGui import QIcon, QPixmap
+    first = theme.icon("eye", theme.INK, 22)
+    second = theme.icon("eye", theme.INK, 22)
+    assert first is not second and first.cacheKey() == second.cacheKey()
+    first.addPixmap(QPixmap(8, 8), QIcon.Mode.Disabled)
+    assert second.cacheKey() == theme.icon("eye", theme.INK, 22).cacheKey()
+    assert first.cacheKey() != second.cacheKey()
+    assert theme.icon("eye", theme.DISABLED_CONTROL, 22).cacheKey() != second.cacheKey()

@@ -458,8 +458,12 @@ def probe_frame(page, unit, layers):
     buckets = defaultdict(list)
     boxes = []
     matrix, x, y = raw.FS_MATRIX(), c_float(), c_float()
+    from .preview_native import line_reader
+    read = line_reader(raw)
     for address, handle in frame_candidates(page, bounds, unit, layers, geometry_only=True):
-        lines = _straight_probe(handle, raw, matrix, x, y)
+        lines = read(handle) if read else None
+        if lines is None:
+            lines = _straight_probe(handle, raw, matrix, x, y)
         if not lines:
             continue
         # Save only endpoint extrema. No borrowed handles survive this iteration.

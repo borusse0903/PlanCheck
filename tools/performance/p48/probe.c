@@ -201,3 +201,35 @@ API int pc_pair(const unsigned char *p,int n,void *page,int count,int path,
     }
     return (depth||oc||bt||argc||begin>=0)?-23:matched;
 }
+
+typedef struct {float a,b,c,d,e,f;} matrix_t;
+typedef int (*matrix_fn)(void *, matrix_t *);
+/* One transition per path, retaining Python's exact transform and side rules. */
+API int pc_lines(void *obj,count_fn count,get_fn segment,type_fn type,point_fn point,
+                 type_fn close_path,matrix_fn matrix,int move,int line,int curve,
+                 double *out,int capacity) {
+    int n=count(obj),used=0,active=0;
+    matrix_t m;
+    if(n<0||n>capacity/2||!matrix(obj,&m))return -1;
+    double x=0,y=0,sx=0,sy=0;
+    for(int i=0;i<n;++i) {
+        void *seg=segment(obj,i);
+        if(!seg)return -1;
+        int kind=type(seg);
+        if(kind==curve)return 0;
+        float u,v;
+        if(!point(seg,&u,&v))return -1;
+        double a=m.a*(double)u+m.c*(double)v+m.e;
+        double b=m.b*(double)u+m.d*(double)v+m.f;
+        if(kind==move){sx=x=a;sy=y=b;active=1;}
+        else if(kind==line && active) {
+            out[used++]=x;out[used++]=y;out[used++]=a;out[used++]=b;
+            x=a;y=b;
+            if(close_path(seg)){
+                out[used++]=x;out[used++]=y;out[used++]=sx;out[used++]=sy;
+                x=sx;y=sy;
+            }
+        } else return -1;
+    }
+    return used/4;
+}

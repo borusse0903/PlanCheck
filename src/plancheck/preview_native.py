@@ -51,3 +51,25 @@ def mask(data):
     if lib.pc_mask((c.c_ubyte * len(data)).from_buffer(masked), len(data)):
         return masked
     return None
+
+
+def line_reader(raw):
+    lib = library()
+    if not lib or not hasattr(lib, "pc_lines"):
+        return None
+    lib.pc_lines.argtypes = [*([c.c_void_p] * 7), *([c.c_int] * 3),
+                             c.POINTER(c.c_double), c.c_int]
+    buf = (c.c_double * 4096)()
+    args = (raw.FPDFPath_CountSegments, raw.FPDFPath_GetPathSegment,
+            raw.FPDFPathSegment_GetType, raw.FPDFPathSegment_GetPoint,
+            raw.FPDFPathSegment_GetClose, raw.FPDFPageObj_GetMatrix,
+            raw.FPDF_SEGMENT_MOVETO, raw.FPDF_SEGMENT_LINETO, raw.FPDF_SEGMENT_BEZIERTO,
+            buf, len(buf) // 4)
+
+    def read(handle):
+        n = lib.pc_lines(handle, *args)
+        if not 0 <= n <= len(buf) // 4:
+            return None
+        return [((buf[i], buf[i+1]), (buf[i+2], buf[i+3])) for i in range(0, 4*n, 4)]
+
+    return read

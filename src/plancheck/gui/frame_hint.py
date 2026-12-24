@@ -57,6 +57,16 @@ def _matches(item, path):
 
 
 def resolve(pdf, page, data):
+    props = pdf.Root.get("/OCProperties")
+    if props is not None:
+        defaults = props.get("/D", {})
+        if defaults.get("/AS") or defaults.get("/RBGroups") or defaults.get("/OFF"):
+            return None
+        if str(defaults.get("/BaseState", "/ON")) != "/ON":
+            return None
+        objects = pdf.pages[0].resources.get("/Properties", {})
+        if any(node.get("/Type") != pikepdf.Name.OCG for node in objects.values()):
+            return None
     pairs = _pair(page, data)
     if pairs is None:
         return None

@@ -1,5 +1,6 @@
 """Zentrale Gestaltung für beide Ansichten von PlanCheck 0.4."""
 
+from functools import lru_cache
 from math import cos, pi, sin
 from pathlib import Path
 
@@ -156,6 +157,19 @@ def pdf_file_pixmap():
 
 
 def icon(name, color=INK, size=23):
+    # QIcon detaches on modification. Share immutable drawing data, not
+    # mutable icon instances, between controls in a layer list.
+    if isinstance(color, str):
+        return QIcon(_cached_icon(name, color, size))
+    return _paint_icon(name, color, size)
+
+
+@lru_cache(maxsize=64)
+def _cached_icon(name, color, size):
+    return _paint_icon(name, color, size)
+
+
+def _paint_icon(name, color, size):
     pixmap = QPixmap(size * 2, size * 2)
     pixmap.setDevicePixelRatio(2)
     pixmap.fill(Qt.GlobalColor.transparent)
