@@ -89,7 +89,11 @@ def wait(
         if now - t > 400:
             raise TimeoutError(label)
         time.sleep(0.005)
-    memory = int(Path("/proc/self/statm").read_text().split()[1]) * 4
+    if sys.platform == "win32":
+        import psutil
+        memory = psutil.Process().memory_info().rss // 1024
+    else:
+        memory = int(Path("/proc/self/statm").read_text().split()[1]) * 4
     print(
         json.dumps(
             dict(
