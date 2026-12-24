@@ -89,3 +89,35 @@ def fills(data):
     if 0 < n <= limit:
         return [records[i:i+5] for i in range(0, 5*n, 5)]
     return None
+
+
+def layer_runs(page, first, n, raw):
+    lib = library()
+    if not hasattr(lib, "pc_roots") or not 0 < n <= 8192:
+        return None
+    starts = (c.c_int*n)()
+    names = (c.c_ushort*128*n)()
+    lib.pc_roots.argtypes = [c.c_void_p, c.c_int, c.c_int, *([c.c_void_p]*7)]
+    count = lib.pc_roots(page, first, n, raw.FPDFPage_GetObject, raw.FPDFPageObj_CountMarks,
+                         raw.FPDFPageObj_GetMark, raw.FPDFPageObjMark_GetName,
+                         raw.FPDFPageObjMark_GetParamStringValue, starts, names)
+    if 0 < count <= n:
+        return [(starts[i], starts[i+1] if i+1<count else n,
+                 bytes(names[i]).decode("utf-16-le", errors="replace").rstrip("\0") or None)
+                for i in range(count)]
+    return None
+
+
+def root_boxes(page, n, raw):
+    lib = library()
+    if not hasattr(lib, "pc_boxes") or not 2048 <= n <= 1_000_000:
+        return None
+    import numpy as np
+    boxes = np.empty((n, 4), dtype=np.int32)
+    lib.pc_boxes.argtypes = [c.c_void_p, c.c_int, *([c.c_void_p]*3)]
+    if lib.pc_boxes(page, n, raw.FPDFPage_GetObject, raw.FPDFPageObj_GetBounds, boxes.ctypes.data):
+        x, y, u, v = boxes.T
+        if (x > u).any() or (y > v).any():
+            return None
+        return boxes, (u-x+1).astype(np.int64)*(v-y+1) > 32
+    return None

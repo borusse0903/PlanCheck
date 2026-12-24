@@ -144,8 +144,12 @@ def _nearby(page, form, point, tolerance, grid, parent=Affine()):
         grid.clear()
         if scale is not None:
             grid["mm_per_unit"] = scale
+        from ..preview_native import root_boxes
+        boxes = root_boxes(page, count, raw) if form is None else None
+        if boxes is not None:
+            grid["boxes"] = boxes
         bounds = [c_float() for _ in range(4)]
-        for index in range(count):
+        for index in range(count if boxes is None else 0):
             obj = get(owner, index)
             if not obj:
                 raise pdfium.PdfiumError("Seitenobjekt fehlt")
@@ -167,6 +171,18 @@ def _nearby(page, form, point, tolerance, grid, parent=Affine()):
     if cells is None:
         indices = reversed(range(count))
     else:
+        if "boxes" in grid:
+            import numpy as np
+            corners = list(cells)
+            if not corners:
+                return
+            (left, bottom), (right, top) = corners[0], corners[-1]
+            boxes, wide = grid["boxes"]
+            x0, y0, x1, y1 = boxes.T
+            mask = wide | ((x0 <= right) & (x1 >= left) & (y0 <= top) & (y1 >= bottom))
+            for index in np.flatnonzero(mask)[::-1].tolist():
+                yield index, pdfium.PdfObject(get(owner, index), page=page, pdf=page.pdf)
+            return
         nearby = set(grid.get(None, ()))
         for cell in cells:
             nearby.update(grid.get(cell, ()))

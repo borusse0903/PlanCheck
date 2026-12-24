@@ -248,6 +248,26 @@ class RootLayers:
         self.ids = {}
         self.notes = set()
 
+    def batch(self, page, count, layers):
+        first = len(self.codes)
+        n = min(count-first, 8192)
+        if n <= 0:
+            return
+        if layers is None:
+            runs = [(0, n, None)]
+        else:
+            from .preview_native import layer_runs
+            runs = layer_runs(page, first, n, raw)
+        for start, stop, name in runs or ():
+            visible = True if name is None else layers.get(name)
+            if visible is None:
+                self.notes.add(UNRESOLVED_LAYER_VISIBILITY)
+            result = (False, None) if visible is False else (True, name)
+            if result not in self.ids:
+                self.ids[result] = len(self.names)
+                self.names.append(result)
+            self.codes.extend(array("i", [self.ids[result]]) * (stop-start))
+
     def lookup(self, index, obj, layers, details):
         if index < len(self.codes):
             details.update(self.notes)
@@ -267,6 +287,8 @@ def _root_objects(page, textpage, layers, details, index_cache, partition, train
     if count < 0:
         raise pdfium.PdfiumError("Fehlende Objektzahl")
     for address in range(count):
+        if address == len(index_cache.codes) and address % 8192 == 0:
+            index_cache.batch(page, count, layers)
         obj = raw.FPDFPage_GetObject(page, address)
         if not obj:
             raise pdfium.PdfiumError("Fehlendes Objekt")

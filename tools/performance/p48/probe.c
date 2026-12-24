@@ -131,7 +131,7 @@ API int pc_pair(const unsigned char *p,int n,void *page,int count,int path,
         if(*t=='/' || *t=='!') {
             if(begin>=0 || argc) return -1;
             for(int j=1;j<len;++j)
-                if(t[j]=='/' || (t[0]=='!' && t[j]!='!')) return -1;
+                if(t[j]=='/' || (t[0]=='/' && t[j]=='!') || (t[0]=='!' && t[j]!='!')) return -1;
             continue;
         }
         if((*t>='0'&&*t<='9')||*t=='-'||*t=='+'||*t=='.') {
@@ -249,7 +249,7 @@ API int pc_fills(const unsigned char *p,int n,int *out,int capacity) {
         if(*t=='/' || *t=='!'){
             if(path>=0) return -1;
             for(int j=1;j<len;++j)
-                if(t[j]=='/' || (t[0]=='!' && t[j]!='!'))return -1;
+                if(t[j]=='/' || (t[0]=='/' && t[j]=='!') || (t[0]=='!' && t[j]!='!'))return -1;
             if(*t=='/'){name=start;end=pos;}
             if(++argc>8)return -1;
             continue;
@@ -299,4 +299,52 @@ API int pc_fills(const unsigned char *p,int n,int *out,int capacity) {
 #undef IS
     }
     return (depth||bt||argc||path>=0||selected==1)?-1:used;
+}
+
+typedef void *(*mark_fn)(void *,unsigned long);
+typedef int (*markname_fn)(void *,unsigned short *,unsigned long,unsigned long *);
+typedef int (*param_fn)(void *,const char *,unsigned short *,unsigned long,unsigned long *);
+
+/* Runs of one unambiguous OC name. Unsupported metadata takes the existing
+   Python lookup. Offsets and copied UTF-16 only, never borrowed handles. */
+API int pc_roots(void *page,int from,int n,get_fn get,count_fn count,mark_fn mark,
+                 markname_fn name,param_fn param,int *starts,unsigned short *names) {
+    int used=0;
+    for(int i=0;i<n;++i){
+        void *obj=get(page,from+i);
+        if(!obj)return -1;
+        int m=count(obj);
+        if(m<0)return -1;
+        unsigned short layer[128]={0};
+        int found=0;
+        for(int j=0;j<m;++j){
+            void *tag=mark(obj,(unsigned long)j);
+            unsigned short key[64]={0};
+            unsigned long size=0;
+            if(!tag||!name(tag,key,sizeof(key),&size)||size>sizeof(key)||size%2)return -1;
+            if(key[0]!='O'||key[1]!='C'||key[2])continue;
+            for(unsigned k=3;k<size/2;++k)if(key[k])return -1;
+            if(found++||!param(tag,"Name",layer,sizeof(layer),&size)||
+               size>sizeof(layer)||size%2||!layer[0])return -1;
+        }
+        if(!used||memcmp(layer,names+128*(used-1),sizeof(layer))){
+            starts[used]=i;
+            memcpy(names+128*used,layer,sizeof(layer));++used;
+        }
+    }
+    return used;
+}
+
+/* Same floor cells and exceptional overflow list as picking._cells. */
+API int pc_boxes(void *page,int n,get_fn get,bounds_fn bounds,int *out) {
+    for(int i=0;i<n;++i){
+        void *obj=get(page,i);
+        float b[4];
+        if(!obj||!bounds(obj,b,b+1,b+2,b+3))return 0;
+        for(int j=0;j<4;++j){
+            if(!isfinite(b[j])||fabs(b[j])>1.e9)return 0;
+            out[4*i+j]=(int)floor((double)b[j]/32.);
+        }
+    }
+    return 1;
 }
