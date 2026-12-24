@@ -118,6 +118,10 @@ _PAIR = re.compile(_SPACE + rb"(?:[mlchvy]|re)" + _SPACE + rb"++([Ss])(?=" + _SP
 
 
 def _simple_offsets(data):
+    from .preview_native import offsets
+    native = offsets(data)
+    if native is not None:
+        return native
     start = 0
     positions = []
     while True:

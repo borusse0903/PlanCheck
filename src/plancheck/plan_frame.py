@@ -345,6 +345,13 @@ def frame_candidates(page, bounds, unit, layers, root_index=None, *, geometry_on
     count = raw.FPDFPage_CountObjects(page)
     if count < 0:
         raise ValueError("Unbekannte Objektzahl")
+    if geometry_only:
+        from .preview_native import candidates
+        indices = candidates(page, raw, count, (x0, y0, x1, y1))
+        if indices is not None:
+            for address in indices:
+                yield address, raw.FPDFPage_GetObject(page, address)
+            return
     for address in range(count):
         handle = raw.FPDFPage_GetObject(page, address)
         if not handle:

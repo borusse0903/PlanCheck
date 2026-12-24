@@ -36,3 +36,21 @@ def test_generation_bound_inspection(tmp_path):
         assert not i or previous != current
         previous = current
     assert len(bases.metadata) <= 2
+
+
+def test_native_matches_reference(monkeypatch):
+    from random import Random
+    from plancheck import preview_native as native
+    from plancheck.preview_strokes import _simple_offsets
+    from plancheck.preview_filter import _spans
+    if not native.library():
+        pytest.skip("Optional native scanner absent")
+    rng = Random(48)
+    blocks = [b" m S ", b" re s ", b" l\nS ", b" ( l S ) ", b"\\", b"% m S \n",
+              b" (\\) s) ", b" (", b" BI ", b" S", b" ", b"\0", b"\f", b"\t"]
+    for _ in range(2000):
+        data = bytearray(b"/OC /L BDC " + b"".join(rng.choices(blocks, k=12)) + b" EMC ")
+        result = _simple_offsets(data), _spans(data)
+        with monkeypatch.context() as m:
+            m.setattr(native, "library", lambda: None)
+            assert result == (_simple_offsets(data), _spans(data))

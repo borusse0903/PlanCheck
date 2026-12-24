@@ -19,16 +19,19 @@ _TEXT = re.compile(rb"[BE]T(?=\s|$)")
 def _spans(data):
     if b"BDC" not in data or b"\x00" in data or b"\v" in data:
         return
-    masked = bytearray(data)
-    cursor = 0
-    while hit := _SPECIAL.search(data, cursor):
-        token = hit.group()
-        pattern = {b"(": _STRING, b"%": _COMMENT}.get(token)
-        literal = pattern and pattern.match(data, hit.start())
-        if not literal:
-            return
-        cursor = literal.end()
-        masked[hit.start():cursor] = (b"!" if token==b"(" else b" ") * (cursor - hit.start())
+    from .preview_native import mask
+    masked = mask(data)
+    if masked is None:
+        masked = bytearray(data)
+        cursor = 0
+        while hit := _SPECIAL.search(data, cursor):
+            token = hit.group()
+            pattern = {b"(": _STRING, b"%": _COMMENT}.get(token)
+            literal = pattern and pattern.match(data, hit.start())
+            if not literal:
+                return
+            cursor = literal.end()
+            masked[hit.start():cursor] = (b"!" if token==b"(" else b" ") * (cursor - hit.start())
     tail = masked.rfind(b"/PlanCheckSheetBorder BMC")
     if tail >= 0:
         if (masked.count(b"BMC") != 1 or b"BDC" in masked[tail:]
