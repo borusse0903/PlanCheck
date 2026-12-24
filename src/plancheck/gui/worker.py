@@ -11,8 +11,7 @@ from .frame_base import FrameBases, generation
 
 def execute(bases, operation, path, args, session=None):
     if operation == "inspect":
-        from .backend import inspect_plan
-        return inspect_plan(path)
+        return bases.inspect(path)
     if operation == "prepare_frames":
         bases.prepare(path)
         return None

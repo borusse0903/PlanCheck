@@ -40,6 +40,20 @@ class FrameBases:
         self.entries = OrderedDict()
         self.fallbacks = 0
         self.pruned = {}
+        self.metadata = OrderedDict()
+
+    def inspect(self, source):
+        from .backend import inspect_plan
+        key = generation(source)
+        if key not in self.metadata:
+            info = inspect_plan(source)
+            if generation(source) != key:
+                raise ValueError("file changed")
+            self.metadata[key] = info
+            if len(self.metadata) > 2:
+                self.metadata.popitem(last=False)
+        self.metadata.move_to_end(key)
+        return self.metadata[key]
 
     def prepare(self, source, expected=None):
         """Populate the same generation-checked LRU used by foreground writes."""

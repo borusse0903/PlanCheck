@@ -3,6 +3,9 @@
 from contextlib import nullcontext
 from dataclasses import dataclass
 
+import re
+import zlib
+
 import pikepdf
 
 from .plan_frame import FRAME_MARK, detach_frames
@@ -79,7 +82,47 @@ def _marked_instructions(owner, resources, *, operators=""):
         raise ValueError("Nicht abgeschlossene PDF-Ebenenmarkierung.")
 
 
+# Only a positive witness is decisive. Never interpret a partial token,
+# a string, a comment, marked content, an image or a nested stream.
+_PLAIN = re.compile(rb"(?:[-+.0-9]+|/[a-zA-Z0-9]+|[a-zA-Z]+\*?)(?=[ \t\r\n\f])")
+_SAFE = set("q Q cm i w J j M gs g G rg RG k K W W* n".split()) | _PATH
+
+
+def _free_paint_prefix(pdf):
+    if not len(pdf.pages):
+        return False
+    stream = pdf.pages[0].obj.get("/Contents")
+    if isinstance(stream, pikepdf.Array) and len(stream):
+        stream = stream[0]
+    if not isinstance(stream, pikepdf.Stream) or "/F" in stream:
+        return False
+    try:
+        # Avoid inflating a complete CAD sheet just to read the first path.
+        if stream.get("/Filter") != pikepdf.Name.FlateDecode or "/DecodeParms" in stream:
+            return False
+        data = zlib.decompressobj().decompress(stream.read_raw_bytes(), 8192)
+    except (pikepdf.PdfError, zlib.error):
+        return False
+    pos = 0
+    while pos < len(data):
+        if data[pos] in b" \t\r\n\f":
+            pos += 1
+            continue
+        token = _PLAIN.match(data, pos)
+        if not token:
+            return False
+        pos = token.end()
+        name = token.group().decode("ascii")
+        if name in _PAINT:
+            return True
+        if name not in _SAFE and name[0] not in "/-+.0123456789":
+            return False
+    return False
+
+
 def _has_unassigned_content(pdf):
+    if _free_paint_prefix(pdf):
+        return True
     # Keep marked-content nesting, inline images and every paint kind.
     operators = " ".join(sorted(_PAINT | _TEXT | {"BDC", "BMC", "EMC", "Do", "sh", "BI", "ID", "EI"}))
     visited = set()
