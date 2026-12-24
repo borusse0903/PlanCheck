@@ -296,3 +296,7 @@ Zwei indirekte Gruppen und eine gemeinsame Fläche unter AllOn. Nur bei zwei akt
 Ein einzelnes S in einem Kommentar, Namen oder Text darf keinen Strich beweisen. Bei geteilter Syntax und unsicherem Präfix entscheidet der vollständige Parser. Gegenproben in tests/test_document_prefix.py einschließlich Generationswechsel und deterministischem Vergleich der optionalen nativen Scanner.
 
 Der private Versuch entfernt eindeutig ausgeschaltete direkte Gruppenannotationen aus der temporären Anzeigekopie vor dem PDFium-Rückfall. Die beiden Gegenproben bestehen damit. Keine Verallgemeinerung auf komplexe Mitgliedschaften oder auf den unveränderten Export.
+
+## P.4.9 · Falsche Zuordnung von Rahmenstrichen
+
+Objektindex und Position eines PDF-Malbefehls sind nicht austauschbar. Bei unklarer Zuordnung die markierte Interpretation verwenden. Mit tests/test_frame_hint.py, Inhaltsvergleich und einem separaten Bildvergleich nach Einzel- und Sammelschaltung absichern. Siehe [P.4.9](P49.md).
