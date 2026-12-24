@@ -2803,3 +2803,21 @@ def test_incremental_layer_rows_reuse_and_reset(app, window):
     app.processEvents()
     assert not window._row_timer.isActive()
     assert not window.layer_eyes
+
+
+def test_idle_canvas_rearms_lost_request_without_duplicate(window, monkeypatch):
+    canvas = window.previews[0].canvas
+    monkeypatch.setattr(canvas, "isVisible", lambda: True)
+    monkeypatch.setattr(canvas, "is_sharp", lambda: False)
+    monkeypatch.setattr(canvas, "_rect", lambda: None)
+    monkeypatch.setattr(canvas, "_tile_view", lambda rect: (1, 2))
+    monkeypatch.setattr(canvas, "sizes", (object(),))
+    canvas.timer.stop()
+    canvas.rendering = True
+    canvas._recover_idle_view()
+    assert not canvas.timer.isActive()
+    canvas.rendering = False
+    canvas._recover_idle_view()
+    assert canvas.timer.isActive()
+    canvas.timer.stop()
+    canvas.recheck.stop()

@@ -51,6 +51,8 @@ class Canvas(QWidget):
         self.selection_revision = 0
         self.painted_state = None
         self.rendering = False
+        self.recheck = QTimer(self, interval=750, singleShot=True)
+        self.recheck.timeout.connect(self._recover_idle_view)
         self.timer = QTimer(self, interval=40, singleShot=True)
         self.timer.timeout.connect(self._render)
         self.prefetch_timer = QTimer(self, interval=250, singleShot=True)
@@ -98,7 +100,23 @@ class Canvas(QWidget):
         self.setToolTip("\n".join(notes))
         self.invalidate(immediate=True)
 
+    def _recover_idle_view(self):
+        # A resize or revision change can consume the pending single shot.
+        # Never duplicate a live native job or retry a reported render error.
+        if not self.sizes or not self.isVisible() or self.jobs.closed:
+            return
+        if self.rendering or self.timer.isActive():
+            self.recheck.start()
+            return
+        if not self.is_sharp() and self._tile_view(self._rect()) is not None:
+            self.timer.start(0)
+        self.update()
+
     def invalidate(self, *, immediate=False):
+        if self.sizes:
+            self.recheck.start()
+        else:
+            self.recheck.stop()
         self.prefetch_timer.stop()
         self.cancel_prefetch.set()
         # Coalesce a burst without indefinitely postponing visible tiles.
@@ -299,7 +317,11 @@ class Canvas(QWidget):
             while len(boxes) > 1:
                 width = max(box[2] for box in boxes) - min(box[0] for box in boxes)
                 height = max(box[3] for box in boxes) - min(box[1] for box in boxes)
-                if width * height <= PREVIEW_PIXEL_BUDGET:
+                # Do not rasterise a large empty gap between speculative
+                # neighbours on opposite sides of a high-zoom viewport.
+                useful = sum((x1-x0)*(y1-y0) for x0,y0,x1,y1 in boxes)
+                if width * height <= (min(PREVIEW_PIXEL_BUDGET, 2*useful)
+                                      if prefetch else PREVIEW_PIXEL_BUDGET):
                     break
                 key_list.pop()
                 boxes.pop()
@@ -314,11 +336,11 @@ class Canvas(QWidget):
             def render():
                 return () if cancel.is_set() else background()
 
-        elif priority <= 0:
+        elif priority <= 0 or (needs_overview and self.selected is None):
             cancel = Event()
             if priority < 0:
                 self.cancel_prefetch = cancel
-            else:
+            elif priority == 0:
                 self.cancel_level = cancel
             session = self.session
             background = render
@@ -345,6 +367,7 @@ class Canvas(QWidget):
                     self.tile_cache.put(key, image, protected)
                 self.update()
             elif error is not None and state == current:
+                self.recheck.stop()
                 self.failed.emit(str(error))
                 return
             if not self.timer.isActive() and (priority >= 0 or state != current or not self.is_sharp()):
