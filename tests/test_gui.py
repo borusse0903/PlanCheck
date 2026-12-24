@@ -2603,7 +2603,7 @@ def test_zoom_wheel_accumulates_partial_steps(window):
 
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("unit", [1, 2])
-def test_selection_white_contour_and_crossing(app, tmp_path, native, unit):
+def test_selection_without_white_contour_at_crossing(app, tmp_path, native, unit):
     import pikepdf
     from plancheck.gui.backend import render_tiles
     from plancheck.gui.picking import LineSelection, ObjectGroupSelection
@@ -2623,17 +2623,17 @@ def test_selection_white_contour_and_crossing(app, tmp_path, native, unit):
     image = render_region(path, 0, size, (0, 0, 100, 100), 8, **opts)
     assert all(image.pixelColor(x, 400).name() == "#00ff00" for x in range(370, 430))
     assert image.pixelColor(240, 403).name() == "#00ff00"
-    assert image.pixelColor(240, 404).name() == "#ffffff"
+    assert image.pixelColor(240, 404).name() == "#000000"
     assert image.pixelColor(240, 404 + 4 // unit).red() < 40
     assert image.pixelColor(240, 245).name() == "#000000"
     tile, = render_tiles(path, 0, size, [(200, 404, 300, 450)], 8, **opts)
-    assert tile.pixelColor(40, 0).name() == "#ffffff"
+    assert tile.pixelColor(40, 0).name() == "#000000"
 
 
 @pytest.mark.parametrize("mode", ["original", "black", "gray", "grayscale"])
-def test_layer_contour_visible_ink_only(app, tmp_path, mode):
+def test_layer_highlight_without_contour(app, tmp_path, mode):
     import pikepdf
-    from plancheck.gui.backend import LayerMark, inspect_plan, render_tiles
+    from plancheck.gui.backend import inspect_plan, render_tiles
     from plancheck.gui.frame_base import FrameBases
 
     source = tmp_path / "layers.pdf"
@@ -2651,17 +2651,17 @@ def test_layer_contour_visible_ink_only(app, tmp_path, mode):
     for visible in (True, False):
         dest = tmp_path / f"preview-{visible}.pdf"
         FrameBases().write(source, dest, {key: visible}, {key}, mode, False)
-        mark = LayerMark(dest.with_suffix(".white.pdf"))
-        image = render_region(dest, 0, info.sizes[0], (0, 0, 100, 100), 8, selected=mark)
+        assert not dest.with_suffix(".white.pdf").exists()
+        image = render_region(dest, 0, info.sizes[0], (0, 0, 100, 100), 8)
         base = image.pixelColor(240, 420)
         assert image.pixelColor(240, 245) == base
         if visible:
             assert all(image.pixelColor(x, 400).name() == "#e60000" for x in range(370, 430))
             assert image.pixelColor(240, 403).name() == "#e60000"
-            assert image.pixelColor(240, 404).name() == "#ffffff"
+            assert image.pixelColor(240, 404) == base
             assert image.pixelColor(240, 409) == base
-            tile, = render_tiles(dest, 0, info.sizes[0], [(200, 404, 300, 450)], 8, selected=mark)
-            assert tile.pixelColor(40, 0).name() == "#ffffff"
+            tile, = render_tiles(dest, 0, info.sizes[0], [(200, 404, 300, 450)], 8)
+            assert tile.pixelColor(40, 0) == base
         else:
             assert image.pixelColor(240, 400) == image.pixelColor(240, 404) == base
 

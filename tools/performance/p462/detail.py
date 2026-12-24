@@ -18,7 +18,7 @@ if len(sys.argv) > 3:
     sys.exit(0)
 
 import pikepdf
-from plancheck.gui.backend import render_overview, render_region, page_sizes, LayerMark
+from plancheck.gui.backend import render_overview, render_region, page_sizes
 from plancheck.gui.frame_base import FrameBases
 from plancheck.pdf_layers import read_layers
 
@@ -47,11 +47,10 @@ for n in map(int, sys.argv[2:]):
             flags = {keys[-1]: False} if len(keys) > 1 else {}
             cache.write(src, out, flags, marks, mode, True)
             size = page_sizes(out)[0]
-            mark = LayerMark(out.with_suffix(".white.pdf"))
             fit = min(960 / size.width, 600 / size.height)
             for zoom in (.3, 1, 5, 25):
                 scale = fit * zoom
                 dx, dy = min(size.width, 480 / scale), min(size.height, 320 / scale)
                 region = ((size.width - dx) / 2, (size.height - dy) / 2, dx, dy)
-                image = render_region(out, 0, size, region, scale, selected=mark)
+                image = render_region(out, 0, size, region, scale)
                 print(json.dumps([n, mode, zoom, digest(image)]), flush=True)

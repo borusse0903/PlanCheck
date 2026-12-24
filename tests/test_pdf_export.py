@@ -225,7 +225,7 @@ def test_only_changed_line_ends_are_marked(tmp_path, old_line, new_line, old_mar
     assert all(neighborhood(image, x, 70, RED) for x in new_marks)
 
 
-def test_changed_line_halo_preserves_adjacent_unchanged_ink(tmp_path):
+def test_changed_line_preserves_adjacent_unchanged_ink(tmp_path):
     before = make_pdf(tmp_path / "before.pdf", b".6 w 50 20 m 50 120 l S 51 20 m 51 120 l S")
     after = make_pdf(tmp_path / "after.pdf", b"1 w 50 20 m 50 120 l S .6 w 51 20 m 51 120 l S")
     dest = tmp_path / "out.pdf"
@@ -632,8 +632,7 @@ def test_clipping_and_curve_commands_are_retained(tmp_path):
         assert "W" in {str(item.operator) for item in pikepdf.parse_content_stream(page)}
         overlay, = page.Resources.XObject.values()
         curves = [item for item in pikepdf.parse_content_stream(overlay) if str(item.operator) == "c"]
-        assert len(curves) == 4  # Two white underlays, then both coloured curves.
-        assert [tuple(c.operands) for c in curves[:2]] == [tuple(c.operands) for c in curves[2:]]
+        assert len(curves) == 2
 
 
 def test_removed_text_and_existing_image_stay_pdf_objects(tmp_path):
@@ -1255,7 +1254,7 @@ def test_experimental_comparison_marks_only_gap_between_collinear_wall_pieces(tm
 
 
 @pytest.mark.parametrize("mode", ["original", "black", "gray", "grayscale"])
-def test_white_borders_under_both_change_layers(tmp_path, mode):
+def test_both_change_layers_without_white_borders(tmp_path, mode):
     from plancheck.pdf_layers import read_layers, write_layer_preview
 
     background = b"0.1 0.2 0.3 rg 5 5 190 150 re f 1 w "
@@ -1273,8 +1272,8 @@ def test_white_borders_under_both_change_layers(tmp_path, mode):
     image = render(dest, scale)
     base = pixel(image, 30, 30)
     assert base != WHITE
-    assert pixel(image, 30, 75.7) == WHITE
-    assert pixel(image, 70.7, 30) == WHITE
+    assert pixel(image, 30, 75.7) == base
+    assert pixel(image, 70.7, 30) == base
     assert pixel(image, 30, 76.3) == pixel(image, 71.3, 30) == base
     assert pixel(image, 70, 30) == GOLD
     assert pixel(image, 30, 75) == RED
@@ -1302,4 +1301,4 @@ def test_export_preserves_original_vector_widths(tmp_path, mode, width):
         widths = [float(op.operands[0]) for op in pikepdf.parse_content_stream(overlay)
                   if str(op.operator) == "w"]
     mm = width * 25.4 / 72
-    assert widths == pytest.approx([mm + .36, mm + .36, mm, mm])
+    assert widths == pytest.approx([mm, mm])

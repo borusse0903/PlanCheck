@@ -242,27 +242,23 @@ Zahlenfolgen Zeit. Beim Vorziehen der Buchstabensuche dürfen Endungen
 längerer Tokens keine Treffer erzeugen. test_stroke_boundaries_ignore_operator_suffixes
 prüft solche Endungen neben freien Operatoren. Beleggrad T.
 
-### Weiße Kontur im Änderungs-PDF
+### Farbmarkierungen ohne weiße Kontur
 
-Bei einzeln hinterlegten Strichen übermalt die zweite weiße Kontur den
-ersten Farbstrich an Kreuzungen und Ecken. Alle weißen Striche müssen
-vor den farbigen Markierungen erscheinen und mit ihrer jeweiligen
-Änderungsebene verschwinden. Beleggrad T durch
-test_white_borders_under_both_change_layers in allen vier Planfarben.
-
-Dicht benachbarte unveränderte schwarze Linien können durch überlagerte
-Kantenglättung heller erscheinen. Die Aussparung umfasst dort die volle
-Breite der benachbarten Linie außerhalb des Quellstrichs. Gegenproben
-sind echte Kreuzungen und überstehende Enden. Beleggrad T durch
-test_changed_line_halo_preserves_adjacent_unchanged_ink und
-test_line_marker_keeps_real_crossing_but_clips_overhanging_end.
+Die frühere weiße Unterzeichnung von 0,18 mm pro Seite entfällt auf Wunsch
+auch bei ganzen Ebenen und in allen vier Planfarben. Direkt neben dem
+Farbstrich muss die ursprüngliche Umgebung sichtbar bleiben. Kreuzungen
+und Ecken bleiben farbig. Die Vorschau benötigt keine zweite Masken-PDF.
+Gegenproben in test_both_change_layers_without_white_borders,
+test_selection_without_white_contour_at_crossing,
+test_layer_highlight_without_contour und
+test_changed_line_preserves_adjacent_unchanged_ink.
 
 ### Strichstärken im Änderungs-PDF
 
 Die frühere Mindestbreite von 0,30 mm und der zusätzliche Rand von
 0,65 mm für entfernte Striche verfälschten die Darstellung. Soll ist die
 jeweilige Strichbreite aus Plan A oder B einschließlich der PDF-Haarlinie
-mit Breite null. Die weiße Kontur bleibt ein eigener Zeichenbefehl.
+mit Breite null.
 Bei identischer Lage kann die neue Linie die alte vollständig verdecken.
 Beleggrad T durch test_export_preserves_original_vector_widths für alle
 vier Planfarben sowie test_coincident_strokes_keep_each_original_width

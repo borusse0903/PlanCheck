@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .backend import LayerMark, LayerSelection, TileSession, build_result, page_sizes, render_overview, save_result
+from .backend import LayerSelection, TileSession, build_result, page_sizes, render_overview, save_result
 from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..extract import UNRESOLVED_LAYER_VISIBILITY
 from .frame_base import generation
@@ -839,7 +839,6 @@ class Window(QMainWindow):
         live = {preview.canvas.path for preview in self.previews}
         for path in self.retired - live:
             try:
-                path.with_suffix(".white.pdf").unlink(missing_ok=True)
                 path.unlink(missing_ok=True)
             except OSError:
                 continue
@@ -1208,15 +1207,10 @@ class Window(QMainWindow):
             except OSError:
                 return None
 
-        def layer_mark(path):
-            return LayerMark(path.with_suffix(".white.pdf")) if highlighted else None
-
         def build_preview():
             if stamp is not None and generation(source) != stamp:
                 raise RuntimeError("Die Quelldatei wurde geändert. Bitte neu öffnen.")
             reuse = cached is not None and cached[3] is not None and cached[3] == file_stamp(cached[0])
-            if reuse and highlighted:
-                reuse = layer_mark(cached[0]).white_preview.is_file()
             fallbacks = 0
             if reuse:
                 path, previous_page, image, _ = cached
@@ -1233,8 +1227,7 @@ class Window(QMainWindow):
             if abort.is_set():
                 raise InterruptedError()
             if pending_page is None:
-                image = render_overview(path, page_index, info.sizes[page_index], grayscale=grayscale,
-                                        selected=layer_mark(path))
+                image = render_overview(path, page_index, info.sizes[page_index], grayscale=grayscale)
             else:
                 pending_page.cancel = abort
                 try:
@@ -1278,8 +1271,7 @@ class Window(QMainWindow):
             self.layer_cache.move_to_end(cache_key)
             while len(self.layer_cache) > 4:
                 self.retired.add(self.layer_cache.popitem(last=False)[1][0])
-            canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale, overview=(page_index, image),
-                                layer_mark=layer_mark(path))
+            canvas.set_document(path, info.sizes, preserve=True, grayscale=grayscale, overview=(page_index, image))
             if pending_page is not None and pending_page.document is not None:
                 canvas.session = pending_page
                 canvas.page_idle.start()

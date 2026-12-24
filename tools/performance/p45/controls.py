@@ -26,15 +26,14 @@ line = SimpleNamespace(
     stroke_paints=[],
 )
 for j in range(6):
-    for halo in [j % 2, 1 - j % 2]:
-        image.fill(0xFFFFFFFF)
-        t = clock()
-        cpu = time.process_time()
-        _draw_selected_lines(image, pos, line, (230, 0, 0), halo)
-        print(
-            json.dumps(["halo", j, halo, clock() - t, time.process_time() - cpu]),
-            flush=True,
-        )
+    image.fill(0xFFFFFFFF)
+    t = clock()
+    cpu = time.process_time()
+    _draw_selected_lines(image, pos, line, (230, 0, 0))
+    print(
+        json.dumps(["line", j, 0, clock() - t, time.process_time() - cpu]),
+        flush=True,
+    )
 files = sorted(Path(sys.argv[1]).glob("*.pdf"))
 for i in map(int, sys.argv[2:]):
     for j in range(5):

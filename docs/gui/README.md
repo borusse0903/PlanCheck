@@ -122,10 +122,9 @@ Zusammengesetzte Ebenenregeln (OCMD) und Textblöcke, die eine ausgewählte
 Ebenengrenze überschreiten, können einen gefilterten Export verhindern.
 
 
-In allen vier Planfarbvarianten erhalten neue und entfernte Änderungsumrisse
-eine weiße Kontur von 0,18 mm je Seite. PlanCheck zeichnet zuerst die weißen
-Konturen und anschließend die farbigen Markierungen. So bleiben Kreuzungen
-und Ecken verbunden. Die Kontur gehört zur jeweiligen Änderungsebene.
+In allen vier Planfarbvarianten erscheinen neue und entfernte Linien in der
+jeweiligen Änderungsfarbe mit ihrer Originalstrichstärke. Vorschau und
+Ergebnis-PDF enthalten keine zusätzlich gezeichnete weiße Kontur.
 
 Die beiden Farbkästchen in der Ergebnisansicht steuern die Vorschau.
 `Ergebnis (PDF)` speichert die vollständige Vektor-PDF mit allen beim
@@ -166,4 +165,4 @@ Blatt ein und Strg+, öffnet die Einstellungen.
 
 Bei Originalfarben ohne Hervorhebung lässt sich ein Blatt bereits bewegen und vergrößern, während PlanCheck die Ebenenzuordnung prüft. Sobald die Prüfung abgeschlossen ist, erscheinen die Bedienelemente für die Ebenen. Die erste Änderung kann bei komplexen Zeichnungen länger dauern, weil die Vorschau den Planrahmen auch beim Ausblenden schützen muss. Ein Dokumentwechsel verwirft veraltete Vorschauaufträge.
 
-Einzeln oder als Gruppe ausgewählte Elemente erhalten in beiden Planvorschauen eine weiße Kontur von 0,18 mm je Seite unter der Markierungsfarbe. Die Kontur skaliert mit dem Zoom. Auch ganze markierte Layer erhalten diese Kontur unter der roten Hervorhebung. Sie erscheint ausschließlich in der Vorschau.
+Einzelne Elemente, Gruppen und ganze Ebenen werden in beiden Planvorschauen farbig ohne weißen Rand hervorgehoben.

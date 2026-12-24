@@ -28,7 +28,6 @@ DEFAULT_OLD_COLOR = "#FFC000"
 _HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
 _OLD = {"removed", "moved", "geometry_changed", "properties_changed"}
 _NEW = {"added", "moved", "geometry_changed", "properties_changed"}
-_HALO_MM = 0.18
 _PLAN_MODES = ("original", "black", "gray", "grayscale")
 
 
@@ -107,16 +106,16 @@ def _stroke_width(item):
     return width if width is not None and item.kind in {"line", "curve"} else 0.30
 
 
-def _draw_mark_outline(item, color, *, halo=False):
+def _draw_mark_outline(item, color):
     spans = item.properties.get("stroke_spans_mm")
     if spans:
         commands = []
         for start, end, style in spans:
             points = (item.geometry.interpolate(start), item.geometry.interpolate(end))
             section = replace(item, geometry=LineString(points), properties=dict(style))
-            commands.extend(_draw_mark_outline(section, color, halo=halo))
+            commands.extend(_draw_mark_outline(section, color))
         return commands
-    width = _stroke_width(item) + (2 * _HALO_MM if halo else 0)
+    width = _stroke_width(item)
     path = _vector(item)
     commands = ["q", _command("RG", *color), _command("w", width)]
     if item.kind in {"line", "curve"}:
@@ -257,19 +256,14 @@ def _protect_adjacent_ink(item, tree, retained):
     cap = {0: "flat", 1: "round", 2: "square"}.get(item.properties.get("line_cap"), "flat")
     stroke = item.geometry.buffer(width / 2, cap_style=cap)
     marker = item.geometry.buffer(radius, cap_style=cap)
-    halo = item.geometry.buffer(radius + _HALO_MM, cap_style=cap)
     window = box(*item.geometry.buffer(radius + 1).bounds)
     clipped = []
     for index in tree.query(window):
         other, half_width = retained[index]
-        # Extend protection to the halo for neighbouring lines. At actual
-        # crossings keep the original colour clip and allow the white border.
-        envelope = marker if item.geometry.intersects(other) else halo
-        if envelope.distance(other) >= half_width:
+        if marker.distance(other) >= half_width:
             continue
         ink = other.buffer(half_width, cap_style="flat")
-        # Avoid coincident antialiased clip and halo edges on adjacent ink.
-        overlap = marker.intersection(ink) if envelope is marker else ink
+        overlap = marker.intersection(ink)
         # True crossings and coincident ink still carry the change color.
         excess = overlap.difference(stroke)
         if not excess.is_empty:
@@ -331,16 +325,6 @@ def _append_overlay(pdf, page, page_model, index, marks, mark_regions, retained,
             clip.extend(_end_section_clip(item, sections))
         prepared.append((old, item, replay_old, clip))
 
-    # All white strokes go below both change colours, even across PDF layers.
-    # Share the source clips and adjacent-ink protection with the colour pass.
-    outlines = []
-    for old, item, _, clip in prepared:
-        protect = _protect_adjacent_ink(item, retained_index, retained)
-        prefix = ["q", *clip, *protect]
-        outlines.append((old, item, prefix))
-        white = _draw_mark_outline(item, (1, 1, 1), halo=True)
-        paint(old, [*prefix, *white, "Q"])
-
     for old, item, replay_old, clip in prepared:
         if not old or not replay_old:
             continue
@@ -365,7 +349,8 @@ def _append_overlay(pdf, page, page_model, index, marks, mark_regions, retained,
             color = old_color if old else new_color
             paint(old, ["q", *clip, _command("rg", *color), "/PCTint gs", *_vector(item),
                         "f*" if item.fill_rule == "evenodd" else "f", "Q"])
-    for old, item, prefix in outlines:
+    for old, item, _, clip in prepared:
+        prefix = ["q", *clip, *_protect_adjacent_ink(item, retained_index, retained)]
         color = old_color if old else new_color
         paint(old, [*prefix, *_draw_mark_outline(item, color), "Q"])
     if not content:

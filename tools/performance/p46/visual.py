@@ -3,7 +3,7 @@
 from pathlib import Path
 import tempfile, sys, json, hashlib
 import pikepdf
-from plancheck.gui.backend import render_overview, render_region, page_sizes, LayerMark
+from plancheck.gui.backend import render_overview, render_region, page_sizes
 from plancheck.gui.frame_base import FrameBases
 from plancheck.pdf_layers import read_layers
 
@@ -32,15 +32,14 @@ for n in map(int, sys.argv[2:]):
             flags = {keys[-1]: False} if len(keys) > 1 else {}
             cache.write(src, out, flags, marks, mode, True)
             size = page_sizes(out)[0]
-            mark = LayerMark(out.with_suffix(".white.pdf"))
-            image = render_overview(out, 0, size, selected=mark)
+            image = render_overview(out, 0, size)
             region = (
                 0.4 * size.width,
                 0.4 * size.height,
                 0.2 * size.width,
                 0.2 * size.height,
             )
-            detail = render_region(out, 0, size, region, 1, selected=mark)
+            detail = render_region(out, 0, size, region, 1)
             print(
                 json.dumps([n, mode, digest(image), digest(detail), cache.fallbacks]),
                 flush=True,

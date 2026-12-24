@@ -29,7 +29,6 @@ class Canvas(QWidget):
         super().__init__()
         self.jobs = jobs
         self.mark_color = DEFAULT_MARK_COLOR
-        self.layer_mark = None
         self.path = None
         self.grayscale = False
         self.selected = None
@@ -60,11 +59,10 @@ class Canvas(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName("Planvorschau")
 
-    def set_document(self, path, sizes=(), preserve=False, *, grayscale=False, overview=None, layer_mark=None):
+    def set_document(self, path, sizes=(), preserve=False, *, grayscale=False, overview=None):
         self.release_page()
         self.motion = QPointF()
         self.path = path
-        self.layer_mark = layer_mark
         self.selected = None
         self.setToolTip("")
         self.grayscale = grayscale
@@ -257,7 +255,7 @@ class Canvas(QWidget):
             return
         state = self._render_state()
         page = self.sizes[self.index]
-        options = dict(grayscale=self.grayscale, selected=self.selected or self.layer_mark)
+        options = dict(grayscale=self.grayscale, selected=self.selected)
         if self.selected is not None:
             options["mark_color"] = self.mark_color
         overview = (state,)
