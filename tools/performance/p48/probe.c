@@ -233,3 +233,70 @@ API int pc_lines(void *obj,count_fn count,get_fn segment,type_fn type,point_fn p
     }
     return used/4;
 }
+
+/* P4101. Read a restricted stream after pc_mask. Return only complete
+   pattern paint ranges, never a partial answer on unsupported syntax. */
+API int pc_fills(const unsigned char *p,int n,int *out,int capacity) {
+    int pos=0,depth=0,stack[64],safe=1,used=0,first=-1,argc=0;
+    int path=-1,name=-1,end=-1,selected=0,bt=0;
+    while(pos<n){
+        if(space(p[pos])) {++pos;continue;}
+        int start=pos;
+        while(pos<n && !space(p[pos])) ++pos;
+        const unsigned char *t=p+start;
+        int len=pos-start;
+#define IS(a) (len==(int)sizeof(a)-1 && !memcmp(t,a,sizeof(a)-1))
+        if(*t=='/' || *t=='!'){
+            if(path>=0) return -1;
+            for(int j=1;j<len;++j)
+                if(t[j]=='/' || (t[0]=='!' && t[j]!='!'))return -1;
+            if(*t=='/'){name=start;end=pos;}
+            if(++argc>8)return -1;
+            continue;
+        }
+        if((*t>='0'&&*t<='9')||*t=='-'||*t=='+'||*t=='.'){
+            double value;
+            if(!argc)first=start;
+            if(++argc>8||!number(t,len,&value))return -1;
+            continue;
+        }
+        if(IS("m")||IS("l")||IS("c")){
+            if(selected==2||first<0||name>=0||bt||argc!=(IS("c")?6:2))return -1;
+            if(path<0){if(!IS("m"))return -1;path=first;}
+        }else if(IS("f*")||IS("f")||IS("S")||IS("n")){
+            if(argc||bt)return -1;
+            if(selected){
+                if(path<0||!(IS("f*")||IS("f"))||used>=capacity)return -1;
+                out[5*used+2]=path;out[5*used+3]=pos;out[5*used+4]=safe;
+                ++used;selected=2;
+            }
+            path=-1;
+        }else if(IS("W*")||IS("W")){
+            if(path<0||selected)return -1;
+        }else{
+            if(path>=0)return -1;
+            if(IS("g")||IS("rg")||IS("cs")){
+                if(selected==1)return -1;
+                selected=0;
+            }else if(IS("Q")){
+                if(depth==0||selected==1)return -1;
+                safe=stack[--depth];selected=0;
+            }else if(IS("G")||IS("RG")){/* stroke colour only */}
+            else if(selected)return -1;
+            else if(IS("q")){if(depth>=64)return -1;stack[depth++]=safe;}
+            else if(IS("cm")||IS("J")||IS("j")||IS("gs"))safe=0;
+            else if(IS("scn")){
+                if(bt||argc!=1||name<0||used>=capacity)return -1;
+                out[5*used]=name;out[5*used+1]=end;
+                selected=1;
+            }else if(IS("BT")){if(++bt>1)return -1;}
+            else if(IS("ET")){if(--bt<0)return -1;}
+            else if(!(IS("w")||IS("RG")||IS("G")||IS("Tc")||IS("Tz")||
+                     IS("Tf")||IS("Tm")||IS("Tj")||IS("Td")||IS("Do")||
+                     IS("BDC")||IS("EMC")))return -1;
+        }
+        first=name=-1;argc=0;
+#undef IS
+    }
+    return (depth||bt||argc||path>=0||selected==1)?-1:used;
+}

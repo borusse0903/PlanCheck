@@ -73,3 +73,19 @@ def line_reader(raw):
         return [((buf[i], buf[i+1]), (buf[i+2], buf[i+3])) for i in range(0, 4*n, 4)]
 
     return read
+
+
+def fills(data):
+    lib = library()
+    if not hasattr(lib, "pc_fills") or not 0 < len(data) <= 64 * 1024**2:
+        return None
+    masked = mask(data)
+    if masked is None:
+        return None
+    limit = 16384
+    records = (c.c_int * (5 * limit))()
+    lib.pc_fills.argtypes = [c.c_void_p, c.c_int, c.c_void_p, c.c_int]
+    n = lib.pc_fills((c.c_ubyte * len(masked)).from_buffer(masked), len(data), records, limit)
+    if 0 < n <= limit:
+        return [records[i:i+5] for i in range(0, 5*n, 5)]
+    return None

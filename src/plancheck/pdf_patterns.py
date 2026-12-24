@@ -90,7 +90,7 @@ def _marked_stroke_pattern(pdf, pattern, highlight_rgb):
     return clone
 
 
-def tagged_tiling_patterns(pdf, *, highlights=frozenset(), highlight_rgb=(230, 0, 0)):
+def tagged_tiling_patterns(pdf, *, serial=False, highlights=frozenset(), highlight_rgb=(230, 0, 0)):
     """Return an in-memory PDF with paint provenance and its pattern signatures."""
     from .pdf_content import instruction
 
@@ -99,6 +99,22 @@ def tagged_tiling_patterns(pdf, *, highlights=frozenset(), highlight_rgb=(230, 0
     preview_digests = {}
     cells = {}
     visited = set()
+
+    def register(pattern, safe):
+        tag = f"PCPattern{len(signatures)}"
+        if pattern.objgen not in digests:
+            digests[pattern.objgen] = _pattern_digest(pattern)
+            preview_digests[pattern.objgen] = _preview_pattern_digest(pattern)
+        matrix = tuple(map(float, pattern.get("/Matrix", (1, 0, 0, 1, 0, 0))))
+        bounds = tuple(map(float, pattern.get("/BBox", ())))
+        xstep, ystep = float(pattern.get("/XStep", 0)), float(pattern.get("/YStep", 0))
+        signature = digests[pattern.objgen], bounds, matrix[:4], xstep, ystep
+        if safe and pattern.objgen not in cells:
+            cells[pattern.objgen] = _cell_strokes(pattern)
+        stroke_cell = cells.get(pattern.objgen) if safe else None
+        signatures[tag] = signature, ((bounds, matrix, xstep, ystep, stroke_cell)
+                                      if stroke_cell else None), matrix[4:], preview_digests[pattern.objgen]
+        return tag
 
     def rewrite(owner, resources, *, direct=False):
         patterns = resources.get("/Pattern", {})
@@ -136,19 +152,7 @@ def tagged_tiling_patterns(pdf, *, highlights=frozenset(), highlight_rgb=(230, 0
             if op in {"f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "n"}:
                 if path_start is not None and selected is not None and op not in {"S", "s", "n"}:
                     pattern = selected
-                    tag = f"PCPattern{len(signatures)}"
-                    if pattern.objgen not in digests:
-                        digests[pattern.objgen] = _pattern_digest(pattern)
-                        preview_digests[pattern.objgen] = _preview_pattern_digest(pattern)
-                    matrix = tuple(map(float, pattern.get("/Matrix", (1, 0, 0, 1, 0, 0))))
-                    bounds = tuple(map(float, pattern.get("/BBox", ())))
-                    xstep, ystep = float(pattern.get("/XStep", 0)), float(pattern.get("/YStep", 0))
-                    signature = digests[pattern.objgen], bounds, matrix[:4], xstep, ystep
-                    if safe and pattern.objgen not in cells:
-                        cells[pattern.objgen] = _cell_strokes(pattern)
-                    stroke_cell = cells.get(pattern.objgen) if safe else None
-                    signatures[tag] = signature, ((bounds, matrix, xstep, ystep, stroke_cell)
-                                                  if stroke_cell else None), matrix[4:], preview_digests[pattern.objgen]
+                    tag = register(pattern, safe)
                     output.insert(path_start, instruction("BMC", pikepdf.Name("/" + tag)))
                     uncolored = pattern.get("/PaintType") == 2
                     marked_pattern = (_marked_stroke_pattern(pdf, pattern, highlight_rgb)
@@ -198,6 +202,24 @@ def tagged_tiling_patterns(pdf, *, highlights=frozenset(), highlight_rgb=(230, 0
                     return True
         return False
 
+    if serial and not highlights and len(pdf.pages) == 1:
+        page = pdf.pages[0]
+        if page.resources.get("/Pattern") and isinstance(page.obj.get("/Contents"), pikepdf.Stream):
+            fast = _direct_fills(page)
+            if fast is not None:
+                source, records = fast
+                parts = []
+                cursor = 0
+                for start, end, pattern, safe in records:
+                    tag = register(pattern, safe)
+                    parts.extend((source[cursor:start], b"/" + tag.encode("ascii") + b" BMC\n",
+                                  source[start:end], b"\nEMC\n"))
+                    cursor = end
+                parts.append(source[cursor:])
+                page.Contents = pdf.make_stream(b"".join(parts))
+                buffer = BytesIO()
+                pdf.save(buffer)
+                return buffer.getvalue(), signatures
     for page in pdf.pages:
         if "/Contents" in page.obj and has_patterns(page.resources, set()):
             rewrite(page, page.resources, direct=True)
@@ -206,3 +228,30 @@ def tagged_tiling_patterns(pdf, *, highlights=frozenset(), highlight_rgb=(230, 0
     buffer = BytesIO()
     pdf.save(buffer)
     return buffer.getvalue(), signatures
+
+def _direct_fills(page):
+    """Only flat, unambiguous fills. No changes until all resources match."""
+    from .preview_native import fills, library
+    if not hasattr(library(), "pc_fills"):
+        return None
+    try:
+        for obj in page.resources.get("/XObject", {}).values():
+            if obj.get("/Subtype") == pikepdf.Name.Form:
+                content = obj.read_bytes()
+                if b"scn" in content or b"Do" in content or b"BI" in content:
+                    return None
+        data = page.Contents.read_bytes()
+        records = []
+        for a, b, start, end, safe in fills(data) or ():
+            name = data[a:b]
+            if not name[1:].isalnum() or not (b <= start < end <= len(data)):
+                return None
+            pattern = tiling_pattern(page.resources, [pikepdf.Name(name.decode("ascii"))])
+            if pattern is None:
+                return None
+            records.append((start, end, pattern, safe))
+        if records:
+            return data, records
+    except (ValueError, TypeError, pikepdf.PdfError):
+        return None
+    return None

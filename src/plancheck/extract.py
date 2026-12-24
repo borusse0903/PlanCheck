@@ -406,7 +406,7 @@ def _analysis_steps(
             key = path.resolve(), page_index, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
             if key not in _worker_index:
                 _worker_index.clear()
-                tagged, patterns = tagged_tiling_patterns(structure)
+                tagged, patterns = tagged_tiling_patterns(structure, serial=True)
                 if (not tagged or len(tagged) <= 64 * 1024**2) and len(patterns) <= 100000:
                     _worker_index[key] = tagged, patterns, RootLayers()
             if key in _worker_index:
