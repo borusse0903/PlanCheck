@@ -13,13 +13,13 @@ def execute(bases, operation, path, args, session=None):
     if operation == "inspect":
         return bases.inspect(path)
     if operation == "prepare_frames":
-        bases.prepare(path)
+        bases.prepare(path, hint=args[0] if args else None)
         return None
     if operation == "preview":
-        destination, state, marks, mode, protect = args
+        destination, state, marks, mode, protect, *extra = args
         before = bases.fallbacks
         bases.write(path, Path(destination), {tuple(k): v for k, v in state},
-                    frozenset(map(tuple, marks)), mode, protect)
+                    frozenset(map(tuple, marks)), mode, protect, *extra)
         return bases.fallbacks - before
     from .picking import pick_element, prepare_selection
     if operation in ("extract", "slice", "normalize", "claims"):

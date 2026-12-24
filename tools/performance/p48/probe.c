@@ -90,3 +90,114 @@ API int pc_mask(unsigned char *p,int n) {
     }
     return 1;
 }
+
+/* P49: pair root strokes with a restricted, whitespace-delimited stream.
+   No forms are descended into. Every source S consumes exactly one root
+   stroke. Cross-check endpoints against the untransformed PDFium path. */
+#include <math.h>
+#include <string.h>
+typedef int (*count_fn)(void *);
+typedef int (*point_fn)(void *,float *,float *);
+static int number(const unsigned char *p,int n,double *v) {
+    double x=0,div=1;
+    int sign=1,dot=0,digits=0;
+    if(n>48) return 0;
+    if(*p=='-'||*p=='+') {if(*p=='-')sign=-1; ++p; --n;}
+    for(int k=0;k<n;++k) {
+        if(p[k]=='.' && !dot) {dot=1;continue;}
+        if(p[k]<'0'||p[k]>'9') return 0;
+        x=x*10+(p[k]-'0'); ++digits;
+        if(dot) div*=10;
+    }
+    *v=sign*x/div;
+    return digits>0 && fabs(*v)<=1e8;
+}
+static int same(double a,float b) {
+    return isfinite(b) && fabs(a-b)<=0.00001+fabs(a)*0.0000005;
+}
+API int pc_revision(void) {return 49;}
+API int pc_pair(const unsigned char *p,int n,void *page,int count,int path,
+                get_fn get,type_fn type,mode_fn mode,count_fn segments,
+                get_fn segment,point_fn point,int *offsets,int *starts) {
+    int pos=0,idx=0,begin=-1,argc=0,depth=0,oc=0,bt=0,matched=0;
+    double args[8],x=0,y=0,u=0,v=0;
+    while(pos<n) {
+        if(space(p[pos])) {++pos;continue;}
+        int start=pos;
+        while(pos<n && !space(p[pos])) ++pos;
+        const unsigned char *t=p+start;
+        int len=pos-start;
+#define IS(a) (len==(int)sizeof(a)-1 && !memcmp(t,a,sizeof(a)-1))
+        if(*t=='/' || *t=='!') {
+            if(begin>=0 || argc) return -1;
+            for(int j=1;j<len;++j)
+                if(t[j]=='/' || (t[0]=='!' && t[j]!='!')) return -1;
+            continue;
+        }
+        if((*t>='0'&&*t<='9')||*t=='-'||*t=='+'||*t=='.') {
+            if(argc>=8 || !number(t,len,&args[argc])) return -2;
+            ++argc;continue;
+        }
+        if(IS("m")||IS("l")||IS("c")) {
+            if(bt || argc!=(IS("c")?6:2))return -3;
+            u=args[argc-2];v=args[argc-1];
+            if(begin<0) {
+                if(!IS("m"))return -4;
+                begin=start;
+                for(int k=0;k<2;++k) {
+                    while(begin>0 && space(p[begin-1])) --begin;
+                    while(begin>0 && !space(p[begin-1])) --begin;
+                }
+                x=u;y=v;
+            }
+        } else if(IS("S")) {
+            if(begin<0||argc||bt)return -5;
+            void *obj=NULL;
+            while(idx<count) {
+                obj=get(page,idx++);
+                if(!obj)return -6;
+                if(type(obj)==path) {
+                    int fill,stroke;
+                    if(!mode(obj,&fill,&stroke))return -7;
+                    if(stroke && !fill)break;
+                }
+                obj=NULL;
+            }
+            if(!obj)return -8;
+            int size=segments(obj);
+            if(size<2)return -9;
+            void *a=segment(obj,0), *b=segment(obj,size-1);
+            float ax,ay,bx,by;
+            if(!a||!b||!point(a,&ax,&ay)||!point(b,&bx,&by))return -10;
+            if(!same(x,ax)||!same(y,ay)||!same(u,bx)||!same(v,by))return -11;
+            offsets[idx-1]=start;starts[idx-1]=begin;begin=-1;++matched;
+        } else if(IS("n")||IS("f*")||IS("f")) {
+            if(argc || bt)return -12;
+            begin=-1;
+        } else if(IS("W*")||IS("W")) {
+            if(begin<0 || argc)return -13;
+        } else {
+            if(begin>=0)return -14;
+            if(IS("q")) ++depth;
+            else if(IS("Q")) {if(--depth<0)return -15;}
+            else if(IS("BDC")) {if(++oc>1)return -16;}
+            else if(IS("EMC")) {if(--oc<0)return -17;}
+            else if(IS("BT")) {if(++bt>1)return -18;}
+            else if(IS("ET")) {if(--bt<0)return -19;}
+            else if(!(IS("cm")||IS("w")||IS("RG")||IS("G")||IS("rg")||IS("g")||
+                     IS("gs")||IS("scn")||IS("cs")||IS("Tc")||IS("Tz")||IS("Tf")||
+                     IS("Tm")||IS("Tj")||IS("Td")||IS("Do")||IS("J")||IS("j")))return -20;
+        }
+        argc=0;
+#undef IS
+    }
+    while(idx<count) {
+        void *obj=get(page,idx++);
+        if(!obj)return -21;
+        if(type(obj)==path) {
+            int fill,stroke;
+            if(!mode(obj,&fill,&stroke)||(stroke&&!fill))return -22;
+        }
+    }
+    return (depth||oc||bt||argc||begin>=0)?-23:matched;
+}

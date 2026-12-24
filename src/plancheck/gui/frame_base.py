@@ -19,7 +19,8 @@ def generation(path):
     return path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
-def _build(path):
+def _build(path, hint=None):
+    from .frame_hint import apply_hint
     with pikepdf.open(path) as pdf:
         if _ORIGINS in pdf.Root:
             raise ValueError("reserved catalogue entry")
@@ -27,7 +28,8 @@ def _build(path):
         keys = tuple(g.objgen for g in groups)
         if (0, 0) in keys or len(set(keys)) != len(keys):
             raise ValueError("ambiguous OCG references")
-        detach_frames(pdf, path, preview=True)
+        if not apply_hint(pdf, hint):
+            detach_frames(pdf, path, preview=True)
         pdf.Root[_ORIGINS] = pikepdf.Array(groups)
         data = BytesIO()
         pdf.save(data)
@@ -55,14 +57,14 @@ class FrameBases:
         self.metadata.move_to_end(key)
         return self.metadata[key]
 
-    def prepare(self, source, expected=None):
+    def prepare(self, source, expected=None, hint=None):
         """Populate the same generation-checked LRU used by foreground writes."""
         path = Path(source)
         key = generation(path)
         if expected is not None and key != expected:
             raise RuntimeError("PDF wurde geändert. Bitte neu öffnen.")
         if key not in self.entries:
-            value = _build(source)
+            value = _build(source, hint) if hint else _build(source)
             if generation(source) != key:
                 raise ValueError("file changed")
             if len(value[0]) > self.budget:
@@ -91,14 +93,14 @@ class FrameBases:
             self.pruned[key] = result
         return result
 
-    def write(self, source, destination, visibility, highlighted, mode, protect):
+    def write(self, source, destination, visibility, highlighted, mode, protect, hint=None):
         if not protect:
             return write_layer_preview(source, destination, visibility, highlighted, mode,
                                        protect_frame=False)
         key = generation(source)
         requested = visibility
         try:
-            self.prepare(source, key)
+            self.prepare(source, key, hint)
             data, keys = self.entries[key]
             if visibility.get(UNASSIGNED_LAYER) is False:
                 data = self._without_unassigned(key, data)

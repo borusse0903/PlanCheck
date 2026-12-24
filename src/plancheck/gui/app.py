@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from .frame_hint import hint as frame_hint
 from .backend import LayerSelection, TileSession, build_result, page_sizes, render_overview, save_result
 from ..pdf_layer_highlight import HIGHLIGHT_RED
 from ..extract import UNRESOLVED_LAYER_VISIBILITY
@@ -882,8 +883,10 @@ class Window(QMainWindow):
                 return
         # The worker owns the cache. Failure is optional and foreground
         # preparation still performs all validations and fallback handling.
+        session = self.previews[index].canvas.session
         self.documents.submit(("frames", index),
-                              partial(self.documents.worker.call, "prepare_frames", stamp[0], expected=stamp),
+                              lambda: self.documents.worker.call("prepare_frames", stamp[0],
+                                                                  frame_hint(session, stamp), expected=stamp),
                               lambda *_: None, priority=-1)
 
     def _preload_idle_plans(self):
@@ -1195,6 +1198,7 @@ class Window(QMainWindow):
         # A detached session may be transferred once, never shared between
         # the pending preview and the currently displayed document.
         geometry = canvas._tile_view(canvas._rect())
+        source_session = canvas.session
         pending_page = TileSession() if not highlighted and geometry else None
         protect_frame = bool(visibility or highlighted) or any(not layer.visible for layer in info.layers)
 
@@ -1222,7 +1226,8 @@ class Window(QMainWindow):
                     raise InterruptedError()
                 fallbacks = self.documents.worker.call(
                     "preview", source, str(destination), list(visibility.items()),
-                    list(highlighted), mode, protect_frame, expected=stamp)
+                    list(highlighted), mode, protect_frame,
+                    frame_hint(source_session, stamp) if protect_frame else None, expected=stamp)
                 path = destination
             if abort.is_set():
                 raise InterruptedError()
