@@ -2776,3 +2776,30 @@ def test_layer_icons_share_only_drawing_data(app):
     assert second.cacheKey() == theme.icon("eye", theme.INK, 22).cacheKey()
     assert first.cacheKey() != second.cacheKey()
     assert theme.icon("eye", theme.DISABLED_CONTROL, 22).cacheKey() != second.cacheKey()
+
+
+def test_incremental_layer_rows_reuse_and_reset(app, window):
+    from plancheck.gui.backend import PlanInfo, PdfLayer
+
+    layers = tuple(PdfLayer((n, 0), f"L{n:02}", True) for n in range(1, 51))
+    window.plans[0] = PlanInfo((), layers)
+    window._update_layer_rows()
+    assert 0 < len(window.layer_eyes) <= 12
+    first = window.layer_eyes["L01"][1]
+    window.highlighted_layers.add("L01")
+    window.layer_removed[0][layers[-1].key] = True
+    window._update_layer_rows()
+    wait(app, lambda: len(window.layer_eyes) == 50)
+    assert window.layer_eyes["L01"][1] is first
+    assert first.parentWidget().property("layerHighlighted")
+    assert not window.layer_eyes["L50"][1].isEnabled()
+    window.highlighted_layers.clear()
+    window._update_layer_rows()
+    assert not first.parentWidget().property("layerHighlighted")
+    window.plans[0] = PlanInfo((), layers[:-1])
+    window._update_layer_rows()
+    window.plans[0] = None
+    window._update_layer_rows()
+    app.processEvents()
+    assert not window._row_timer.isActive()
+    assert not window.layer_eyes

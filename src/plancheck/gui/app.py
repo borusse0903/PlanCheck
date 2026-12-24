@@ -707,6 +707,45 @@ class Window(QMainWindow):
 
     def _update_layer_rows(self):
         self._update_layer_master_eye()
+        groups = {}
+        for index, plan in enumerate(self.plans):
+            if plan is not None:
+                for layer in plan.layers:
+                    groups.setdefault(layer.filter_key, []).append((index, layer))
+        if not hasattr(self, "_row_timer"):
+            self._row_timer = QTimer(self, singleShot=True)
+            self._row_timer.timeout.connect(self._append_layer_rows)
+        self._row_timer.stop()
+        # The existing connections capture the original member list. Reuse
+        # only while every member still belongs to the same document.
+        if groups and groups == getattr(self, "_row_groups", None):
+            for key, (members, eye, picked, selected) in self.layer_eyes.items():
+                current = key in self.highlighted_layers
+                active = self._picked_layer(key)
+                include, delete = self.layer_controls[key]
+                if current != selected:
+                    row = eye.parentWidget()
+                    label = row.layout().itemAt(1).widget()
+                    label.setStyleSheet(f"color:{HIGHLIGHT_RED}" if current else "")
+                    include.setProperty("accent", HIGHLIGHT_RED if current else None)
+                    include.update()
+                    row.setProperty("layerHighlighted", current)
+                    delete.setProperty("highlighted", current)
+                    for widget in (row, delete):
+                        widget.style().unpolish(widget)
+                        widget.style().polish(widget)
+                        widget.update()
+                self.layer_eyes[key] = members, eye, active, current
+                self._sync_layer_controls(key)
+                if active:
+                    QTimer.singleShot(0, partial(self._scroll_to_layer, eye.parentWidget().objectName(),
+                                                 self.element_selection))
+            self._refresh_eyes()
+            if self._row_keys:
+                self._row_timer.start(1)
+            return
+        self._row_groups = groups
+        self._row_keys = []
         self.layer_eyes = {}
         self.layer_controls = {}
         self.layers.clear()
@@ -714,11 +753,6 @@ class Window(QMainWindow):
             row = self.layers.add()
             row.addWidget(QLabel("PDF-Pläne auswählen"))
             return
-        groups = {}
-        for index, plan in enumerate(self.plans):
-            if plan is not None:
-                for layer in plan.layers:
-                    groups.setdefault(layer.filter_key, []).append((index, layer))
         if not groups:
             row = self.layers.add()
             row.addWidget(QLabel("Keine PDF-Ebenen vorhanden"), 1)
@@ -727,9 +761,22 @@ class Window(QMainWindow):
         collator = QCollator(QLocale(QLocale.Language.German))
         collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         keys = sorted(groups, key=lambda key: (key is None, collator.sortKey(key or "")))
+        self._row_keys = list(reversed(list(enumerate(keys))))
+        self._append_layer_rows()
+
+    def _picked_layer(self, key):
+        return (self.element_selection is not None and self.element_selection[3] == key
+                and not isinstance(self.previews[self.element_selection[0]].canvas.selected, FrameSelection))
+
+    def _append_layer_rows(self):
+        from time import monotonic
+        deadline = monotonic() + .008
         picked_row = None
-        for number, key in enumerate(keys):
-            members = groups[key]
+        for count in range(12):
+            if not self._row_keys or (count and monotonic() >= deadline):
+                break
+            number, key = self._row_keys.pop()
+            members = self._row_groups[key]
             name = members[0][1].name
             selected = key in self.highlighted_layers
             row = self.layers.add(height=54, action=lambda key=key: self._toggle_layer_highlight(key))
@@ -739,8 +786,7 @@ class Window(QMainWindow):
             values = [self.layer_visibility[index].get(layer.key, layer.visible) for index, layer in members]
             visible = all(values)
             icon = "eye" if visible else "eye-mixed" if any(values) else "eye-off"
-            picked = (self.element_selection is not None and self.element_selection[3] == key
-                      and not isinstance(self.previews[self.element_selection[0]].canvas.selected, FrameSelection))
+            picked = self._picked_layer(key)
             eye = theme.button(
                 "eye-mixed" if picked else icon, role="plain",
                 color=self.prefs.mark_color if picked else HIGHLIGHT_RED if selected else theme.INK,
@@ -797,6 +843,8 @@ class Window(QMainWindow):
             row.addWidget(delete)
             self.layer_controls[key] = (include, delete)
 
+        if self._row_keys:
+            self._row_timer.start(1)
         if picked_row is not None:
             QTimer.singleShot(0, partial(self._scroll_to_layer, picked_row, self.element_selection))
 
@@ -1122,6 +1170,8 @@ class Window(QMainWindow):
     def _refresh_eyes(self, keys=None):
         self._update_layer_master_eye()
         for key in self.layer_eyes if keys is None else keys:
+            if key not in self.layer_eyes:
+                continue
             group, eye, picked, selected = self.layer_eyes[key]
             if not eye.isEnabled():
                 continue
@@ -1311,24 +1361,28 @@ class Window(QMainWindow):
         # not. Preserve widgets, keyboard focus and the current scroll offset.
         keys = {layer.filter_key for _, layer in members}
         for key in keys:
-            group, eye, _, selected = self.layer_eyes[key]
-            include, delete = self.layer_controls[key]
-            locked = any(layer.key in self.layer_removed[i] for i, layer in group)
-            name = group[0][1].name
-            eye.setEnabled(not locked)
-            if locked:
-                eye.setIcon(theme.icon("eye-off", theme.DISABLED_CONTROL, 22))
-                eye.setAccessibleName(f"{name} durch Papierkorb ausgeblendet")
-            include.setEnabled(not locked)
-            include.setChecked(not locked and key not in self.layer_excluded)
-            delete.setChecked(locked)
-            color = HIGHLIGHT_RED if selected else theme.WHITE if locked else theme.INK
-            delete.setIcon(theme.icon("trash", color))
-            action = ("wieder in die Ergebnis-PDF aufnehmen" if locked else
-                      "ausblenden und aus der Ergebnis-PDF weglassen")
-            delete.setToolTip(f"{name} {action}")
-            delete.setAccessibleName(delete.toolTip())
+            if key in self.layer_eyes:
+                self._sync_layer_controls(key)
         self._refresh_eyes(keys)
+
+    def _sync_layer_controls(self, key):
+        group, eye, _, selected = self.layer_eyes[key]
+        include, delete = self.layer_controls[key]
+        locked = any(layer.key in self.layer_removed[i] for i, layer in group)
+        name = group[0][1].name
+        eye.setEnabled(not locked)
+        if locked:
+            eye.setIcon(theme.icon("eye-off", theme.DISABLED_CONTROL, 22))
+            eye.setAccessibleName(f"{name} durch Papierkorb ausgeblendet")
+        include.setEnabled(not locked)
+        include.setChecked(not locked and key not in self.layer_excluded)
+        delete.setChecked(locked)
+        color = HIGHLIGHT_RED if selected else theme.WHITE if locked else theme.INK
+        delete.setIcon(theme.icon("trash", color))
+        action = ("wieder in die Ergebnis-PDF aufnehmen" if locked else
+                  "ausblenden und aus der Ergebnis-PDF weglassen")
+        delete.setToolTip(f"{name} {action}")
+        delete.setAccessibleName(delete.toolTip())
 
     def configure(self):
         if self.comparing or self.saving:
