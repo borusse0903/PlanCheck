@@ -83,9 +83,10 @@ def _marked_instructions(owner, resources, *, operators=""):
 
 
 # Only a positive witness is decisive. Never interpret a partial token,
-# a string, a comment, marked content, an image or a nested stream.
+# string contents as operators, a comment, marked content, an image or a nested stream.
+_FIRST_TEXT = re.compile(rb"\((?:[^()\\]++|\\[\s\S])*+\)[ \t\r\n\f]++Tj(?=[ \t\r\n\f])")
 _PLAIN = re.compile(rb"(?:[-+.0-9]+|/[a-zA-Z0-9]+|[a-zA-Z]+\*?)(?=[ \t\r\n\f])")
-_SAFE = set("q Q cm i w J j M gs g G rg RG k K W W* n".split()) | _PATH
+_SAFE = set("q Q cm i w J j M gs g G rg RG k K W W* n Tc Tz Tf Tm BT Td".split()) | _PATH
 
 
 def _free_paint_prefix(pdf):
@@ -108,6 +109,8 @@ def _free_paint_prefix(pdf):
         if data[pos] in b" \t\r\n\f":
             pos += 1
             continue
+        if data[pos] == 40:
+            return bool(_FIRST_TEXT.match(data, pos))
         token = _PLAIN.match(data, pos)
         if not token:
             return False
