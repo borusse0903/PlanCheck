@@ -290,3 +290,13 @@ Gegenprobe mit einer vor dem Abschalten erzeugten Display List. Die Liste zeichn
 * Synthetisches gefülltes Rechteck unter OCMD mit zwei OCGs und AllOn. Beide deaktivieren. Soll leer, im getesteten MuPDF-Adapter weiter sichtbar. Gegenprobe mit AnyOn und beiden deaktiviert sowie PDFium und Poppler. Laborbefund, keine generelle Aussage über sämtliche Versionen.
 * Rechteck auf anfangs ausgeschalteter gleichnamiger zweiter Ebene. Ersten Zustand aus dem Dokument lesen, sonst unterbleibt das Einschalten. Regression mit CropBox-Versatz, vier Rotationen und zwei UserUnit-Werten. Nach Korrektur des Laboradapters alle erwarteten Kanten im synthetischen Testgitter getroffen.
 * Dünne Striche beim Einpassen auf verschiedenen Renderern vergleichen. Eine künstliche Mindestbreite kann die Sichtbarkeit verbessern und zugleich die Breite verfälschen. Keine dauerhafte Anwendung ohne Prüfung der metrischen Wirkung. Der isolierte Kontrastversuch ändert die produktive Darstellung nicht.
+
+## P.4.8 · OCMD und optionale Annotationen
+
+Zwei indirekte Gruppen und eine gemeinsame Fläche unter AllOn. Nur bei zwei aktiven Gruppen darf die Fläche erscheinen. Der native Code von MuPDF 1.26.11 kombiniert für AllOn einen bereits wahren Startwert mit ODER. VE wird dort übergangen. [Quellenstelle](https://github.com/ArtifexSoftware/mupdf/blob/1.26.11/source/pdf/pdf-layer.c#L704-L757). Bestätigt bei erneutem Öffnen mit eindeutigen Namen und per Schaltung. Der private Adapter verwendet für solche Mitgliedschaften PDFium. Eine direkte /OC-Zuordnung an einer Square-Annotation mit eigenem Erscheinungsbild blieb dort bei abgeschalteter Gruppe sichtbar. Poppler blendete sie aus. Deshalb keine pauschale Aussage über korrekte Annotationen. Testmatrix und private Integration bleiben im Wiederherstellungsarchiv.
+
+## P.4.8 · Freier Inhalt am Stromanfang
+
+Ein einzelnes S in einem Kommentar, Namen oder Text darf keinen Strich beweisen. Bei geteilter Syntax und unsicherem Präfix entscheidet der vollständige Parser. Gegenproben in tests/test_document_prefix.py einschließlich Generationswechsel und deterministischem Vergleich der optionalen nativen Scanner.
+
+Der private Versuch entfernt eindeutig ausgeschaltete direkte Gruppenannotationen aus der temporären Anzeigekopie vor dem PDFium-Rückfall. Die beiden Gegenproben bestehen damit. Keine Verallgemeinerung auf komplexe Mitgliedschaften oder auf den unveränderten Export.
