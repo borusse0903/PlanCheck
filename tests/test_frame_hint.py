@@ -98,3 +98,23 @@ def test_disabled_native_and_closed_session(tmp_path, monkeypatch):
     finally:
         session.close()
     assert hint(session, stamp) is None
+
+
+def test_hint_bytes_strict_flate_and_fallback(tmp_path):
+    import zlib
+    from plancheck.gui.frame_hint import _hint_bytes
+
+    with q.new() as pdf:
+        raw = FRAME * 100
+        stream = pdf.make_stream(b"")
+        for suffix in (b"", b"trailing"):
+            stream.write(zlib.compress(raw) + suffix, filter=q.Name.FlateDecode)
+            if suffix:
+                assert _hint_bytes(stream) is None
+            else:
+                assert _hint_bytes(stream) == stream.read_bytes() == raw
+                assert _hint_bytes(stream, len(raw)-1) is None
+        stream.write(zlib.compress(raw)[:-1], filter=q.Name.FlateDecode)
+        assert _hint_bytes(stream) is None
+        stream.write(raw)
+        assert _hint_bytes(stream) == raw

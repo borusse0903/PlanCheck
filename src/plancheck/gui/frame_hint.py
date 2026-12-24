@@ -7,6 +7,7 @@ import ctypes as c
 from hashlib import sha256
 from math import isclose, isfinite
 import logging
+import zlib
 
 import pikepdf
 from pypdfium2 import raw
@@ -91,6 +92,23 @@ def resolve(pdf, page, data):
     return sha256(data).hexdigest(), hits, commands.decode('ascii')
 
 
+def _hint_bytes(stream, limit=64 * 1024**2):
+    """Only accelerate plain Flate. The worker independently decodes via qpdf."""
+    if (stream.get("/Filter") != pikepdf.Name.FlateDecode
+            or "/DecodeParms" in stream or "/F" in stream
+            or not 0 < int(stream.get("/Length", 0)) <= limit):
+        data = stream.read_bytes()
+        return data if len(data) <= limit else None
+    decoder = zlib.decompressobj()
+    try:
+        data = decoder.decompress(stream.read_raw_bytes(), limit + 1)
+    except zlib.error:
+        return None
+    if len(data) > limit or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        return None
+    return data
+
+
 def hint(session, stamp):
     """Called only by a background job. Never reopen a discarded page."""
     if not library() or session.retired or session.key != (stamp, 0):
@@ -104,8 +122,8 @@ def hint(session, stamp):
         with pikepdf.open(stamp[0]) as pdf:
             if len(pdf.pages) != 1 or not isinstance(pdf.pages[0].obj.get('/Contents'), pikepdf.Stream):
                 return None
-            data = pdf.pages[0].Contents.read_bytes()
-            if len(data) > 64 * 1024**2:
+            data = _hint_bytes(pdf.pages[0].Contents)
+            if data is None:
                 return None
             with _pdfium_lock:
                 if session.retired or session.key != (stamp, 0):
