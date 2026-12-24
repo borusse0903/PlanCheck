@@ -300,3 +300,9 @@ Der private Versuch entfernt eindeutig ausgeschaltete direkte Gruppenannotatione
 ## P.4.9 · Falsche Zuordnung von Rahmenstrichen
 
 Objektindex und Position eines PDF-Malbefehls sind nicht austauschbar. Bei unklarer Zuordnung die markierte Interpretation verwenden. Mit tests/test_frame_hint.py, Inhaltsvergleich und einem separaten Bildvergleich nach Einzel- und Sammelschaltung absichern. Siehe [P.4.9](P49.md).
+
+## P.4.10 · Ereignispausen und ausbleibende Schärfe
+
+- Bestätigt durch Messung. Beim vollständigen Neuaufbau großer Ebenenlisten kann der GUI-Thread über 100 ms beschäftigt sein. Die Liste soll bedienbar bleiben und den letzten Zustand enthalten. Gegenprobe mit wechselnder Gruppenzahl, Auswahl, Papierkorb und Reset in test_incremental_layer_rows_reuse_and_reset. Beim Abbau bleiben Ausreißer.
+- Symptom auf dem Ausgangsstand reproduziert. Nach wiederholtem Öffnen unter Objektinspektion war das Bild unscharf, ohne offene Jobs und ohne ausstehende Ebenen. Die ursprüngliche Ursache ist ungeklärt. test_idle_canvas_rearms_lost_request_without_duplicate prüft die gezielte Wiederanforderung im Leerlauf und das Unterlassen eines Doppelauftrags.
+- Gegenprobe für den optionalen Decoder. Unvollständige Flate-Daten dürfen keine Adressinformation liefern. test_hint_bytes_strict_flate_and_fallback prüft vollständige, abgeschnittene und angehängte Inhalte, Größenlimit und unkomprimierte Daten. Der unabhängige Hash-Vergleich bleibt erforderlich.
