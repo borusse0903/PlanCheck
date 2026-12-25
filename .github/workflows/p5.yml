@@ -57,8 +57,10 @@ jobs:
             } | Select-Object -First 1
           } until ($gui -or (Get-Date) -gt $limit)
           if (-not $gui) { throw 'Application window missing' }
+          $handle = $gui.Handle
+          if (-not $handle) { throw "GUI handle missing" }
           if (-not $gui.CloseMainWindow() -or -not $gui.WaitForExit(30000)) { throw 'Close failed' }
-          if ($gui.ExitCode -ne 0) { throw 'GUI exit code' }
+          if ($gui.ExitCode -ne 0) { Write-Output "::error::GUI code $($gui.ExitCode)"; exit 1 }
           & openssl cms -encrypt -binary -aes256 -in $zip -out test.cms -outform DER tools/p5/recipient.pem
       - uses: actions/upload-artifact@v4
         with:
