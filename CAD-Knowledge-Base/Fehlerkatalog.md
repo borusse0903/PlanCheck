@@ -306,3 +306,7 @@ Objektindex und Position eines PDF-Malbefehls sind nicht austauschbar. Bei unkla
 - Bestätigt durch Messung. Beim vollständigen Neuaufbau großer Ebenenlisten kann der GUI-Thread über 100 ms beschäftigt sein. Die Liste soll bedienbar bleiben und den letzten Zustand enthalten. Gegenprobe mit wechselnder Gruppenzahl, Auswahl, Papierkorb und Reset in test_incremental_layer_rows_reuse_and_reset. Beim Abbau bleiben Ausreißer.
 - Symptom auf dem Ausgangsstand reproduziert. Nach wiederholtem Öffnen unter Objektinspektion war das Bild unscharf, ohne offene Jobs und ohne ausstehende Ebenen. Die ursprüngliche Ursache ist ungeklärt. test_idle_canvas_rearms_lost_request_without_duplicate prüft die gezielte Wiederanforderung im Leerlauf und das Unterlassen eines Doppelauftrags.
 - Gegenprobe für den optionalen Decoder. Unvollständige Flate-Daten dürfen keine Adressinformation liefern. test_hint_bytes_strict_flate_and_fallback prüft vollständige, abgeschnittene und angehängte Inhalte, Größenlimit und unkomprimierte Daten. Der unabhängige Hash-Vergleich bleibt erforderlich.
+
+## P.4.10.2 · Wiederöffnen und Messgrenze
+
+Beobachtet im Prüfstand. Nach erneutem Öffnen sollte jede sichtbare Seite eine scharfe Darstellung erreichen. Ein Ausfall bei Zyklus 182 trotz leerer Auftragsliste, Ursache offen. Gegenprobe mit 200 erfolgreichen Zyklen. Der separate Übergabefehler im ersten Kandidaten ist mit test_suspended_extraction_handoff_and_resume abgesichert. Siehe [Befund und Messkorrektur](P4102.md).
