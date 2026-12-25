@@ -1,7 +1,8 @@
 """Group a pattern line with its geometrically connected axis marker."""
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from math import dist
+from math import dist, isfinite
 from statistics import median
 
 from shapely import set_precision
@@ -16,7 +17,14 @@ def axis_groups(paths, texts, sheet):
     heads = defaultdict(list)
     bodies = defaultdict(list)
     dots = defaultdict(list)
-    labels = [(text, sheet.bounds(text.bounds)) for text in texts.values() if text.text.strip()]
+    labels = defaultdict(list)
+    for text in texts.values():
+        if text.text.strip():
+            bounds = sheet.bounds(text.bounds)
+            if isfinite(bounds[0]):
+                labels[text.object_path[:-1], text.layer_name].append((bounds[0], text.object_path, bounds))
+    for group in labels.values():
+        group.sort(key=lambda row: row[0])
     for ref, path in paths.items():
         a, b, c, d = sheet.bounds(path.bounds)
         size = max(c - a, d - b)
@@ -35,9 +43,7 @@ def axis_groups(paths, texts, sheet):
                     radii = [dist(p, center) for line in lines for p in line.coords]
                     radius = median(radii)
                     if len(polygons) == 1 and radius > 0 and max(radii)-min(radii) <= .15 * radius:
-                        inside = [text.object_path for text, (x0, y0, x1, y1) in labels
-                                  if text.layer_name == path.layer_name and text.object_path[:-1] == key[0]
-                                  and max(dist((x, y), center) for x in (x0, x1) for y in (y0, y1)) < .92 * radius]
+                        inside = _inside_labels(labels.get(key, ()), center, radius)
                         if len(inside) == 1:
                             heads[key].append((ref, center, radius, inside[0]))
             if size < 8 or (not path.style.dash_array and len(path.segments) < 6):
@@ -182,3 +188,12 @@ def _carrier(marks, center, axis):
             return None
         intervals.append(tuple(sorted(x*ux + y*uy for x, y in ends)))
     return sorted(intervals)
+
+
+def _inside_labels(group, center, radius):
+    """Broad x range only. Keep the original strict four-corner test."""
+    x = center[0]
+    lo = bisect_left(group, x - radius, key=lambda row: row[0])
+    hi = bisect_right(group, x + radius, key=lambda row: row[0])
+    return [ref for _, ref, (x0, y0, x1, y1) in group[lo:hi]
+            if max(dist((u, v), center) for u in (x0, x1) for v in (y0, y1)) < .92 * radius]
