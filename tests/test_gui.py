@@ -2821,3 +2821,25 @@ def test_idle_canvas_rearms_lost_request_without_duplicate(window, monkeypatch):
     assert canvas.timer.isActive()
     canvas.timer.stop()
     canvas.recheck.stop()
+
+
+def test_repeated_lost_requests_are_bounded(window, monkeypatch):
+    canvas = window.previews[0].canvas
+    monkeypatch.setattr(canvas, "isVisible", lambda: True)
+    monkeypatch.setattr(canvas, "is_sharp", lambda: False)
+    monkeypatch.setattr(canvas, "_rect", lambda: None)
+    monkeypatch.setattr(canvas, "_tile_view", lambda rect: (1, 2))
+    monkeypatch.setattr(canvas, "sizes", (object(),))
+    canvas.failed.disconnect()
+    errors = []
+    canvas.failed.connect(errors.append)
+    for _ in range(3):
+        canvas.timer.stop()
+        canvas._recover_idle_view()
+        assert canvas.timer.isActive() and canvas.recheck.isActive()
+    canvas.timer.stop()
+    canvas.recheck.stop()
+    canvas._recover_idle_view()
+    assert len(errors) == 1 and not canvas.timer.isActive()
+    canvas.invalidate()
+    assert canvas.retries == 0

@@ -1,5 +1,8 @@
 """Blattvorschau mit sichtbereichsbezogenem PDFium-Rendering."""
 
+from collections import deque
+import os
+from time import monotonic_ns
 from bisect import bisect_right
 from functools import partial
 from math import sqrt
@@ -51,6 +54,8 @@ class Canvas(QWidget):
         self.selection_revision = 0
         self.painted_state = None
         self.rendering = False
+        self.retries = 0
+        self.trace = deque(maxlen=256) if os.getenv("PLANCHECK_TRACE") == "1" else None
         self.recheck = QTimer(self, interval=750, singleShot=True)
         self.recheck.timeout.connect(self._recover_idle_view)
         self.timer = QTimer(self, interval=40, singleShot=True)
@@ -100,19 +105,37 @@ class Canvas(QWidget):
         self.setToolTip("\n".join(notes))
         self.invalidate(immediate=True)
 
+    def _record(self, event):
+        if self.trace is not None:
+            self.trace.append((monotonic_ns(), event, self.document_revision,
+                               self.page_revision, self.selection_revision, self.index,
+                               self.width(), self.height(), self.zoom, self.isVisible(),
+                               self.rendering, self.timer.isActive(), self.recheck.isActive(),
+                               self.retries))
+
     def _recover_idle_view(self):
-        # A resize or revision change can consume the pending single shot.
-        # Never duplicate a live native job or retry a reported render error.
+        self._record("check")
         if not self.sizes or not self.isVisible() or self.jobs.closed:
-            return
+            return  # showEvent and resizeEvent invalidate again
         if self.rendering or self.timer.isActive():
             self.recheck.start()
             return
-        if not self.is_sharp() and self._tile_view(self._rect()) is not None:
+        if self.is_sharp():
+            self.update()
+            return
+        if self.retries >= 3:
+            self._record("exhausted")
+            self.failed.emit("Vorschau unvollständig. Bitte Dokument erneut öffnen.")
+            return
+        self.retries += 1
+        self.recheck.start()
+        if self._tile_view(self._rect()) is not None:
             self.timer.start(0)
         self.update()
 
     def invalidate(self, *, immediate=False):
+        self.retries = 0
+        self._record("invalidate")
         if self.sizes:
             self.recheck.start()
         else:
@@ -195,6 +218,7 @@ class Canvas(QWidget):
                       self.height()/2 - self.center.y()*height, width, height)
 
     def paintEvent(self, event):
+        self._record("paint")
         p = QPainter(self)
         # The canvas is inset by the card's one-pixel border. Keep its
         # fill inside the same silhouette that casts the card's shadow.
@@ -329,6 +353,7 @@ class Canvas(QWidget):
 
         self.page_idle.stop()
         self.rendering = True
+        self._record("start")
         if priority < 0 and self.selected is not None:
             cancel = self.cancel_prefetch = Event()
             background = render
@@ -358,6 +383,7 @@ class Canvas(QWidget):
 
         def ready(images, error):
             self.rendering = False
+            self._record("ready" if error is None else "error")
             self.page_idle.start()
             current = self._render_state()
             valid = state[0] == current[0] and (state[3] == 0 or state == current)
