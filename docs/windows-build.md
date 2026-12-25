@@ -30,7 +30,7 @@ Nach dem Entpacken lässt sich der integrierte Probelauf vom Repository aus
 mit der Python-Laufzeit der Windows-Ausgabe starten.
 
 ```powershell
-$build = "C:\Test\PlanCheck-0.17-windows-x64-portabel"
+$build = "C:\Test\PlanCheck-0.18-windows-x64-portabel"
 & "$build\runtime\python.exe" -I -B tools\windows\smoke.py "$build"
 ```
 
@@ -79,3 +79,10 @@ Zertifikatsspeicher ab. Für den Status `Valid` muss das Unternehmen den
 öffentlichen Teil des selbstsignierten Zertifikats als vertrauenswürdig
 hinterlegen. Der Start der portablen Anwendung erfordert weiterhin
 keine Installation und keine Administratorrechte.
+
+## 0.18 · interner Test
+Siehe [P.5](../CAD-Knowledge-Base/P5.md). Der geprüfte Ablauf steht in
+.github/workflows/p5.yml. Das öffentliche Empfängerzertifikat diente ausschließlich
+dieser Übertragung. Vor einer neuen Lieferung eigenen Empfänger konfigurieren.
+Keine privaten Schlüssel einchecken. Die Beispiele unter tools/performance/p5
+sind historische Einmalabläufe mit festen IDs. Nicht für neue Builds wiederverwenden.

@@ -310,3 +310,8 @@ Objektindex und Position eines PDF-Malbefehls sind nicht austauschbar. Bei unkla
 ## P.4.10.2 · Wiederöffnen und Messgrenze
 
 Beobachtet im Prüfstand. Nach erneutem Öffnen sollte jede sichtbare Seite eine scharfe Darstellung erreichen. Ein Ausfall bei Zyklus 182 trotz leerer Auftragsliste, Ursache offen. Gegenprobe mit 200 erfolgreichen Zyklen. Der separate Übergabefehler im ersten Kandidaten ist mit test_suspended_extraction_handoff_and_resume abgesichert. Siehe [Befund und Messkorrektur](P4102.md).
+
+### P.5 – Vorschau bleibt nach erneutem Laden unscharf
+Altfund ohne kausale Reproduktion. Die einmalige Nachprüfung konnte nach
+verlorenem Auftrag enden. Begrenzte Nachforderung und Fehleranzeige schützen
+diesen Pfad. Kein Nachweis einer allgemeinen Behebung. Siehe [P.5](P5.md).
