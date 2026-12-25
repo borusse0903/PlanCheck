@@ -47,8 +47,8 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           Remove-Item Env:PLANCHECK_DISABLE_NATIVE
           $env:QT_QPA_PLATFORM = 'windows'
-          $starter = Start-Process "$app/PlanCheck.exe" -Wait -PassThru
-          if ($starter.ExitCode) { throw 'Launcher failed' }
+          $starter = Start-Process "$app/PlanCheck.exe" -PassThru
+          if (-not $starter.WaitForExit(15000) -or $starter.ExitCode) { throw 'Launcher failed' }
           $limit = (Get-Date).AddSeconds(45)
           do {
             Start-Sleep -Milliseconds 300
