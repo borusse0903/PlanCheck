@@ -320,11 +320,23 @@ def _join_candidates(endpoints, tolerance, tangents=None, turn_limit=.02, *, end
             x, y = cell(point)
             buckets[x, y].append((idx, side))
 
+    # Probe each neighbouring cell pair once. Only unique matches
+    # survive below, so neighbour order cannot decide a tie.
+    adjacent = defaultdict(list)
     for (x, y), members in buckets.items():
-        nearby = [
-            entry for i in range(x - 1, x + 2) for j in range(y - 1, y + 2)
-            for entry in buckets.get((i, j), ())
-        ]
+        for neighbor in ((x, y+1), (x+1, y-1), (x+1, y), (x+1, y+1)):
+            others = buckets.get(neighbor)
+            if others is not None:
+                adjacent[x, y].append(others)
+                adjacent[neighbor].append(members)
+    for key, members in buckets.items():
+        nearby = members
+        if key in adjacent:
+            nearby = members.copy()
+            for group in adjacent.pop(key):
+                nearby.extend(group)
+        elif len(members) == 1:
+            continue
         for idx, side in members:
             if multiplicity[idx] > 1:
                 continue

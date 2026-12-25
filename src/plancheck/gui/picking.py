@@ -519,6 +519,8 @@ class _SelectionPage:
         paths = {e.object_path: e for e in page.elements if isinstance(e, PathElement)}
         groups = tuple(trains(paths, texts, sheet))
         frame = tuple(detect_frame(page) or ())
+        if page.frame_paths is None:
+            page = replace(page, frame_paths=tuple(e.object_path for e in frame))
         self.labels = _early_labels(groups, texts, {e.object_path for e in frame})
         self.pending = (page, sheet, texts, paths, groups, frame)
         self.result = None
