@@ -1,0 +1,37 @@
+name: Transfer encrypted P5 test
+on:
+  push:
+    branches: [stabilization/p5]
+    paths: ['.github/workflows/p5-transfer.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  transfer:
+    if: github.repository == 'borusse0903/PlanCheck'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51824536152
+          artifact-ids: 17863916868
+          merge-multiple: true
+      - name: Transfer ciphertext only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test -s test.cms
+          openssl cms -cmsout -inform DER -in test.cms -out /dev/null
+          mkdir sealed
+          split -b 40M test.cms sealed/part-
+          gh api repos/borusse0903/PlanCheck/actions/runs/51824536152/logs > logs.zip
+          unzip -p logs.zip | grep -Eo '[0-9A-F]{64}' | sort -u >sealed/checksums || true
+          cd sealed
+          sha256sum part-* >SHA256SUMS
+          git init -q
+          git add part-* SHA256SUMS checksums
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm 'Sealed PlanCheck internal test 51824536152'
+          gh auth setup-git
+          git push https://github.com/borusse0903/PlanCheck.git HEAD:refs/heads/delivery/p5-51824536152
