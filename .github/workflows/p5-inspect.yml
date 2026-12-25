@@ -19,6 +19,6 @@ jobs:
           with ZipFile('logs.zip') as z:
               for n in z.namelist():
                   if 'Test extracted ZIP' not in n:continue
-                  for line in z.read(n).decode(errors='replace').splitlines()[-24:]:
+                  for line in z.read(n).decode(errors='replace').splitlines()[-9:]:
                       print('::warning::'+re.sub('[^a-zA-Z0-9 ._()-]', ' ', line[28:])[:150])
           PY
