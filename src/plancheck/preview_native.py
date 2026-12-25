@@ -1,24 +1,50 @@
-"""Opt-in preview probe for the research branch. No native handles retained."""
+"""Optional geometry acceleration for packaged Windows and development. No native handles retained."""
 import ctypes as c
 from functools import lru_cache
 import os
 from pathlib import Path
 
 
+SYMBOLS = ("pc_mask", "pc_offsets", "pc_candidates", "pc_boxes", "pc_roots",
+           "pc_fills", "pc_lines", "pc_pair")
+reason = "not checked"
+
+
+def _packaged():
+    return (Path(__file__).resolve().parent / "_native.sha256")
+
+
 @lru_cache(maxsize=1)
 def library():
-    path = os.environ.get("PLANCHECK_P48_PROBE")
-    if not path or not Path(path).is_absolute() or c.sizeof(c.c_void_p) != 8:
+    global reason
+    reason = "disabled or no library configured"
+    if os.getenv("PLANCHECK_DISABLE_NATIVE") == "1" or c.sizeof(c.c_void_p) != 8:
         return None
     try:
-        lib = c.CDLL(path)
+        if os.name == "nt":
+            from hashlib import sha256
+            manifest = _packaged()
+            path = manifest.with_name("plancheck_native.dll")
+            reason = "missing or altered package library"
+            if path.resolve() != path or sha256(path.read_bytes()).hexdigest() != manifest.read_text().strip():
+                return None
+            lib = c.CDLL(str(path), winmode=0x800)  # System32 dependencies only
+        else:
+            path = os.environ.get("PLANCHECK_P48_PROBE")
+            if not path or not Path(path).is_absolute():
+                return None
+            lib = c.CDLL(path)
+        reason = "incompatible ABI or missing function"
+        if lib.pc_revision() != 49 or not all(hasattr(lib, key) for key in SYMBOLS):
+            return None
         ints = c.POINTER(c.c_int)
         lib.pc_mask.argtypes = [c.c_void_p, c.c_int]
         lib.pc_offsets.argtypes = [c.c_void_p, c.c_int, ints, c.c_int]
         lib.pc_candidates.argtypes = [c.c_void_p, c.c_int, c.c_int,
                                      *([c.c_double] * 4), *([c.c_void_p] * 4), ints]
+        reason = "ready"
         return lib
-    except (OSError, AttributeError):
+    except (OSError, AttributeError, ValueError):
         return None
 
 

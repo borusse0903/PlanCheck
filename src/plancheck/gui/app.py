@@ -120,7 +120,7 @@ class Window(QMainWindow):
         app = QApplication.instance()
         if app.findChild(_TooltipFilter) is None:
             app.installEventFilter(_TooltipFilter(app))
-        self.setWindowTitle("PlanCheck 0.17")
+        self.setWindowTitle("PlanCheck 0.18")
         self.setWindowIcon(theme.application_icon())
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 525)
@@ -408,7 +408,7 @@ class Window(QMainWindow):
         self._set_status()
 
     def _about(self):
-        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.17\nVergleich technischer Vektor-PDF-Pläne.")
+        QMessageBox.about(self, "Über PlanCheck", "PlanCheck 0.18\nVergleich technischer Vektor-PDF-Pläne.")
 
     def _footer(self):
         bar = theme.FooterBar()
@@ -560,7 +560,7 @@ class Window(QMainWindow):
         if self.closing:
             return
         self._set_status(title)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.17", title, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "PlanCheck 0.18", title, parent=self)
         box.setInformativeText(str(error))
         self.dialogs.add(box)
         box.finished.connect(lambda: self.dialogs.discard(box))
@@ -1783,7 +1783,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("PlanCheck")
-    app.setApplicationVersion("0.17")
+    app.setApplicationVersion("0.18")
     app.setWindowIcon(theme.application_icon())
     app.setStyle("Fusion")
     window = Window()

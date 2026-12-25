@@ -1,0 +1,55 @@
+name: PlanCheck portable validation
+on:
+  push:
+    branches: [stabilization/p5]
+    paths: ['src/**', 'tools/windows/**', 'tools/p5/**', '.github/workflows/p5.yml']
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build x64
+        shell: pwsh
+        run: |
+          python -m pip install ziglang==0.15.2
+          $zig = python -c "import ziglang,pathlib;print(pathlib.Path(ziglang.__file__).with_name('zig.exe'))"
+          python tools/windows/build.py --zig "$zig" --out C:/pc --stage-only
+      - name: Sign internal launcher
+        env:
+          CODE_SIGNING_PFX: ${{ secrets.CODE_SIGNING_PFX }}
+          CODE_SIGNING_PASSWORD: ${{ secrets.CODE_SIGNING_PASSWORD }}
+        run: ./tools/windows/sign.ps1 -BuildDirectory (Get-ChildItem C:/pc -Directory | Select-Object -First 1).FullName
+      - name: Test extracted ZIP and fallback
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $zip = 'C:/PlanCheck-0.18-Windows-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory('C:/pc', $zip)
+          (Get-FileHash $zip).Hash
+          Expand-Archive $zip 'C:/Prüfung 18'
+          $app = (Get-ChildItem 'C:/Prüfung 18' -Directory | Select-Object -First 1).FullName
+          $py = "$app/runtime/python.exe"
+          & $py -I -B tools/p5/portable.py "$app"
+          if ($LASTEXITCODE) { exit 1 }
+          & $py -I -B tools/windows/smoke.py "$app"
+          if ($LASTEXITCODE) { exit 1 }
+          $env:PLANCHECK_DISABLE_NATIVE = '1'
+          & $py -I -B tools/windows/smoke.py "$app"
+          if ($LASTEXITCODE) { exit 1 }
+          & openssl cms -encrypt -binary -aes256 -in $zip -out test.cms -outform DER tools/p5/recipient.pem
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-internal-test
+          path: test.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

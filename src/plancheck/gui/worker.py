@@ -10,6 +10,9 @@ from .frame_base import FrameBases, generation
 
 
 def execute(bases, operation, path, args, session=None):
+    if operation == "native_check":
+        from ..native_check import check
+        return check()
     if operation == "inspect":
         return bases.inspect(path)
     if operation == "prepare_frames":

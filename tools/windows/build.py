@@ -136,7 +136,14 @@ def build(out, zig, python_package, wheelhouse, unpacked, stage_only):
         install_runtime(python_package, runtime)
         install_packages(runtime / "Lib/site-packages", work, wheelhouse)
         build_launcher(zig, work, directory)
-        for name in ("launch.py", "START-HIER.txt", "DRITTANBIETER.txt"):
+        native = runtime / "Lib/site-packages/plancheck/plancheck_native.dll"
+        subprocess.run([zig, "cc", "-target", "x86_64-windows-gnu", "-shared",
+                        "-O2", "-ffp-contract=off", "-s", "-o", str(native),
+                        str(ROOT / "tools/performance/p48/probe.c")], cwd=work, check=True)
+        with native.open("rb") as stream:
+            native.with_name("_native.sha256").write_text(
+                file_digest(stream, "sha256").hexdigest(), encoding="ascii")
+        for name in ("launch.py", "Diagnose.cmd", "START-HIER.txt", "DRITTANBIETER.txt"):
             shutil.copy2(HERE / name, directory / name)
         examples = directory / "Beispiele"
         examples.mkdir()
