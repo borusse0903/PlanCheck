@@ -45,6 +45,20 @@ jobs:
           $env:PLANCHECK_DISABLE_NATIVE = '1'
           & $py -I -B tools/windows/smoke.py "$app"
           if ($LASTEXITCODE) { exit 1 }
+          Remove-Item Env:PLANCHECK_DISABLE_NATIVE
+          $env:QT_QPA_PLATFORM = 'windows'
+          $starter = Start-Process "$app/PlanCheck.exe" -Wait -PassThru
+          if ($starter.ExitCode) { throw 'Launcher failed' }
+          $limit = (Get-Date).AddSeconds(45)
+          do {
+            Start-Sleep -Milliseconds 300
+            $gui = Get-Process -Name pythonw -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -eq (Join-Path $app "runtime/pythonw.exe") -and $_.MainWindowTitle -eq 'PlanCheck 0.18'
+            } | Select-Object -First 1
+          } until ($gui -or (Get-Date) -gt $limit)
+          if (-not $gui) { throw 'Application window missing' }
+          if (-not $gui.CloseMainWindow() -or -not $gui.WaitForExit(30000)) { throw 'Close failed' }
+          if ($gui.ExitCode -ne 0) { throw 'GUI exit code' }
           & openssl cms -encrypt -binary -aes256 -in $zip -out test.cms -outform DER tools/p5/recipient.pem
       - uses: actions/upload-artifact@v4
         with:
