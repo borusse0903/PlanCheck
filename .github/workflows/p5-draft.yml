@@ -1,0 +1,81 @@
+name: PlanCheck 0.18 internal draft
+on:
+  push:
+    branches: [internal/p5-draft]
+    paths: ['src/**', 'tools/windows/**', 'tools/p5/**', '.github/workflows/p5-draft.yml']
+permissions:
+  contents: write
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 6eb9ddb16a84115f12782b7aa6617cd1cd63fb18
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build x64
+        shell: pwsh
+        run: |
+          python -m pip install ziglang==0.15.2
+          $zig = python -c "import ziglang,pathlib;print(pathlib.Path(ziglang.__file__).with_name('zig.exe'))"
+          python tools/windows/build.py --zig "$zig" --out C:/pc --stage-only
+      - name: Sign internal launcher
+        env:
+          CODE_SIGNING_PFX: ${{ secrets.CODE_SIGNING_PFX }}
+          CODE_SIGNING_PASSWORD: ${{ secrets.CODE_SIGNING_PASSWORD }}
+        run: ./tools/windows/sign.ps1 -BuildDirectory (Get-ChildItem C:/pc -Directory | Select-Object -First 1).FullName
+      - name: Test extracted ZIP and fallback
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $zip = 'C:/PlanCheck-0.18-Windows-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory('C:/pc', $zip)
+          (Get-FileHash $zip).Hash
+          Expand-Archive $zip 'C:/Prüfung 18'
+          $app = (Get-ChildItem 'C:/Prüfung 18' -Directory | Select-Object -First 1).FullName
+          $py = "$app/runtime/python.exe"
+          & $py -I -B tools/p5/portable.py "$app"
+          if ($LASTEXITCODE) { exit 1 }
+          & $py -I -B tools/windows/smoke.py "$app"
+          if ($LASTEXITCODE) { exit 1 }
+          $env:PLANCHECK_DISABLE_NATIVE = '1'
+          & $py -I -B tools/windows/smoke.py "$app"
+          if ($LASTEXITCODE) { exit 1 }
+          Remove-Item Env:PLANCHECK_DISABLE_NATIVE
+          $env:QT_QPA_PLATFORM = 'windows'
+          $starter = Start-Process "$app/PlanCheck.exe" -PassThru
+          if (-not $starter.WaitForExit(15000) -or $starter.ExitCode) { throw 'Launcher failed' }
+          $limit = (Get-Date).AddSeconds(45)
+          do {
+            Start-Sleep -Milliseconds 300
+            $gui = Get-Process -Name pythonw -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -eq (Join-Path $app "runtime/pythonw.exe") -and $_.MainWindowTitle -eq 'PlanCheck 0.18'
+            } | Select-Object -First 1
+          } until ($gui -or (Get-Date) -gt $limit)
+          if (-not $gui) { throw 'Application window missing' }
+          $handle = $gui.Handle
+          if (-not $handle) { throw "GUI handle missing" }
+          if (-not $gui.CloseMainWindow() -or -not $gui.WaitForExit(30000)) { throw 'Close failed' }
+          if ($gui.ExitCode -ne 0) { Write-Output "::error::GUI code $($gui.ExitCode)"; exit 1 }
+      - name: Upload to existing draft and verify downloaded bytes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api=repos/borusse0903/PlanCheck/releases/497621190
+          test "$(gh api "$api" --jq '.draft and .tag_name=="v0.18" and .target_commitish=="6eb9ddb16a84115f12782b7aa6617cd1cd63fb18" and (.assets|length)==0')" = true
+          cd /c
+          f=PlanCheck-0.18-Windows-x64.zip
+          sha256sum "$f" >"$f.sha256"
+          for file in "$f" "$f.sha256"; do
+            curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary "@$file" "https://uploads.github.com/$api/assets?name=$file" >result.json
+            id=$(python -c "import json;print(json.load(open('result.json'))['id'])")
+            gh api "repos/borusse0903/PlanCheck/releases/assets/$id" -H "Accept: application/octet-stream" >download.bin
+            cmp "$file" download.bin
+          done
