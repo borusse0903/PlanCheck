@@ -14,8 +14,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 51824536152
-          artifact-ids: 17863916868
+          run-id: 51827294122
+          artifact-ids: 17864532307
           merge-multiple: true
       - name: Transfer ciphertext only
         env:
@@ -26,12 +26,12 @@ jobs:
           openssl cms -cmsout -inform DER -in test.cms -out /dev/null
           mkdir sealed
           split -b 40M test.cms sealed/part-
-          gh api repos/borusse0903/PlanCheck/actions/runs/51824536152/logs > logs.zip
+          gh api repos/borusse0903/PlanCheck/actions/runs/51827294122/logs > logs.zip
           unzip -p logs.zip | grep -Eo '[0-9A-F]{64}' | sort -u >sealed/checksums || true
           cd sealed
           sha256sum part-* >SHA256SUMS
           git init -q
           git add part-* SHA256SUMS checksums
-          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm 'Sealed PlanCheck internal test 51824536152'
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm 'Sealed PlanCheck internal test 51827294122'
           gh auth setup-git
-          git push https://github.com/borusse0903/PlanCheck.git HEAD:refs/heads/delivery/p5-51824536152
+          git push https://github.com/borusse0903/PlanCheck.git HEAD:refs/heads/delivery/p5-51827294122
